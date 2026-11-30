@@ -29,6 +29,50 @@ def target2list(target):
     return target_lists
 
 
+URL_TARGET_SCHEMES = ("http", "https")
+
+
+def url_target_to_host(item):
+    """
+    把粘贴的 URL 目标还原为主机名，其他目标原样返回。
+
+    URL 形如 scheme://[用户信息@]主机[:端口][/路径][?查询][#片段]，只接受 http 和 https；
+    用户信息、端口、路径、查询参数和片段都会去掉，IPv6 去掉方括号。
+    返回的主机名照常进入 IP、禁止域名和系统黑名单检查。
+    前端 frontend/src/utils/targetParse.js 按同一规则预告任务数量，修改时需两边同步。
+    这里只用线性的字符串切分，避免正则在超长输入上回溯。
+    """
+    scheme, sep, rest = item.partition("://")
+    if not sep:
+        return item
+
+    if scheme.lower() not in URL_TARGET_SCHEMES:
+        raise Exception("{} 无效的目标，URL 仅支持 http 和 https".format(item))
+
+    # 主机部分到第一个 / ? # 为止，其中最后一个 @ 之前是用户信息
+    authority = re.split(r"[/?#]", rest, maxsplit=1)[0]
+    host_port = authority.rpartition("@")[2]
+    if host_port.startswith("["):
+        host, bracket, port = host_port[1:].partition("]")
+        if not bracket or (port and not port.startswith(":")):
+            raise Exception("{} 无效的目标".format(item))
+        port = port[1:]
+    else:
+        host, _, port = host_port.partition(":")
+        if "[" in host or "]" in host:
+            raise Exception("{} 无效的目标".format(item))
+
+    port_digits = port.lstrip("0")
+    if port and not (port.isascii() and port.isdigit() and len(port_digits) <= 5 and int(port_digits or "0") <= 65535):
+        raise Exception("{} 无效的目标".format(item))
+
+    host = host.lower()
+    if not host:
+        raise Exception("{} 无效的目标".format(item))
+
+    return host
+
+
 def get_ip_domain_list(target):
     """
     目标分流与安检函数:将干净的列表分类为IP集合和域名集合,并拦截黑名单.
@@ -47,6 +91,9 @@ def get_ip_domain_list(target):
         # 如果是空的，直接跳过（防守型编程）
         if not item:
             continue
+
+        # 粘贴的 URL 只保留主机名，之后与直接输入的域名或 IP 走同样的检查
+        item = url_target_to_host(item)
 
         # 【安检通道 A：IP 地址】
         # 判断是不是合法的 IP 地址（原作者这里拼写错了：vaild -> valid，理解即可）
