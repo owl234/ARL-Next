@@ -4,6 +4,7 @@ import ast
 import copy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import sys
 import tempfile
 import threading
 import types
@@ -412,6 +413,10 @@ class HunterFailureTests(unittest.TestCase):
 class PersistenceTests(unittest.TestCase):
     def test_existing_api_candidate_refreshes_observation_without_duplicate_notification(self):
         database = mongomock.MongoClient().arl
+        # 资产组 ID 需为合法 ObjectId；存活校验以桩函数替代，仅放行 scope_a，避免导入整套后端依赖。
+        scope_a, scope_b = "6ab083824b32130de93a9438", "6ab083824b32130de93a9439"
+        alive = mock.Mock(side_effect=lambda scope_id, target=None, strict_ip=False: scope_id == scope_a)
+        cascade_stub = types.SimpleNamespace(is_scope_target_alive=alive)
 
         class Collection:
             def find(self, *args):
@@ -424,27 +429,31 @@ class PersistenceTests(unittest.TestCase):
         env = {"utils": types.SimpleNamespace(conn_db=lambda name: Collection(), curr_date_obj=lambda: "now")}
         execute_nodes(discovery.BACKEND / "app/services/asset_wih_monitor.py", env,
                       lambda node: isinstance(node, ast.ClassDef) and node.name == "AssetWihMonitor")
-        monitor = env["AssetWihMonitor"]("scope-a")
+        monitor = env["AssetWihMonitor"](scope_a)
         old = discovery.record_module.WihRecord("api_endpoint", "GET /api/data", "app.js", BASE, "api",
                                                api_request=dict(candidate(), path="/api/data", line=1, verified=False))
-        database.asset_wih.insert_one(dict(old.dump_json(), scope_id="scope-a", save_date="old"))
-        database.asset_wih.insert_one(dict(old.dump_json(), scope_id="scope-b", save_date="old"))
+        database.asset_wih.insert_one(dict(old.dump_json(), scope_id=scope_a, save_date="old"))
+        database.asset_wih.insert_one(dict(old.dump_json(), scope_id=scope_b, save_date="old"))
         response = copy.deepcopy(old)
         response.source = "new.js"
         response.api_request["line"] = 20
         response.api_request.update(verified=True, probe={"state": "responded", "status_code": 403})
-        self.assertEqual(monitor._batch_save_wih_results([response]), [])
-        current = database.asset_wih.find_one({"scope_id": "scope-a"})
+        with mock.patch.dict(sys.modules, {"app.services.asset_cascade_service": cascade_stub}):
+            self.assertEqual(monitor._batch_save_wih_results([response]), [])
+        alive.assert_any_call(scope_a)
+        alive.assert_any_call(scope_a, BASE)
+        current = database.asset_wih.find_one({"scope_id": scope_a})
         self.assertEqual(current["api_request"]["probe"]["status_code"], 403)
         self.assertEqual(current["save_date"], "old")
         self.assertEqual(current["update_date"], "now")
         self.assertEqual(current["source"], "app.js")
         self.assertEqual(current["api_request"]["line"], 1)
-        self.assertFalse(database.asset_wih.find_one({"scope_id": "scope-b"})["api_request"]["verified"])
+        self.assertFalse(database.asset_wih.find_one({"scope_id": scope_b})["api_request"]["verified"])
         self.assertEqual(database.asset_wih.count_documents({}), 2)
         # 后续仅静态识别不应清除上一次主动采集的观测。
-        monitor._batch_save_wih_results([old])
-        self.assertEqual(database.asset_wih.find_one({"scope_id": "scope-a"})["api_request"], current["api_request"])
+        with mock.patch.dict(sys.modules, {"app.services.asset_cascade_service": cascade_stub}):
+            monitor._batch_save_wih_results([old])
+        self.assertEqual(database.asset_wih.find_one({"scope_id": scope_a})["api_request"], current["api_request"])
 
     def test_normal_task_persists_response_metadata_under_its_own_namespace(self):
         record = discovery.record_module.WihRecord("api_endpoint", "GET /api/data", "app.js", BASE, "api",
