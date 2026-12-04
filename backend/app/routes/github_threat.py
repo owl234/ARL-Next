@@ -79,6 +79,10 @@ def _require_auth():
 @github_threat_bp.route('/tools_target', methods=['GET'])
 def get_tools_target():
     data = list(utils.conn_db("github_tools_target").find({}, {"_id": 0}))
+    for item in data:
+        item.setdefault("track_mode", "release")
+        item.setdefault("include_prerelease", False)
+        item.setdefault("release_assets", [])
     return utils.build_ret(ErrorMsg.Success, data)
 
 
@@ -86,6 +90,7 @@ def get_tools_target():
 def add_tools_target():
     req_data = request.json or {}
     db = utils.conn_db("github_tools_target")
+    include_prerelease = bool(req_data.get('include_prerelease', False))
 
     # 批量订阅模式
     if isinstance(req_data.get('repo_urls'), list):
@@ -105,6 +110,9 @@ def add_tools_target():
                 "release_url": "",
                 "release_name": "",
                 "release_notes": "",
+                "release_assets": [],
+                "track_mode": "release",
+                "include_prerelease": include_prerelease,
                 "insert_time": utils.curr_date()
             })
             added += 1
@@ -129,9 +137,32 @@ def add_tools_target():
         "release_url": "",
         "release_name": "",
         "release_notes": "",
+        "release_assets": [],
+        "track_mode": "release",
+        "include_prerelease": include_prerelease,
         "insert_time": utils.curr_date()
     })
     return utils.build_ret(ErrorMsg.Success, {"msg": "添加成功"})
+
+
+@github_threat_bp.route('/tools_target/update', methods=['POST'])
+def update_tools_target():
+    req_data = request.get_json(silent=True)
+    if not isinstance(req_data, dict):
+        return utils.build_ret(ErrorMsg.Error, {"error": "无效的请求体"})
+    repo_url = _extract_valid_str(req_data.get('repo_url'))
+    if not repo_url:
+        return utils.build_ret(ErrorMsg.Error, {"error": "repo_url 必须为非空字符串"})
+    update_fields = {}
+    if 'include_prerelease' in req_data:
+        update_fields['include_prerelease'] = bool(req_data.get('include_prerelease'))
+        # Clear cached ETag so the next check immediately re-evaluates prerelease selection
+        update_fields['etag'] = ''
+        update_fields['etag_endpoint'] = ''
+    if not update_fields:
+        return utils.build_ret(ErrorMsg.Error, {"error": "缺少可更新字段"})
+    utils.conn_db("github_tools_target").update_one({"repo_url": repo_url}, {"$set": update_fields})
+    return utils.build_ret(ErrorMsg.Success, {"msg": "更新成功"})
 
 
 def _extract_valid_str_list(raw_values):
@@ -197,11 +228,20 @@ def get_hackers_target():
     history_data = list(utils.conn_db("github_hackers_history").find({}, {"_id": 0}))
 
     for target in data:
-        gid = target.get('github_id', '').strip()
-        # full_name 格式通常为 owner/repo, 所以 owner 就是 github_id
-        # 此处不区分大小写比较
-        count = sum(1 for h in history_data if h.get("full_name", "").lower().startswith(f"{gid.lower()}/"))
+        gid = target.get('github_id', '').strip().lower()
+        count = 0
+        for h in history_data:
+            owner_val = str(h.get("owner") or "").strip().lower()
+            if owner_val:
+                if owner_val == gid:
+                    count += 1
+            elif str(h.get("full_name") or "").lower().startswith(f"{gid}/"):
+                count += 1
         target['found_count'] = count
+        # Avoid sending large baseline arrays in list response
+        target.pop('baseline_repos', None)
+        target.pop('baseline_stars', None)
+        target.pop('baseline_gists', None)
 
     return utils.build_ret(ErrorMsg.Success, data)
 
@@ -210,10 +250,24 @@ def get_hackers_target():
 def get_hackers_history():
     github_id = (request.args.get('github_id') or '').strip()
     keyword = (request.args.get('q') or '').strip()
+    event_type = (request.args.get('event_type') or '').strip().lower()
 
     and_clauses = []
     if github_id:
-        and_clauses.append({"full_name": {"$regex": f"^{re.escape(github_id)}/", "$options": "i"}})
+        gid_re = {"$regex": f"^{re.escape(github_id)}$", "$options": "i"}
+        prefix_re = {"$regex": f"^{re.escape(github_id)}/", "$options": "i"}
+        and_clauses.append({
+            "$or": [
+                {"owner": gid_re},
+                {"owner": {"$exists": False}, "full_name": prefix_re},
+                {"owner": "", "full_name": prefix_re},
+            ]
+        })
+    if event_type in ("repo", "star", "gist"):
+        if event_type == "repo":
+            and_clauses.append({"$or": [{"event_type": "repo"}, {"event_type": {"$exists": False}}]})
+        else:
+            and_clauses.append({"event_type": event_type})
     if keyword:
         kw_re = {"$regex": re.escape(keyword), "$options": "i"}
         and_clauses.append({"$or": [{"full_name": kw_re}, {"description": kw_re}, {"language": kw_re}]})
@@ -225,6 +279,8 @@ def get_hackers_history():
         query = {"$and": and_clauses}
 
     data = list(utils.conn_db("github_hackers_history").find(query, {"_id": 0}).sort("insert_time", -1))
+    for item in data:
+        item.setdefault("event_type", "repo")
     return utils.build_ret(ErrorMsg.Success, data)
 
 
@@ -294,7 +350,44 @@ def get_cve_history():
         limit = max(1, min(500, int(request.args.get('limit', 100))))
     except (TypeError, ValueError):
         limit = 100
-    data = list(utils.conn_db("github_cve_history").find({}, {"_id": 0}).sort("insert_time", -1).limit(limit))
+
+    severity = (request.args.get('severity') or '').strip().lower()
+    nuclei_matched = (request.args.get('nuclei_matched') or '').strip().lower()
+    asset_matched = (request.args.get('asset_matched') or '').strip().lower()
+    keyword = (request.args.get('q') or '').strip()
+
+    and_clauses = []
+    if severity in ('critical', 'high', 'medium', 'low', 'unknown'):
+        if severity == 'unknown':
+            and_clauses.append({"$or": [{"severity": "unknown"}, {"severity": {"$exists": False}}]})
+        else:
+            and_clauses.append({"severity": severity})
+    if nuclei_matched in ('true', '1'):
+        and_clauses.append({"nuclei_matched": True})
+    elif nuclei_matched in ('false', '0'):
+        and_clauses.append({"nuclei_matched": {"$ne": True}})
+    if asset_matched in ('true', '1'):
+        and_clauses.append({"asset_matched_tags": {"$exists": True, "$ne": []}})
+    if keyword:
+        kw_re = {"$regex": re.escape(keyword), "$options": "i"}
+        and_clauses.append({"$or": [{"cve_name": kw_re}, {"desc": kw_re}, {"affected_products": kw_re}]})
+
+    query = {}
+    if len(and_clauses) == 1:
+        query = and_clauses[0]
+    elif len(and_clauses) > 1:
+        query = {"$and": and_clauses}
+
+    data = list(utils.conn_db("github_cve_history").find(query, {"_id": 0}).sort("insert_time", -1).limit(limit))
+    for item in data:
+        item.setdefault("severity", "unknown")
+        item.setdefault("poc_repos", [])
+        item.setdefault("poc_count", len(item["poc_repos"]) or (1 if item.get("cve_url") else 0))
+        item.setdefault("nuclei_matched", False)
+        item.setdefault("asset_matched_tags", [])
+        item.setdefault("affected_products", [])
+        item.setdefault("cwes", [])
+        item.setdefault("risk_flags", [])
     return utils.build_ret(ErrorMsg.Success, data)
 
 
@@ -322,24 +415,53 @@ def get_cve_config():
     db = utils.conn_db("system_config")
     conf = db.find_one({"_id": "cve_radar_config"})
     if not conf:
-        conf = {"enabled": False, "interval": 6, "is_running": False}
+        conf = {
+            "enabled": False,
+            "interval": 6,
+            "is_running": False,
+            "min_severity": "all",
+            "watch_keywords": [],
+            "only_asset_matched": False,
+        }
         db.insert_one({"_id": "cve_radar_config", **conf})
 
     return utils.build_ret(ErrorMsg.Success, {
         "enabled": conf.get("enabled", False),
         "interval": conf.get("interval", 6),
-        "is_running": conf.get("is_running", False)
+        "is_running": conf.get("is_running", False),
+        "min_severity": conf.get("min_severity", "all"),
+        "watch_keywords": conf.get("watch_keywords", []) if isinstance(conf.get("watch_keywords"), list) else [],
+        "only_asset_matched": bool(conf.get("only_asset_matched", False)),
     })
 
 
 @github_threat_bp.route('/cve_config', methods=['POST'])
 def set_cve_config():
-    enabled, interval, err = _parse_radar_config_payload(request.get_json(silent=True))
+    raw_json = request.get_json(silent=True)
+    enabled, interval, err = _parse_radar_config_payload(raw_json)
     if err:
         return utils.build_ret(ErrorMsg.Error, {"error": err})
+    update_doc = {"enabled": enabled, "interval": interval}
+    if 'min_severity' in raw_json:
+        min_sev = str(raw_json.get('min_severity') or 'all').strip().lower()
+        if min_sev not in ('all', 'medium', 'high', 'critical'):
+            return utils.build_ret(ErrorMsg.Error, {"error": "min_severity 必须为 all/medium/high/critical"})
+        update_doc['min_severity'] = min_sev
+    if 'watch_keywords' in raw_json:
+        raw_kws = raw_json.get('watch_keywords')
+        if isinstance(raw_kws, str):
+            kws = [p.strip() for p in re.split(r"[\r\n,;]+", raw_kws) if p.strip()]
+        else:
+            kws = _extract_valid_str_list(raw_kws)
+            if kws is None:
+                return utils.build_ret(ErrorMsg.Error, {"error": "watch_keywords 必须为字符串列表"})
+        update_doc['watch_keywords'] = list(dict.fromkeys(kws))[:50]
+    if 'only_asset_matched' in raw_json:
+        update_doc['only_asset_matched'] = bool(raw_json.get('only_asset_matched'))
+
     utils.conn_db("system_config").update_one(
         {"_id": "cve_radar_config"},
-        {"$set": {"enabled": enabled, "interval": interval}},
+        {"$set": update_doc},
         upsert=True
     )
     return utils.build_ret(ErrorMsg.Success, {"msg": "保存成功"})
@@ -406,24 +528,42 @@ def get_hackers_config():
     db = utils.conn_db("system_config")
     conf = db.find_one({"_id": "hackers_radar_config"})
     if not conf:
-        conf = {"enabled": False, "interval": 6, "is_running": False}
+        conf = {
+            "enabled": False,
+            "interval": 6,
+            "is_running": False,
+            "track_repos": True,
+            "track_stars": False,
+            "track_gists": False,
+        }
         db.insert_one({"_id": "hackers_radar_config", **conf})
 
     return utils.build_ret(ErrorMsg.Success, {
         "enabled": conf.get("enabled", False),
         "interval": conf.get("interval", 6),
-        "is_running": conf.get("is_running", False)
+        "is_running": conf.get("is_running", False),
+        "track_repos": conf.get("track_repos", True),
+        "track_stars": bool(conf.get("track_stars", False)),
+        "track_gists": bool(conf.get("track_gists", False)),
     })
 
 
 @github_threat_bp.route('/hackers_config', methods=['POST'])
 def set_hackers_config():
-    enabled, interval, err = _parse_radar_config_payload(request.get_json(silent=True))
+    raw_json = request.get_json(silent=True)
+    enabled, interval, err = _parse_radar_config_payload(raw_json)
     if err:
         return utils.build_ret(ErrorMsg.Error, {"error": err})
+    update_doc = {"enabled": enabled, "interval": interval}
+    if 'track_repos' in raw_json:
+        update_doc['track_repos'] = bool(raw_json.get('track_repos'))
+    if 'track_stars' in raw_json:
+        update_doc['track_stars'] = bool(raw_json.get('track_stars'))
+    if 'track_gists' in raw_json:
+        update_doc['track_gists'] = bool(raw_json.get('track_gists'))
     utils.conn_db("system_config").update_one(
         {"_id": "hackers_radar_config"},
-        {"$set": {"enabled": enabled, "interval": interval}},
+        {"$set": update_doc},
         upsert=True
     )
     return utils.build_ret(ErrorMsg.Success, {"msg": "保存成功"})
@@ -443,60 +583,157 @@ def run_hackers_once():
         return utils.build_ret(ErrorMsg.Error, {"msg": f"下发失败: {str(e)}"})
 
 
+def _parse_and_mask_github_tokens(raw_value: str):
+    try:
+        from app.services.github_client import mask_github_token, parse_github_tokens
+        tokens = parse_github_tokens(raw_value)
+        return [(tok, mask_github_token(tok)) for tok in tokens]
+    except Exception:
+        tokens = [ln.strip() for ln in re.split(r"[\r\n,;]+", str(raw_value or "")) if ln.strip()]
+        deduped = list(dict.fromkeys(tokens))
+        return [(tok, (f"{tok[:4]}****{tok[-4:]}" if len(tok) >= 10 else "****")) for tok in deduped]
+
+
 @github_threat_bp.route('/token_status', methods=['GET'])
 def get_token_status():
-    token = getattr(Config, 'GITHUB_TOKEN', '')
-    if not token:
-        return utils.build_ret(ErrorMsg.Success, {"status": "missing", "msg": "未配置 Token"})
+    raw_token = getattr(Config, 'GITHUB_TOKEN', '')
+    token_entries = _parse_and_mask_github_tokens(raw_token)
+    if not token_entries:
+        return utils.build_ret(ErrorMsg.Success, {
+            "status": "missing",
+            "msg": "未配置 Token",
+            "pool_size": 0,
+            "healthy_count": 0,
+            "tokens": [],
+        })
 
-    try:
-        headers = {
-            "Authorization": f"token {token}",
-            "Accept": "application/vnd.github.v3+json"
-        }
-        res = utils.http_req(
-            "https://api.github.com/rate_limit",
-            headers=headers,
-            timeout=(5, 5),
-            proxy_domain="intel",
-        )
-        if not res:
-            return utils.build_ret(ErrorMsg.Success, {"status": "error", "msg": "网络请求失败"})
-        if res.status_code == 200:
-            resources = res.json().get("resources", {})
-            core = resources.get("core", {})
-            search = resources.get("search", {})
-            core_remaining = int(core.get("remaining", 0) or 0)
-            core_limit = int(core.get("limit", 0) or 0)
-            search_remaining = int(search.get("remaining", 0) or 0)
-            search_limit = int(search.get("limit", 0) or 0)
+    per_token_results = []
+    agg_core = {"remaining": 0, "limit": 0, "reset": 0}
+    agg_search = {"remaining": 0, "limit": 0, "reset": 0}
+    agg_code_search = {"remaining": 0, "limit": 0, "reset": 0}
+    valid_count = 0
+    rate_limited_count = 0
+    invalid_count = 0
 
-            payload = {
-                "core": {
-                    "remaining": core_remaining,
-                    "limit": core_limit,
-                    "reset": core.get("reset", 0),
-                },
-                "search": {
-                    "remaining": search_remaining,
-                    "limit": search_limit,
-                    "reset": search.get("reset", 0),
-                },
+    def _merge_reset(current_reset: int, candidate: int) -> int:
+        cand = int(candidate or 0)
+        if cand <= 0:
+            return current_reset
+        if current_reset <= 0:
+            return cand
+        return min(current_reset, cand)
+
+    for tok, mask in token_entries:
+        try:
+            headers = {
+                "Authorization": f"Bearer {tok}",
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
             }
-            if core_remaining <= 0 or (search_limit > 0 and search_remaining <= 0):
-                return utils.build_ret(ErrorMsg.Success, {
-                    "status": "rate_limited",
-                    "msg": f"限流中 (Core: {core_remaining}, Search: {search_remaining})",
-                    **payload,
+            res = utils.http_req(
+                "https://api.github.com/rate_limit",
+                headers=headers,
+                timeout=(5, 5),
+                proxy_domain="intel",
+            )
+            if not res:
+                per_token_results.append({"mask": mask, "status": "error", "msg": "网络请求失败"})
+                continue
+
+            if res.status_code == 200:
+                resources = (res.json() or {}).get("resources", {})
+                core = resources.get("core") or {}
+                search = resources.get("search") or {}
+                code_search = resources.get("code_search") or {}
+
+                core_rem = int(core.get("remaining", 0) or 0)
+                core_lim = int(core.get("limit", 0) or 0)
+                core_rst = int(core.get("reset", 0) or 0)
+
+                search_rem = int(search.get("remaining", 0) or 0)
+                search_lim = int(search.get("limit", 0) or 0)
+                search_rst = int(search.get("reset", 0) or 0)
+
+                cs_rem = int(code_search.get("remaining", 0) or 0)
+                cs_lim = int(code_search.get("limit", 0) or 0)
+                cs_rst = int(code_search.get("reset", 0) or 0)
+
+                agg_core["remaining"] += core_rem
+                agg_core["limit"] += core_lim
+                agg_core["reset"] = _merge_reset(agg_core["reset"], core_rst)
+
+                agg_search["remaining"] += search_rem
+                agg_search["limit"] += search_lim
+                agg_search["reset"] = _merge_reset(agg_search["reset"], search_rst)
+
+                agg_code_search["remaining"] += cs_rem
+                agg_code_search["limit"] += cs_lim
+                agg_code_search["reset"] = _merge_reset(agg_code_search["reset"], cs_rst)
+
+                is_limited = (
+                    core_rem <= 0
+                    or (search_lim > 0 and search_rem <= 0)
+                    or (cs_lim > 0 and cs_rem <= 0)
+                )
+                tok_status = "rate_limited" if is_limited else "valid"
+                if is_limited:
+                    rate_limited_count += 1
+                else:
+                    valid_count += 1
+
+                per_token_results.append({
+                    "mask": mask,
+                    "status": tok_status,
+                    "core": {"remaining": core_rem, "limit": core_lim, "reset": core_rst},
+                    "search": {"remaining": search_rem, "limit": search_lim, "reset": search_rst},
+                    "code_search": {"remaining": cs_rem, "limit": cs_lim, "reset": cs_rst},
                 })
-            return utils.build_ret(ErrorMsg.Success, {
-                "status": "valid",
-                "msg": f"生效中 (Core: {core_remaining}, Search: {search_remaining})",
-                **payload,
-            })
-        elif res.status_code in (401, 403):
-            return utils.build_ret(ErrorMsg.Success, {"status": "invalid", "msg": "Token 无效或已过期"})
-        else:
-            return utils.build_ret(ErrorMsg.Success, {"status": "error", "msg": f"API 响应异常 ({res.status_code})"})
-    except Exception:
-        return utils.build_ret(ErrorMsg.Success, {"status": "error", "msg": "网络请求失败"})
+            elif res.status_code in (401, 403):
+                invalid_count += 1
+                per_token_results.append({"mask": mask, "status": "invalid", "msg": "Token 无效或已过期"})
+            else:
+                per_token_results.append({"mask": mask, "status": "error", "msg": f"API 响应异常 ({res.status_code})"})
+        except Exception:
+            per_token_results.append({"mask": mask, "status": "error", "msg": "网络请求失败"})
+
+    pool_size = len(token_entries)
+    base_payload = {
+        "pool_size": pool_size,
+        "healthy_count": valid_count,
+        "core": agg_core,
+        "search": agg_search,
+        "code_search": agg_code_search,
+        "tokens": per_token_results,
+    }
+
+    quota_parts = []
+    if agg_code_search["limit"] > 0:
+        quota_parts.append(f"Code: {agg_code_search['remaining']}/{agg_code_search['limit']}")
+    quota_parts.append(f"Search: {agg_search['remaining']}/{agg_search['limit']}")
+    quota_parts.append(f"Core: {agg_core['remaining']}")
+    quota_summary = ", ".join(quota_parts)
+    pool_prefix = f"{valid_count}/{pool_size}可用 · " if pool_size > 1 else ""
+
+    if valid_count > 0:
+        return utils.build_ret(ErrorMsg.Success, {
+            "status": "valid",
+            "msg": f"生效中 ({pool_prefix}{quota_summary})",
+            **base_payload,
+        })
+    if rate_limited_count > 0:
+        return utils.build_ret(ErrorMsg.Success, {
+            "status": "rate_limited",
+            "msg": f"限流中 ({quota_summary})",
+            **base_payload,
+        })
+    if invalid_count > 0:
+        return utils.build_ret(ErrorMsg.Success, {
+            "status": "invalid",
+            "msg": "Token 无效或已过期",
+            **base_payload,
+        })
+    return utils.build_ret(ErrorMsg.Success, {
+        "status": "error",
+        "msg": per_token_results[0].get("msg", "网络请求失败") if per_token_results else "网络请求失败",
+        **base_payload,
+    })

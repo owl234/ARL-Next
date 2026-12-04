@@ -489,15 +489,28 @@ Code leak findings are deduplicated across one-time scans (`github_result`) and 
 
 | Method | Endpoint | Purpose |
 | :--- | :--- | :--- |
-| `GET` | `/api/github_result/overview/` | Query deduplicated leak findings with pagination; supports `source_type` (`all`/`task`/`scheduler`), `triage_status`, `group_by` (`flat`/`repo`), `only_ignored`, and field filters |
-| `GET` | `/api/github_result/stats/` | Return deduplicated triage counters (`pending`, `confirmed`, `false_positive`, `total`, `ignored_repos`, `running_tasks`, `running_schedulers`) |
+| `GET` | `/api/github_result/overview/` | Query deduplicated leak findings with pagination; supports `source_type` (`all`/`task`/`scheduler`), `channel` (`code`/`commit`/`issue`/`repo`/`gist`), `triage_status`, `risk_level` (`high`/`medium`/`low`), `sort_by` (`latest`/`risk`), `group_by` (`flat`/`repo`), `only_ignored`, and field filters |
+| `GET` | `/api/github_result/stats/` | Return deduplicated triage counters (`pending`, `confirmed`, `false_positive`, `total`, `high_risk`, `medium_risk`, `ignored_repos`, `running_tasks`, `running_schedulers`) |
+| `GET` | `/api/github_result/intent_templates/` | List built-in pentest leak intent templates (`creds`, `cloud_aksk`, `db_dsn`, `sensitive_files`, `api_internal`) |
 | `POST` | `/api/github_result/triage/` | Update triage status (`pending` / `confirmed` / `false_positive`) and `note` by `hash_md5s`, propagating to existing hits and future scans |
 | `GET` / `POST` | `/api/github_result/ignored_repos/` | List, add, or remove ignored repositories (`action`: `add` / `remove`, `repo_full_names`); ignored repos are hidden from default triage and muted from recurring alerts |
-| `GET` | `/api/github_result/export/` | Export filtered deduplicated findings (`format`: `csv` / `json`, capped at 50,000 rows, with CSV formula prefix neutralization) |
-| `POST` | `/api/github_scheduler/run/` | Trigger immediate execution for one or more recurring policies (`_id` list) |
-| `GET` | `/api/github_threat/token_status` | Probe GitHub API via the `intel` proxy domain and return both `core` and `search` rate-limit quotas |
-| `GET` | `/api/github_threat/hackers_history` | Query tools discovered from tracked researchers with optional `github_id` and `q` (repo/description/language) filters |
+| `GET` | `/api/github_result/export/` | Export filtered deduplicated findings (`format`: `csv` / `json`, capped at 50,000 rows, including `channel`, `risk_level`, and `matched_rules`, with CSV formula prefix neutralization) |
+| `GET` | `/api/github_result/raw_content/` | Fetch full file source (capped at 384 KB) and up to 5 recent commits on demand by `hash_md5` (or validated `repo_full_name` + `path`) |
+| `POST` | `/api/github_task/` | Create a one-time GitHub leak scan; supports `channels` (`code`/`commit`/`issue`/`repo`/`gist`, default `["code"]`), `query_mode` (`raw` \| `template`), `exclude_keywords`, `scope_id`, `use_builtin_rules`, `enable_size_sharding`, and `skip_syntax_check` |
+| `POST` | `/api/github_scheduler/` / `/api/github_scheduler/update/` | Create or update a recurring monitoring policy; supports `channels`, `query_mode` / `target_expr` / `intent_templates`, `exclude_keywords`, `scope_id`, `use_builtin_rules`, `enable_size_sharding`, and `push_min_risk` (`all` \| `medium` \| `high`) |
+| `POST` | `/api/github_scheduler/run/` | Trigger immediate execution for one or more recurring policies (`_id` list); overlap guard rejects re-dispatch while a prior run is queued or in an active stage |
+| `GET` | `/api/github_threat/token_status` | Probe all tokens in the GitHub PAT pool via the `intel` proxy domain and return aggregated `code_search`, `search`, `core` quotas alongside per-token `tokens` health |
+| `GET` | `/api/github_threat/cve_history` | Query CVE radar records (cross-year discovery, multi-PoC `poc_repos` aggregation, anti-fake-PoC scoring/flags, GHSA/CVE Services `severity`/`cvss_score`/`affected_products` enrichment, and local Nuclei/fingerprint matching); supports optional `severity`, `nuclei_matched`, `asset_matched`, `q`, and `limit` filters |
+| `GET` / `POST` | `/api/github_threat/cve_config` | Read or update CVE radar schedule and push filter rules (`min_severity`: `all`/`medium`/`high`/`critical`, `watch_keywords`, `only_asset_matched`) |
+| `GET` / `POST` | `/api/github_threat/tools_target` / `/tools_target/update` | Manage tracked security tool repositories with 3-tier `Release` → `Tag` → `Commit` fallback, `ETag` `304` caching, per-tool `include_prerelease` toggle, and `release_assets` metadata |
+| `GET` / `POST` | `/api/github_threat/hackers_config` | Read or update researcher radar schedule and tracking dimensions (`track_repos`, `track_stars`, `track_gists`) backed by baseline-diff and `ETag` `304` |
+| `GET` | `/api/github_threat/hackers_history` | Query events discovered from tracked researchers with optional `github_id`, `event_type` (`repo`/`star`/`gist`), and `q` (repo/description/language) filters |
 
+- **GitHub REST `/search/code` Validation, Quota Pacing & Change Tracking**:
+  - Creating or updating tasks/policies validates unquoted query syntax—rejecting bare parentheses `()`, boolean `OR`, regex literals `/.../`, web-only qualifiers (`content:`/`symbol:`/`is:`/`stars:`/`pushed:`, etc.), more than 5 boolean operators, qualifier-only queries without search terms (except scoped file-target combinations pairing `org:`/`repo:`/`user:` with `filename:`/`path:`/`extension:`, such as `org:acme filename:.env`), and search terms exceeding 256 characters (code `1502`), while allowing quoted literals such as `"getPassword()"`.
+  - `github_token` in `GET /api/system_config/general` supports single- or multi-line PAT pools and is returned masked; `POST` merges unmodified masked lines back to stored tokens. The client paces `code_search` (10 req/min), `search` (30 req/min), and `core` (5,000 req/hr) independently with automatic failover on HTTP `401`/`429`, sending `Accept: application/vnd.github.text-match+json` and `X-GitHub-Api-Version: 2022-11-28`.
+  - Tasks persist `api_total_count` and `truncated`; ignored repos and noisy paths are pruned prior to Core API fetches; recurring monitors retain `hash_md5` compatibility while tracking `blob_sha` to re-surface modified files (`content_updated: true`, reset to `pending`, and alert).
+  - Unrecoverable auth/syntax errors (`401`/`422`/missing token) fail fast and persist `github_task.error_msg`; partial bucket failures preserve collected findings and record `github_task.warning_msg`.
 - **Dashboard & Batch Alignment**: `github_monitors` in `GET /api/dashboard/stats` counts `github_scheduler` documents; `POST /api/github_threat/tools_target` and `POST /api/github_threat/hackers_target` accept both single items and batch lists (`repo_urls` / `github_ids`).
 
 ## 10. Notifications & Nuclei Vulnerability Alert Callbacks

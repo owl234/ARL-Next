@@ -35,8 +35,9 @@ def create_index():
         "asset_ip": "scope_id",
         "asset_site": ["scope_id", "tag", "is_catch_all", "task_id", "screenshot"],
         "asset_domain": ["scope_id", "domain"],
-        "github_result": ["github_task_id", "hash_md5", "repo_full_name", "triage_status"],
-        "github_monitor_result": ["github_scheduler_id", "hash_md5", "repo_full_name", "triage_status"],
+        "github_result": ["github_task_id", "hash_md5", "repo_full_name", "triage_status", "risk_level", "channel"],
+        "github_monitor_result": ["github_scheduler_id", "hash_md5", "repo_full_name", "triage_status", "risk_level", "channel"],
+        "github_hash": [[("github_scheduler_id", 1), ("hash_md5", 1)]],
         "github_hackers_history": "insert_time",
         "github_cve_history": "insert_time",
         "wih": ["task_id", "record_type", "fnv_hash", "site", "content", "save_date"],
@@ -159,6 +160,14 @@ def create_index():
         "asset_cip": [
             [("scope_id", 1), ("cidr_ip", 1)],
             [("scope_id", 1), ("save_date", -1)],
+        ],
+        "github_cve_history": [
+            [("cve_name", 1)],
+            [("severity", 1), ("insert_time", -1)],
+        ],
+        "github_hackers_history": [
+            [("owner", 1), ("event_type", 1), ("insert_time", -1)],
+            [("full_name", 1), ("event_type", 1)],
         ],
     }
     for col_name, idx_list in compound_indexes.items():

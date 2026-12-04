@@ -231,6 +231,30 @@ def _build_match_query(filters: Dict[str, Any], ignored_repos: List[str], schedu
     elif triage_status in (TRIAGE_CONFIRMED, TRIAGE_FALSE_POSITIVE):
         and_clauses.append({"triage_status": triage_status})
 
+    risk_level = (filters.get("risk_level") or "").strip().lower()
+    if risk_level == "low":
+        and_clauses.append({
+            "$or": [
+                {"risk_level": "low"},
+                {"risk_level": {"$exists": False}},
+                {"risk_level": ""},
+            ]
+        })
+    elif risk_level in ("high", "medium"):
+        and_clauses.append({"risk_level": risk_level})
+
+    channel = (filters.get("channel") or "").strip().lower()
+    if channel == "code":
+        and_clauses.append({
+            "$or": [
+                {"channel": "code"},
+                {"channel": {"$exists": False}},
+                {"channel": ""},
+            ]
+        })
+    elif channel in ("commit", "issue", "repo", "gist"):
+        and_clauses.append({"channel": channel})
+
     only_ignored = bool(filters.get("only_ignored"))
     include_ignored = bool(filters.get("include_ignored"))
     if only_ignored:
@@ -325,7 +349,25 @@ def _enrich_finding_doc(
         tid for tid in clean_tids if not (task_map.get(tid) or {}).get("github_scheduler_id")
     }))
     item["is_repo_ignored"] = item.get("repo_full_name", "") in ignored_set
+    item["channel"] = item.get("channel") if item.get("channel") in ("code", "commit", "issue", "repo", "gist") else "code"
+    item["channel_meta"] = item.get("channel_meta") if isinstance(item.get("channel_meta"), dict) else {}
+    item["risk_level"] = item.get("risk_level") if item.get("risk_level") in ("high", "medium", "low") else "low"
+    item["matched_rules"] = list(item.get("matched_rules") or [])
+    item["secret_previews"] = list(item.get("secret_previews") or [])
+    raw_assets = item.get("extracted_assets")
+    if isinstance(raw_assets, dict):
+        item["extracted_assets"] = {
+            "domains": list(raw_assets.get("domains") or []),
+            "urls": list(raw_assets.get("urls") or []),
+            "ips": list(raw_assets.get("ips") or []),
+        }
+    else:
+        item["extracted_assets"] = {"domains": [], "urls": [], "ips": []}
+    item["matched_intent"] = item.get("matched_intent") or ""
     return item
+
+
+_RISK_ORDER = {"high": 3, "medium": 2, "low": 1}
 
 
 def _build_base_dedup_pipeline(
@@ -336,6 +378,7 @@ def _build_base_dedup_pipeline(
     source_type = filters.get("source_type") or "all"
     has_task_id = bool(filters.get("github_task_id"))
     has_scheduler_id = bool(filters.get("github_scheduler_id"))
+    sort_by = (filters.get("sort_by") or "latest").strip().lower()
 
     pipeline: List[Dict[str, Any]] = []
     if match_query:
@@ -362,8 +405,26 @@ def _build_base_dedup_pipeline(
                 "scheduler_ids": {"$addToSet": "$github_scheduler_id"},
             }
         },
-        {"$sort": {"doc._id": -1}},
     ])
+    if sort_by == "risk":
+        pipeline.extend([
+            {
+                "$addFields": {
+                    "_risk_rank": {
+                        "$switch": {
+                            "branches": [
+                                {"case": {"$eq": ["$doc.risk_level", "high"]}, "then": 3},
+                                {"case": {"$eq": ["$doc.risk_level", "medium"]}, "then": 2},
+                            ],
+                            "default": 1,
+                        }
+                    }
+                }
+            },
+            {"$sort": {"_risk_rank": -1, "doc._id": -1}},
+        ])
+    else:
+        pipeline.append({"$sort": {"doc._id": -1}})
     return root_col, pipeline
 
 
@@ -403,7 +464,16 @@ def _collect_dedup_rows_fallback(filters: Dict[str, Any], match_query: Dict[str,
                 entry["task_ids"].append(doc["github_task_id"])
             if doc.get("github_scheduler_id") and doc["github_scheduler_id"] not in entry["scheduler_ids"]:
                 entry["scheduler_ids"].append(doc["github_scheduler_id"])
-    return list(grouped.values())
+    rows = list(grouped.values())
+    if (filters.get("sort_by") or "latest").strip().lower() == "risk":
+        rows.sort(
+            key=lambda r: (
+                _RISK_ORDER.get(r["doc"].get("risk_level") or "low", 1),
+                str(r["doc"].get("_id", "")),
+            ),
+            reverse=True,
+        )
+    return rows
 
 
 def query_unified_findings(filters: Dict[str, Any]) -> Dict[str, Any]:
@@ -602,16 +672,26 @@ def get_findings_stats() -> Dict[str, int]:
             "$group": {
                 "_id": _dedup_key_expr(),
                 "triage_status": {"$first": {"$ifNull": ["$triage_status", TRIAGE_PENDING]}},
+                "risk_level": {"$first": {"$ifNull": ["$risk_level", "low"]}},
             }
         },
         {
             "$group": {
                 "_id": {
-                    "$cond": [
-                        {"$in": ["$triage_status", [TRIAGE_CONFIRMED, TRIAGE_FALSE_POSITIVE]]},
-                        "$triage_status",
-                        TRIAGE_PENDING,
-                    ]
+                    "triage": {
+                        "$cond": [
+                            {"$in": ["$triage_status", [TRIAGE_CONFIRMED, TRIAGE_FALSE_POSITIVE]]},
+                            "$triage_status",
+                            TRIAGE_PENDING,
+                        ]
+                    },
+                    "risk": {
+                        "$cond": [
+                            {"$in": ["$risk_level", ["high", "medium"]]},
+                            "$risk_level",
+                            "low",
+                        ]
+                    },
                 },
                 "count": {"$sum": 1},
             }
@@ -619,11 +699,17 @@ def get_findings_stats() -> Dict[str, int]:
     ])
 
     counts = {TRIAGE_PENDING: 0, TRIAGE_CONFIRMED: 0, TRIAGE_FALSE_POSITIVE: 0}
+    risk_counts = {"high": 0, "medium": 0, "low": 0}
     try:
         for row in utils.conn_db("github_result").aggregate(pipeline, allowDiskUse=True):
-            status_key = row.get("_id")
+            key_doc = row.get("_id") or {}
+            cnt_val = int(row.get("count", 0) or 0)
+            status_key = key_doc.get("triage") if isinstance(key_doc, dict) else key_doc
+            risk_key = key_doc.get("risk") if isinstance(key_doc, dict) else "low"
             if status_key in counts:
-                counts[status_key] = row.get("count", 0)
+                counts[status_key] += cnt_val
+            if risk_key in risk_counts:
+                risk_counts[risk_key] += cnt_val
     except NotImplementedError:
         dedup_rows = _collect_dedup_rows_fallback({"source_type": "all"}, match_non_ignored)
         triage_map = get_triage_status_map([r["doc"].get("hash_md5") for r in dedup_rows if r["doc"].get("hash_md5")])
@@ -634,6 +720,8 @@ def get_findings_stats() -> Dict[str, int]:
             if st not in counts:
                 st = TRIAGE_PENDING
             counts[st] += 1
+            rl = doc.get("risk_level") if doc.get("risk_level") in risk_counts else "low"
+            risk_counts[rl] += 1
     except Exception:
         pass
 
@@ -647,6 +735,8 @@ def get_findings_stats() -> Dict[str, int]:
         "confirmed": counts[TRIAGE_CONFIRMED],
         "false_positive": counts[TRIAGE_FALSE_POSITIVE],
         "total": counts[TRIAGE_PENDING] + counts[TRIAGE_CONFIRMED] + counts[TRIAGE_FALSE_POSITIVE],
+        "high_risk": risk_counts["high"],
+        "medium_risk": risk_counts["medium"],
         "ignored_repos": len(ignored_repos),
         "running_tasks": running_tasks,
         "running_schedulers": running_schedulers,
@@ -689,8 +779,11 @@ def export_unified_findings(filters: Dict[str, Any], export_format: str = "csv")
     output = io.StringIO()
     writer = csv.writer(output)
     headers = [
+        "channel",
         "repo_full_name",
         "path",
+        "risk_level",
+        "matched_rules",
         "triage_status",
         "keyword",
         "source_type",
@@ -703,8 +796,11 @@ def export_unified_findings(filters: Dict[str, Any], export_format: str = "csv")
     writer.writerow(headers)
     for item in items:
         writer.writerow([
+            csv_literal(item.get("channel", "code")),
             csv_literal(item.get("repo_full_name", "")),
             csv_literal(item.get("path", "")),
+            csv_literal(item.get("risk_level", "low")),
+            csv_literal(", ".join(item.get("matched_rules") or [])),
             csv_literal(item.get("triage_status", TRIAGE_PENDING)),
             csv_literal(item.get("keyword", "")),
             csv_literal(item.get("source_type", "")),

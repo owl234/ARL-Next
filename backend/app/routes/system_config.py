@@ -591,6 +591,19 @@ class GeneralConfig(ARLResource):
             except Exception:
                 masked_proxy_url = "***"
 
+        masked_github_token = ""
+        github_token_count = 0
+        raw_github_token = Config.GITHUB_TOKEN
+        if raw_github_token:
+            try:
+                from app.services.github_client import mask_github_token_pool, parse_github_tokens
+                masked_github_token = mask_github_token_pool(raw_github_token)
+                github_token_count = len(parse_github_tokens(raw_github_token))
+            except Exception:
+                lines = [ln.strip() for ln in str(raw_github_token).splitlines() if ln.strip()]
+                masked_github_token = "\n".join("****" for _ in lines)
+                github_token_count = len(lines)
+
         data = {
             "celery_broker_url": Config.CELERY_BROKER_URL,
             "mongo_url": Config.MONGO_URL,
@@ -605,7 +618,8 @@ class GeneralConfig(ARLResource):
             "fofa_page_size": Config.FOFA_PAGE_SIZE,
             "so_search_cookie": Config.SO_SEARCH_COOKIE,
             "bing_search_cookie": Config.BING_SEARCH_COOKIE,
-            "github_token": Config.GITHUB_TOKEN,
+            "github_token": masked_github_token,
+            "github_token_count": github_token_count,
 
             "tyc_id": Config.TYC_ID,
             "tyc_token": Config.TYC_TOKEN,
@@ -667,7 +681,7 @@ class GeneralConfig(ARLResource):
         """
         from flask import request
         from app.utils.conn import conn_db
-        from app.config import clear_system_config_cache, bump_system_config_version
+        from app.config import Config, clear_system_config_cache, bump_system_config_version
 
         req_data = request.json
         if not req_data:
@@ -682,7 +696,18 @@ class GeneralConfig(ARLResource):
         
         if "so_search_cookie" in req_data: doc["so_search_cookie"] = req_data["so_search_cookie"]
         if "bing_search_cookie" in req_data: doc["bing_search_cookie"] = req_data["bing_search_cookie"]
-        if "github_token" in req_data: doc["github_token"] = req_data["github_token"]
+        if "github_token" in req_data:
+            submitted_gh_token = req_data["github_token"]
+            existing_general = conn_db("system_config").find_one({"_id": "general_config"}) or {}
+            stored_gh_token = existing_general.get("github_token") or Config.GITHUB_TOKEN
+            try:
+                from app.services.github_client import merge_masked_github_tokens, reset_github_token_pool
+                doc["github_token"] = merge_masked_github_tokens(submitted_gh_token, stored_gh_token)
+                reset_github_token_pool()
+            except Exception:
+                raw_sub = str(submitted_gh_token or "").strip()
+                if "****" not in raw_sub:
+                    doc["github_token"] = raw_sub
 
         if "tyc_id" in req_data: doc["tyc_id"] = req_data["tyc_id"]
         if "tyc_token" in req_data: doc["tyc_token"] = req_data["tyc_token"]

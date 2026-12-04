@@ -306,9 +306,11 @@ test('GitHub 监控与一次性任务在中英文下使用相同请求、关键�
     i18n.global.locale.value = locale;
     const calls = [];
     const page = component('views/GithubManage.vue', {
-      schedulerForm: { name: '用户监控', keyword: 'org:example 原始关键字', cron: '*/30 * * * *' },
+      formatGithubQueryError: () => '',
+      parseMultilineList: () => [],
+      schedulerForm: { name: '用户监控', keyword: 'org:example 原始关键字', cron: '*/30 * * * *', query_mode: 'raw', push_min_risk: 'all' },
       schedulerIsEdit: ref(false), schedulerSubmitLoading: ref(false), schedulerModalVisible: ref(true), onSchedulerSearch() {},
-      taskForm: { name: '用户任务', keyword: 'repo:example/project config' }, taskSubmitLoading: ref(false), taskModalVisible: ref(true), onTaskSearch() {},
+      taskForm: { name: '用户任务', keyword: 'repo:example/project config', query_mode: 'raw' }, taskSubmitLoading: ref(false), taskModalVisible: ref(true), onTaskSearch() {},
       request: { async post(url, data) { calls.push({ url, data: plain(data) }); return { code: 200 }; } },
     });
     await page.read('submitSchedulerModal')();

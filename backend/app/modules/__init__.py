@@ -556,6 +556,10 @@ error_map = {
         "message": "关键字为空",
         "code": 1501,
     },
+    "GithubKeywordInvalid": {
+        "message": "关键字语法无效",
+        "code": 1502,
+    },
     "Error": {
         "message": "系统异常",
         "code": 500,
@@ -662,6 +666,7 @@ class ErrorMsg:
     IsForbiddenDomain = error_map["IsForbiddenDomain"]
     RuleInvalid = error_map["RuleInvalid"]
     GithubKeywordEmpty = error_map["GithubKeywordEmpty"]
+    GithubKeywordInvalid = error_map["GithubKeywordInvalid"]
     Error = error_map["Error"]
     CronError = error_map["CronError"]
     IPInvalid = error_map["IPInvalid"]

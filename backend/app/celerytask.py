@@ -607,14 +607,42 @@ def oneshot_ip_exec(options):
 def github_task_task(options):
     task_id = options["task_id"]
     keyword = options["keyword"]
-    wrap_tasks.github_task_task(task_id=task_id, keyword=keyword)
+    use_builtin_rules = options.get("use_builtin_rules", True)
+    enable_size_sharding = bool(options.get("enable_size_sharding", False))
+    wrap_tasks.github_task_task(
+        task_id=task_id,
+        keyword=keyword,
+        use_builtin_rules=use_builtin_rules,
+        enable_size_sharding=enable_size_sharding,
+        query_mode=options.get("query_mode", "raw"),
+        target_expr=options.get("target_expr", ""),
+        intent_templates=options.get("intent_templates"),
+        exclude_keywords=options.get("exclude_keywords"),
+        scope_id=options.get("scope_id", ""),
+        channels=options.get("channels"),
+    )
 
 
 def github_task_monitor(options):
     task_id = options["task_id"]
     keyword = options["keyword"]
     scheduler_id = options["github_scheduler_id"]
-    wrap_tasks.github_task_monitor(task_id=task_id, keyword=keyword, scheduler_id=scheduler_id)
+    use_builtin_rules = options.get("use_builtin_rules", True)
+    enable_size_sharding = bool(options.get("enable_size_sharding", False))
+    wrap_tasks.github_task_monitor(
+        task_id=task_id,
+        keyword=keyword,
+        scheduler_id=scheduler_id,
+        use_builtin_rules=use_builtin_rules,
+        enable_size_sharding=enable_size_sharding,
+        query_mode=options.get("query_mode", "raw"),
+        target_expr=options.get("target_expr", ""),
+        intent_templates=options.get("intent_templates"),
+        exclude_keywords=options.get("exclude_keywords"),
+        push_min_risk=options.get("push_min_risk", "all"),
+        scope_id=options.get("scope_id", ""),
+        channels=options.get("channels"),
+    )
 
 
 def asset_site_update(options):

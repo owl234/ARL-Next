@@ -50,10 +50,11 @@ def submit_github_task(task_data, action, delay_flag=True):
 # Github 监控任务下发
 def github_cron_run(item):
     scheduler_id = str(item["_id"])
-    # 防止同一监控策略在上一轮任务仍处于排队或运行态时重叠触发导致重复采集与重复推送
+    # 防止同一监控策略在上一轮任务仍处于排队或阶段执行态（如 search / fetch content-*）时重叠触发
+    terminal_statuses = list({TaskStatus.DONE, TaskStatus.STOP, TaskStatus.ERROR, "done", "stop", "error"})
     active_task = utils.conn_db("github_task").find_one({
         "github_scheduler_id": scheduler_id,
-        "status": {"$in": [TaskStatus.WAITING, TaskStatus.RUNNING, "waiting", "running"]},
+        "status": {"$nin": terminal_statuses},
     })
     if active_task:
         return f"监控策略 {item.get('name', scheduler_id)} 已有任务正在执行中，请等待本轮完成"
@@ -61,6 +62,15 @@ def github_cron_run(item):
     task_data = {
         "name": "GitHub监控-" + item["name"],
         "keyword": item["keyword"],
+        "use_builtin_rules": item.get("use_builtin_rules", True),
+        "enable_size_sharding": bool(item.get("enable_size_sharding", False)),
+        "query_mode": item.get("query_mode") or "raw",
+        "target_expr": item.get("target_expr") or "",
+        "intent_templates": list(item.get("intent_templates") or []),
+        "exclude_keywords": list(item.get("exclude_keywords") or []),
+        "channels": list(item.get("channels") or ["code"]),
+        "push_min_risk": item.get("push_min_risk") or "all",
+        "scope_id": item.get("scope_id") or "",
         "start_time": "-",
         "end_time": "-",
         "github_scheduler_id": scheduler_id,

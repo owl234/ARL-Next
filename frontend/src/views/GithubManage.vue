@@ -41,9 +41,32 @@
         </div>
 
         <div class="arl-hero-right">
-          <!-- Token 与双维度额度胶囊 -->
+          <!-- Token 与三桶配额胶囊 -->
           <div class="gh-token-pill-wrap">
-            <a-tooltip :title="tokenTooltipText" placement="bottomRight">
+            <a-popover placement="bottomRight" trigger="hover">
+              <template #content>
+                <div class="gh-token-popover">
+                  <div class="gh-token-popover-summary">{{ tokenTooltipText }}</div>
+                  <div v-if="tokenStatus.tokens.length > 0" class="gh-token-popover-list">
+                    <div
+                      v-for="(tk, idx) in tokenStatus.tokens"
+                      :key="`${tk.mask}-${idx}`"
+                      class="gh-token-popover-row"
+                    >
+                      <span class="gh-token-mask">{{ tk.mask }}</span>
+                      <a-tag :color="tk.status === 'valid' ? 'success' : (tk.status === 'rate_limited' ? 'warning' : 'error')">
+                        <template v-if="tk.code_search && tk.code_search.limit > 0">
+                          Code {{ tk.code_search.remaining }}/{{ tk.code_search.limit }} · Core {{ tk.core?.remaining ?? 0 }}
+                        </template>
+                        <template v-else-if="tk.core">
+                          Search {{ tk.search?.remaining ?? 0 }}/{{ tk.search?.limit ?? 30 }} · Core {{ tk.core?.remaining ?? 0 }}
+                        </template>
+                        <template v-else>{{ tk.msg || tk.status }}</template>
+                      </a-tag>
+                    </div>
+                  </div>
+                </div>
+              </template>
               <a-tag
                 :color="tokenTagColor"
                 class="gh-token-pill"
@@ -52,7 +75,7 @@
                 <key-outlined />
                 <span>{{ tokenPillLabel }}</span>
               </a-tag>
-            </a-tooltip>
+            </a-popover>
             <a-tooltip :title="pageText('pages.githubRecheckToken')">
               <a-button type="text" size="small" :loading="tokenChecking" @click="fetchTokenStatus">
                 <template #icon><reload-outlined /></template>
@@ -245,6 +268,42 @@
               <a-select-option value="all">{{ pageText('pages.githubSourceAll') }}</a-select-option>
               <a-select-option value="task">{{ pageText('pages.githubSourceManual') }}</a-select-option>
               <a-select-option value="scheduler">{{ pageText('pages.githubSourceScheduler') }}</a-select-option>
+            </a-select>
+
+            <a-select
+              v-model:value="findingsSearchForm.channel"
+              size="small"
+              class="gh-width-120"
+              allowClear
+              :placeholder="pageText('pages.githubChannelAll')"
+              @change="onFindingsSearch"
+            >
+              <a-select-option v-for="ch in githubChannelsList" :key="ch.id" :value="ch.id">
+                {{ pageText(ch.labelKey) }}
+              </a-select-option>
+            </a-select>
+
+            <a-select
+              v-model:value="findingsSearchForm.risk_level"
+              size="small"
+              class="gh-width-120"
+              allowClear
+              :placeholder="pageText('pages.githubRiskAll')"
+              @change="onFindingsSearch"
+            >
+              <a-select-option value="high">{{ pageText('pages.githubRiskHigh') }} ({{ findingsStats.high_risk || 0 }})</a-select-option>
+              <a-select-option value="medium">{{ pageText('pages.githubRiskMedium') }} ({{ findingsStats.medium_risk || 0 }})</a-select-option>
+              <a-select-option value="low">{{ pageText('pages.githubRiskLow') }}</a-select-option>
+            </a-select>
+
+            <a-select
+              v-model:value="findingsSearchForm.sort_by"
+              size="small"
+              class="gh-width-120"
+              @change="onFindingsSearch"
+            >
+              <a-select-option value="latest">{{ pageText('pages.githubSortLatest') }}</a-select-option>
+              <a-select-option value="risk">{{ pageText('pages.githubSortRisk') }}</a-select-option>
             </a-select>
 
             <a-input
@@ -457,9 +516,29 @@
               @pressEnter="onCveSearch"
             />
           </div>
+          <div class="arl-filter-item">
+            <span class="arl-filter-label">{{ pageText('pages.githubCveSeverityLabel') }}</span>
+            <a-select
+              v-model:value="cveSearchForm.severity"
+              :placeholder="pageText('pages.githubCveSeverityAll')"
+              size="small"
+              class="gh-width-110"
+              allowClear
+              @change="onCveSearch"
+            >
+              <a-select-option value="critical">{{ pageText('pages.githubCveSevCritical') }}</a-select-option>
+              <a-select-option value="high">{{ pageText('pages.githubCveSevHigh') }}</a-select-option>
+              <a-select-option value="medium">{{ pageText('pages.githubCveSevMedium') }}</a-select-option>
+              <a-select-option value="low">{{ pageText('pages.githubCveSevLow') }}</a-select-option>
+            </a-select>
+          </div>
           <div class="gh-inline-switch-box">
             <a-switch v-model:checked="cveSearchForm.todayOnly" size="small" @change="onCveSearch" />
             <span>{{ pageText('pages.githubOnlyTodayCve') }}</span>
+          </div>
+          <div class="gh-inline-switch-box">
+            <a-switch v-model:checked="cveSearchForm.onlyAssetMatched" size="small" @change="onCveSearch" />
+            <span>{{ pageText('pages.githubCveOnlyAssetMatched') }}</span>
           </div>
           <a-button size="small" @click="resetCveSearch">
             <template #icon><undo-outlined /></template>
@@ -468,6 +547,41 @@
         </div>
 
         <div class="arl-actions-group">
+          <a-popover trigger="click" placement="bottomRight">
+            <template #title>{{ pageText('pages.githubCvePushFilterTitle') }}</template>
+            <template #content>
+              <div class="gh-cve-filter-popover">
+                <div class="gh-cve-filter-field">
+                  <span class="gh-cve-filter-label">{{ pageText('pages.githubCveMinSeverityLabel') }}</span>
+                  <a-select v-model:value="cveConfig.min_severity" size="small" style="width: 100%">
+                    <a-select-option value="all">{{ pageText('pages.githubCveSeverityAll') }}</a-select-option>
+                    <a-select-option value="medium">{{ pageText('pages.githubCveSevMedium') }}+</a-select-option>
+                    <a-select-option value="high">{{ pageText('pages.githubCveSevHigh') }}+</a-select-option>
+                    <a-select-option value="critical">{{ pageText('pages.githubCveSevCritical') }}</a-select-option>
+                  </a-select>
+                </div>
+                <div class="gh-cve-filter-field">
+                  <span class="gh-cve-filter-label">{{ pageText('pages.githubCveWatchKeywordsLabel') }}</span>
+                  <a-input
+                    v-model:value="cveConfig.watch_keywords_text"
+                    size="small"
+                    :placeholder="pageText('pages.githubCveWatchKeywordsPlaceholder')"
+                  />
+                </div>
+                <div class="gh-cve-filter-field">
+                  <a-checkbox v-model:checked="cveConfig.only_asset_matched">
+                    {{ pageText('pages.githubCveOnlyAssetMatchedPush') }}
+                  </a-checkbox>
+                </div>
+                <div class="gh-cve-filter-actions">
+                  <a-button type="primary" ghost size="small" @click="saveCveConfig">
+                    {{ pageText('pages.confirm') }}
+                  </a-button>
+                </div>
+              </div>
+            </template>
+            <a-button size="small">{{ pageText('pages.githubCvePushFilterBtn') }}</a-button>
+          </a-popover>
           <div class="gh-schedule-strip">
             <span>{{ pageText('pages.scheduledMonitoring') }}</span>
             <a-switch size="small" v-model:checked="cveConfig.enabled" @change="saveCveConfig" />
@@ -562,6 +676,18 @@
             {{ pageText('pages.viewAllDiscoveredTools') }}
           </a-button>
           <div class="gh-schedule-strip">
+            <span>{{ pageText('pages.githubHackerTrackDimsLabel') }}</span>
+            <a-checkbox v-model:checked="hackersConfig.track_repos" @change="saveHackersConfig">
+              {{ pageText('pages.githubHackerTrackRepos') }}
+            </a-checkbox>
+            <a-checkbox v-model:checked="hackersConfig.track_stars" @change="saveHackersConfig">
+              {{ pageText('pages.githubHackerTrackStars') }}
+            </a-checkbox>
+            <a-checkbox v-model:checked="hackersConfig.track_gists" @change="saveHackersConfig">
+              {{ pageText('pages.githubHackerTrackGists') }}
+            </a-checkbox>
+          </div>
+          <div class="gh-schedule-strip">
             <span>{{ pageText('pages.monitoringEnabled') }}</span>
             <a-switch size="small" v-model:checked="hackersConfig.enabled" @change="saveHackersConfig" />
             <a-select
@@ -624,7 +750,11 @@
                 >
                   {{ record.repo_full_name }}
                 </a>
+                <a-tag v-if="record.channel && record.channel !== 'code'" :color="channelTagColor(record.channel)">
+                  {{ channelLabel(record.channel) }}
+                </a-tag>
                 <a-tag v-if="record.is_repo_ignored" color="default">{{ pageText('pages.githubTriageIgnoredView') }}</a-tag>
+                <a-tag v-if="record.content_updated" color="orange">{{ pageText('pages.githubContentUpdatedTag') }}</a-tag>
                 <a-tag v-if="record.source_count > 1" color="purple">
                   {{ pageText('pages.githubHitSourcesCount', { count: record.source_count }) }}
                 </a-tag>
@@ -661,9 +791,22 @@
 
           <template v-else-if="column.key === 'triage_status'">
             <div class="gh-triage-cell">
-              <a-tag :color="triageStatusColor(record.triage_status)">
-                {{ triageStatusLabel(record.triage_status) }}
-              </a-tag>
+              <div class="gh-triage-badges">
+                <a-tag :color="riskLevelColor(record.risk_level)">
+                  {{ riskLevelLabel(record.risk_level) }}
+                </a-tag>
+                <a-tag :color="triageStatusColor(record.triage_status)">
+                  {{ triageStatusLabel(record.triage_status) }}
+                </a-tag>
+              </div>
+              <div v-if="record.matched_rules?.length" class="gh-matched-rules-row">
+                <a-tag v-for="rule in record.matched_rules.slice(0, 2)" :key="rule" color="volcano" class="gh-mini-rule-tag">
+                  {{ rule }}
+                </a-tag>
+                <a-tooltip v-if="record.matched_rules.length > 2" :title="record.matched_rules.join(', ')">
+                  <span class="gh-more-rules">+{{ record.matched_rules.length - 2 }}</span>
+                </a-tooltip>
+              </div>
               <div v-if="record.triage_note" class="gh-triage-note-preview" :title="record.triage_note">
                 {{ record.triage_note }}
               </div>
@@ -679,6 +822,11 @@
 
           <template v-else-if="column.key === 'action'">
             <div class="gh-row-actions">
+              <a-tooltip v-if="record.channel === 'repo'" :title="pageText('pages.githubDeepScanRepoBtn')">
+                <a-button size="small" type="primary" ghost @click="quickScanShadowRepo(record.repo_full_name)">
+                  <template #icon><search-outlined /></template>
+                </a-button>
+              </a-tooltip>
               <a-tooltip :title="pageText('pages.githubMarkConfirmed')">
                 <a-button
                   size="small"
@@ -821,6 +969,8 @@
                   {{ file.path }} <link-outlined />
                 </a>
                 <div class="gh-row-actions">
+                  <a-tag :color="riskLevelColor(file.risk_level)">{{ riskLevelLabel(file.risk_level) }}</a-tag>
+                  <a-tag v-if="file.content_updated" color="orange">{{ pageText('pages.githubContentUpdatedTag') }}</a-tag>
                   <a-tag :color="triageStatusColor(file.triage_status)">{{ triageStatusLabel(file.triage_status) }}</a-tag>
                   <span class="gh-time-text">{{ file.commit_date || '-' }}</span>
                   <a-button size="small" @click="updateTriageStatus([file.hash_md5], 'confirmed')">
@@ -900,9 +1050,17 @@
             </a-tooltip>
           </template>
           <template v-else-if="column.key === 'status'">
-            <a-tag :color="formatGithubStatusColor(record.status)">
-              {{ formatTaskStatus(record.status) }}
-            </a-tag>
+            <div class="gh-status-cell">
+              <a-tag :color="formatGithubStatusColor(record.status)">
+                {{ formatTaskStatus(record.status) }}
+              </a-tag>
+              <a-tooltip v-if="record.error_msg" :title="record.error_msg">
+                <exclamation-circle-outlined class="gh-status-error-icon" />
+              </a-tooltip>
+              <a-tooltip v-else-if="record.warning_msg" :title="record.warning_msg">
+                <warning-outlined class="gh-status-warn-icon" />
+              </a-tooltip>
+            </div>
           </template>
           <template v-else-if="column.key === 'action'">
             <div class="gh-row-actions">
@@ -991,20 +1149,36 @@
             <a-tag color="blue">{{ record.keyword }}</a-tag>
           </template>
           <template v-else-if="column.key === 'result_count'">
-            <a-tooltip :title="pageText('pages.githubTaskResultCountTip')">
-              <a-tag
-                :color="(record.result_count || 0) > 0 ? 'geekblue' : 'default'"
-                class="gh-clickable-tag"
-                @click="openResultDrawer(record, 'task')"
+            <div class="gh-status-cell">
+              <a-tooltip :title="pageText('pages.githubTaskResultCountTip')">
+                <a-tag
+                  :color="(record.result_count || 0) > 0 ? 'geekblue' : 'default'"
+                  class="gh-clickable-tag"
+                  @click="openResultDrawer(record, 'task')"
+                >
+                  {{ record.result_count || 0 }}
+                </a-tag>
+              </a-tooltip>
+              <a-tooltip
+                v-if="record.truncated"
+                :title="pageText('pages.githubTruncatedTooltip', { total: record.api_total_count || 0 })"
               >
-                {{ record.result_count || 0 }}
-              </a-tag>
-            </a-tooltip>
+                <a-tag color="warning" style="margin: 0;">{{ pageText('pages.githubTruncatedTag') }}</a-tag>
+              </a-tooltip>
+            </div>
           </template>
           <template v-else-if="column.key === 'status'">
-            <a-tag :color="formatGithubStatusColor(record.status)">
-              {{ formatTaskStatus(record.status) }}
-            </a-tag>
+            <div class="gh-status-cell">
+              <a-tag :color="formatGithubStatusColor(record.status)">
+                {{ formatTaskStatus(record.status) }}
+              </a-tag>
+              <a-tooltip v-if="record.error_msg" :title="record.error_msg">
+                <exclamation-circle-outlined class="gh-status-error-icon" />
+              </a-tooltip>
+              <a-tooltip v-else-if="record.warning_msg" :title="record.warning_msg">
+                <warning-outlined class="gh-status-warn-icon" />
+              </a-tooltip>
+            </div>
           </template>
           <template v-else-if="column.key === 'action'">
             <div class="gh-row-actions">
@@ -1077,8 +1251,27 @@
                 <a :href="record.cve_url" target="_blank" rel="noopener noreferrer" class="gh-cve-link">
                   {{ record.cve_name }} <link-outlined />
                 </a>
+                <a-tag v-if="record.severity && record.severity !== 'unknown'" :color="cveSeverityColor(record.severity)">
+                  {{ cveSeverityLabel(record.severity) }}<template v-if="record.cvss_score !== null && record.cvss_score !== undefined"> {{ record.cvss_score }}</template>
+                </a-tag>
                 <a-tag v-if="isTodayRecord(record.insert_time, record.pushed_at)" color="red">
                   {{ pageText('pages.githubTodayNewTag') }}
+                </a-tag>
+              </div>
+              <div class="gh-cve-tags-row">
+                <a-tag v-if="record.nuclei_matched" color="green">
+                  {{ pageText('pages.githubCveNucleiCovered') }}
+                </a-tag>
+                <a-tag
+                  v-if="(record.poc_count || record.poc_repos?.length || 0) > 1"
+                  color="blue"
+                  class="gh-clickable-tag"
+                  @click="openCvePocDrawer(record)"
+                >
+                  {{ pageText('pages.githubCvePocCountTag', { count: record.poc_count || record.poc_repos.length }) }}
+                </a-tag>
+                <a-tag v-if="hasSuspiciousPocFlag(record)" color="warning">
+                  {{ pageText('pages.githubCveSuspiciousPocTag') }}
                 </a-tag>
               </div>
               <div class="gh-cve-quick-ops">
@@ -1095,6 +1288,17 @@
             <a-typography-paragraph :ellipsis="{ rows: 2, expandable: true, symbol: pageText('pages.expand') }" class="page-flush-bottom">
               {{ record.desc }}
             </a-typography-paragraph>
+            <div v-if="record.asset_matched_tags?.length || record.affected_products?.length || record.cwes?.length" class="gh-cve-tags-row">
+              <a-tag v-if="record.asset_matched_tags?.length" color="volcano">
+                {{ pageText('pages.githubCveAssetHitTag', { tags: record.asset_matched_tags.slice(0, 3).join(', ') }) }}
+              </a-tag>
+              <a-tag v-for="prod in (record.affected_products || []).slice(0, 3)" :key="prod" color="geekblue">
+                {{ prod }}
+              </a-tag>
+              <a-tag v-for="cwe in (record.cwes || []).slice(0, 2)" :key="cwe" color="default">
+                {{ cwe }}
+              </a-tag>
+            </div>
           </template>
           <template v-else-if="column.key === 'action'">
             <div class="gh-row-actions">
@@ -1160,19 +1364,31 @@
             </div>
           </template>
           <template v-else-if="column.key === 'last_tag'">
-            <a
-              v-if="record.last_tag && record.release_url"
-              :href="record.release_url"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              <a-tag color="cyan">{{ record.last_tag }} <link-outlined /></a-tag>
-            </a>
-            <a-tag v-else-if="record.last_tag" color="cyan">{{ record.last_tag }}</a-tag>
-            <span v-else class="page-placeholder">{{ pageText('pages.noVersionAvailable') }}</span>
+            <div class="gh-repo-line">
+              <a
+                v-if="record.last_tag && record.release_url"
+                :href="record.release_url"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <a-tag color="cyan">{{ record.last_tag }} <link-outlined /></a-tag>
+              </a>
+              <a-tag v-else-if="record.last_tag" color="cyan">{{ record.last_tag }}</a-tag>
+              <span v-else class="page-placeholder">{{ pageText('pages.noVersionAvailable') }}</span>
+              <a-tag v-if="record.track_mode" :color="toolTrackModeColor(record.track_mode)" class="gh-mini-rule-tag">
+                {{ toolTrackModeLabel(record.track_mode) }}
+              </a-tag>
+            </div>
           </template>
           <template v-else-if="column.key === 'action'">
             <div class="gh-row-actions">
+              <a-tooltip :title="pageText('pages.githubToolIncludePrerelease')">
+                <a-switch
+                  size="small"
+                  :checked="Boolean(record.include_prerelease)"
+                  @change="(checked) => toggleToolPrerelease(record, checked)"
+                />
+              </a-tooltip>
               <a-button size="small" @click="openToolNotesDrawer(record)">
                 {{ pageText('pages.githubToolReleaseNotes') }}
               </a-button>
@@ -1385,10 +1601,35 @@
             >
               {{ findingDetailRecord.repo_full_name }} <link-outlined />
             </a>
+            <a-tag v-if="findingDetailRecord.channel && findingDetailRecord.channel !== 'code'" :color="channelTagColor(findingDetailRecord.channel)">
+              {{ channelLabel(findingDetailRecord.channel) }}
+            </a-tag>
             <a-tag color="blue">{{ findingDetailRecord.keyword }}</a-tag>
+            <a-tag :color="riskLevelColor(findingDetailRecord.risk_level)">
+              {{ riskLevelLabel(findingDetailRecord.risk_level) }}
+            </a-tag>
             <a-tag :color="triageStatusColor(findingDetailRecord.triage_status)">
               {{ triageStatusLabel(findingDetailRecord.triage_status) }}
             </a-tag>
+            <a-button
+              v-if="findingDetailRecord.channel === 'repo'"
+              size="small"
+              type="primary"
+              ghost
+              @click="quickScanShadowRepo(findingDetailRecord.repo_full_name)"
+            >
+              {{ pageText('pages.githubDeepScanRepoBtn') }}
+            </a-button>
+          </div>
+          <div v-if="findingDetailRecord.matched_rules?.length" class="gh-drawer-rules-row">
+            <a-tag v-for="r in findingDetailRecord.matched_rules" :key="r" color="volcano">{{ r }}</a-tag>
+          </div>
+          <div v-if="findingDetailRecord.secret_previews?.length" class="gh-secret-previews-box">
+            <div class="gh-commits-title">{{ pageText('pages.githubSecretPreviewsTitle') }}</div>
+            <div v-for="(sp, idx) in findingDetailRecord.secret_previews" :key="`${sp.rule}-${idx}`" class="gh-secret-preview-row">
+              <a-tag :color="sp.severity === 'high' ? 'error' : 'warning'">{{ sp.rule }}</a-tag>
+              <code class="gh-secret-preview-code">{{ sp.masked }}</code>
+            </div>
           </div>
           <div class="gh-drawer-submeta">
             <a
@@ -1404,13 +1645,71 @@
         </div>
 
         <GithubCodeReader
-          :content="findingDetailRecord.human_content"
+          :content="findingRawContent.loaded ? findingRawContent.content : findingDetailRecord.human_content"
           :keyword="findingDetailRecord.keyword"
           :html-url="findingDetailRecord.html_url"
           :repo-full-name="findingDetailRecord.repo_full_name"
-          max-height="380px"
+          :max-height="findingRawContent.loaded ? '460px' : '380px'"
           :expandable="false"
         />
+
+        <div v-if="(findingDetailRecord.channel || 'code') === 'code'" class="gh-raw-content-bar">
+          <div class="gh-raw-content-meta">
+            <a-button
+              size="small"
+              :loading="findingRawContent.loading"
+              @click="fetchFindingRawContent"
+            >
+              {{ findingRawContent.loaded ? pageText('pages.githubReloadFullSource') : pageText('pages.githubLoadFullSource') }}
+            </a-button>
+            <a-tag v-if="findingRawContent.loaded" color="blue">
+              {{ pageText('pages.githubFullSourceLoadedSize', { kb: (findingRawContent.size / 1024).toFixed(1) }) }}
+            </a-tag>
+            <a-tag v-if="findingRawContent.truncated" color="warning">
+              {{ pageText('pages.githubFullSourceTruncated') }}
+            </a-tag>
+            <span v-if="findingRawContent.error" class="gh-raw-content-err">{{ findingRawContent.error }}</span>
+          </div>
+          <div v-if="findingRawContent.commits.length > 0" class="gh-commits-panel">
+            <div class="gh-commits-title">{{ pageText('pages.githubRecentCommitsTitle') }}</div>
+            <div v-for="c in findingRawContent.commits" :key="c.sha" class="gh-commit-row">
+              <a
+                v-if="c.html_url"
+                :href="c.html_url"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="gh-commit-sha"
+              >
+                {{ c.short_sha }}
+              </a>
+              <span v-else class="gh-commit-sha">{{ c.short_sha }}</span>
+              <span class="gh-commit-msg" :title="c.message">{{ c.message }}</span>
+              <span class="gh-commit-meta">{{ c.author }} · {{ c.date }}</span>
+            </div>
+          </div>
+        </div>
+
+        <div v-if="findingExtractedCandidates.length > 0" class="gh-extracted-assets-box">
+          <div class="gh-extracted-assets-head">
+            <span class="gh-commits-title">{{ pageText('pages.githubExtractedAssetsTitle', { count: findingExtractedCandidates.length }) }}</span>
+            <a-button
+              type="primary"
+              ghost
+              size="small"
+              :loading="reconDispatchLoading"
+              :disabled="selectedExtractedAssets.length === 0"
+              @click="createReconTaskFromFinding"
+            >
+              {{ pageText('pages.githubCreateReconTaskBtn', { count: selectedExtractedAssets.length }) }}
+            </a-button>
+          </div>
+          <a-checkbox-group v-model:value="selectedExtractedAssets" class="gh-extracted-assets-list">
+            <a-checkbox v-for="cand in findingExtractedCandidates" :key="cand.value" :value="cand.value">
+              <a-tag :color="cand.kind === 'domain' ? 'blue' : 'cyan'">{{ cand.kind.toUpperCase() }}</a-tag>
+              <span class="gh-asset-val">{{ cand.value }}</span>
+            </a-checkbox>
+          </a-checkbox-group>
+        </div>
 
         <div class="gh-triage-editor">
           <div class="gh-editor-row">
@@ -1509,6 +1808,21 @@
           </a-select>
         </div>
 
+        <div class="arl-filter-item">
+          <span class="arl-filter-label">{{ pageText('pages.githubHackerEventTypeLabel') }}</span>
+          <a-select
+            v-model:value="historyFilter.event_type"
+            size="small"
+            class="gh-width-120"
+            @change="fetchHackersHistory"
+          >
+            <a-select-option value="">{{ pageText('pages.githubHackerEventAll') }}</a-select-option>
+            <a-select-option value="repo">{{ pageText('pages.githubHackerEventRepo') }}</a-select-option>
+            <a-select-option value="star">{{ pageText('pages.githubHackerEventStar') }}</a-select-option>
+            <a-select-option value="gist">{{ pageText('pages.githubHackerEventGist') }}</a-select-option>
+          </a-select>
+        </div>
+
         <a-input
           v-model:value="historyFilter.q"
           :placeholder="pageText('pages.githubDrawerRepoSearchPlaceholder')"
@@ -1527,7 +1841,7 @@
         :columns="historyColumns"
         :pagination="{ pageSize: globalPageSize, showSizeChanger: true, pageSizeOptions: $pageSizeOptions, size: 'small' }"
         size="small"
-        rowKey="full_name"
+        :rowKey="(r) => `${r.event_type || 'repo'}:${r.owner || ''}:${r.gist_id || r.full_name}`"
       >
         <template #emptyText>
           <ArlEmpty :description="pageText('tasks.noData')" compact />
@@ -1535,34 +1849,42 @@
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'full_name'">
             <div>
-              <a
-                :href="record.html_url || `https://github.com/${record.full_name}`"
-                target="_blank"
-                rel="noopener noreferrer"
-                class="gh-primary-link"
-              >
-                {{ record.full_name }} <link-outlined />
-              </a>
+              <div class="gh-repo-line">
+                <a-tag :color="hackerEventTypeColor(record.event_type)" class="gh-mini-rule-tag">
+                  {{ hackerEventTypeLabel(record.event_type) }}
+                </a-tag>
+                <a
+                  :href="record.html_url || `https://github.com/${record.full_name}`"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="gh-primary-link"
+                >
+                  {{ record.full_name }} <link-outlined />
+                </a>
+              </div>
               <div v-if="record.description" class="gh-sub-caption">{{ record.description }}</div>
             </div>
           </template>
           <template v-else-if="column.key === 'meta'">
             <div class="gh-meta-stack">
               <a-tag v-if="record.language" color="geekblue">{{ record.language }}</a-tag>
-              <span v-if="record.stargazers_count !== undefined" class="gh-time-text">★ {{ record.stargazers_count }}</span>
+              <span v-if="record.event_type !== 'gist' && record.stargazers_count !== undefined" class="gh-time-text">★ {{ record.stargazers_count }}</span>
             </div>
           </template>
           <template v-else-if="column.key === 'insert_time'">
-            <span class="gh-time-text">{{ record.created_at || record.insert_time }}</span>
+            <span class="gh-time-text">{{ record.starred_at || record.created_at || record.insert_time }}</span>
           </template>
           <template v-else-if="column.key === 'action'">
-            <a-button size="small" @click="copyCloneForRepo(record.full_name)">git clone</a-button>
+            <a-button v-if="record.event_type !== 'gist'" size="small" @click="copyCloneForRepo(record.full_name)">git clone</a-button>
+            <a v-else :href="record.html_url" target="_blank" rel="noopener noreferrer">
+              <a-button size="small">{{ pageText('pages.view') }}</a-button>
+            </a>
           </template>
         </template>
       </a-table>
     </a-drawer>
 
-    <!-- ================= 抽屉 4: 工具更新日志预览抽屉 ================= -->
+    <!-- ================= 抽屉 4: 工具更新日志与产物预览抽屉 ================= -->
     <a-drawer
       :title="pageText('pages.githubToolReleaseDrawerTitle', { name: extractRepoSlugFromApiUrl(toolNotesRecord?.repo_url) || '' })"
       placement="right"
@@ -1574,6 +1896,9 @@
         <div class="gh-drawer-summary-bar">
           <div class="gh-repo-line">
             <a-tag color="cyan">{{ toolNotesRecord.last_tag || pageText('pages.noVersionAvailable') }}</a-tag>
+            <a-tag v-if="toolNotesRecord.track_mode" :color="toolTrackModeColor(toolNotesRecord.track_mode)">
+              {{ toolTrackModeLabel(toolNotesRecord.track_mode) }}
+            </a-tag>
             <span class="gh-time-text">{{ toolNotesRecord.last_commit_time || '-' }}</span>
           </div>
           <a
@@ -1585,8 +1910,44 @@
             <a-button size="small" type="primary" ghost>{{ pageText('pages.githubToolReleasePage') }}</a-button>
           </a>
         </div>
+        <div v-if="toolNotesRecord.release_assets?.length" class="gh-assets-box">
+          <div class="gh-commits-title">{{ pageText('pages.githubToolAssetsTitle', { count: toolNotesRecord.release_assets.length }) }}</div>
+          <div v-for="asset in toolNotesRecord.release_assets" :key="asset.name" class="gh-asset-row">
+            <a :href="asset.download_url" target="_blank" rel="noopener noreferrer" class="gh-primary-link">
+              {{ asset.name }} <link-outlined />
+            </a>
+            <span class="gh-time-text">{{ formatAssetBytes(asset.size) }}</span>
+          </div>
+        </div>
         <pre v-if="toolNotesRecord.release_notes" class="gh-release-notes-box">{{ toolNotesRecord.release_notes }}</pre>
         <ArlEmpty v-else :description="pageText('pages.githubToolNoReleaseNotes')" compact />
+      </template>
+    </a-drawer>
+
+    <!-- ================= 抽屉 4.5: CVE 聚合 PoC 列表抽屉 ================= -->
+    <a-drawer
+      :title="pageText('pages.githubCvePocDrawerTitle', { cve: cvePocDrawerRecord?.cve_name || '' })"
+      placement="right"
+      :width="660"
+      :open="cvePocDrawerVisible"
+      @close="cvePocDrawerVisible = false"
+    >
+      <template v-if="cvePocDrawerRecord">
+        <div v-for="poc in (cvePocDrawerRecord.poc_repos || [])" :key="poc.full_name" class="gh-poc-card">
+          <div class="gh-repo-line">
+            <a :href="poc.html_url" target="_blank" rel="noopener noreferrer" class="gh-primary-link">
+              {{ poc.full_name }} <link-outlined />
+            </a>
+            <a-tag color="blue">{{ pageText('pages.githubCveQualityScore', { score: poc.quality_score ?? 0 }) }}</a-tag>
+            <a-tag v-if="poc.language" color="geekblue">{{ poc.language }}</a-tag>
+            <span class="gh-time-text">★ {{ poc.stars || 0 }}</span>
+            <a-tag v-if="poc.risk_flags?.includes('commercial_lure') || poc.risk_flags?.includes('suspicious_lure')" color="warning">
+              {{ pageText('pages.githubCveSuspiciousPocTag') }}
+            </a-tag>
+            <a-button size="small" type="link" class="gh-mini-op" @click="copyCloneForRepo(poc.html_url)">git clone</a-button>
+          </div>
+          <div v-if="poc.description" class="gh-sub-caption">{{ poc.description }}</div>
+        </div>
       </template>
     </a-drawer>
 
@@ -1615,6 +1976,31 @@
           </a-button>
         </div>
       </div>
+
+      <a-alert
+        v-if="resultDrawerType === 'task' && resultCurrentRecord?.error_msg"
+        type="error"
+        show-icon
+        class="gh-drawer-msg-alert"
+        :message="pageText('pages.githubTaskErrorAlertTitle')"
+        :description="resultCurrentRecord.error_msg"
+      />
+      <a-alert
+        v-else-if="resultDrawerType === 'task' && resultCurrentRecord?.warning_msg"
+        type="warning"
+        show-icon
+        class="gh-drawer-msg-alert"
+        :message="pageText('pages.githubTaskWarningAlertTitle')"
+        :description="resultCurrentRecord.warning_msg"
+      />
+      <a-alert
+        v-if="resultDrawerType === 'task' && resultCurrentRecord?.truncated"
+        type="info"
+        show-icon
+        class="gh-drawer-msg-alert"
+        :message="pageText('pages.githubTruncatedAlertTitle')"
+        :description="pageText('pages.githubTruncatedTooltip', { total: resultCurrentRecord.api_total_count || 0 })"
+      />
 
       <a-tabs v-model:activeKey="resultActiveTab" type="card" class="arl-detail-tabs">
         <a-tab-pane key="result" :tab="pageText('pages.codeLeakFindings')">
@@ -1736,114 +2122,361 @@
       </a-tabs>
     </a-drawer>
 
-    <!-- ================= 弹窗 1: 监控策略弹窗 (新增/修改 + Dork 预设 + Cron 预设) ================= -->
+    <!-- ================= 弹窗 1: 监控策略弹窗 (场景化极简首屏 + 高级设置折叠) ================= -->
     <a-modal
       v-model:open="schedulerModalVisible"
       :title="schedulerIsEdit ? pageText('pages.editPolicy') : pageText('pages.addPolicy')"
       @ok="submitSchedulerModal"
       :confirmLoading="schedulerSubmitLoading"
-      width="620px"
+      width="580px"
       :okText="pageText('pages.confirm')"
       :cancelText="pageText('tasks.cancel')"
       destroyOnClose
       wrapClassName="arl-theme-modal"
     >
-      <a-form :label-wrap="true" :model="schedulerForm" :label-col="{ span: 5 }" :wrapper-col="{ span: 18 }" class="page-modal-form">
-        <a-form-item :label="pageText('tasks.policyName')" required>
-          <a-input v-model:value="schedulerForm.name" :placeholder="pageText('pages.enterAPolicyNameLabel2')" />
+      <a-form :model="schedulerForm" layout="vertical" class="page-modal-form gh-compact-modal-form">
+        <!-- 1. 扫描目标 / 表达式 -->
+        <a-form-item
+          v-if="schedulerForm.query_mode === 'template'"
+          :label="pageText('pages.githubScanTargetLabel')"
+          required
+          class="gh-compact-item"
+        >
+          <a-input
+            v-model:value="schedulerForm.target_expr"
+            :placeholder="pageText('pages.githubScanTargetPlaceholder')"
+            allowClear
+          />
         </a-form-item>
 
-        <a-form-item :label="pageText('pages.keywordLabel2')" required>
-          <a-input v-model:value="schedulerForm.keyword" :placeholder="pageText('pages.enterAKeyword')" />
-          <div class="gh-preset-block">
-            <div class="gh-preset-label">{{ pageText('pages.githubDorkPresetsLabel') }}</div>
-            <div class="gh-preset-chips">
-              <a-tag
-                v-for="preset in dorkPresetsList"
-                :key="preset.id"
-                color="blue"
-                class="gh-clickable-tag"
-                @click="schedulerForm.keyword = applyDorkPresetHelper(schedulerForm.keyword, preset)"
+        <a-form-item
+          v-else
+          required
+          class="gh-compact-item"
+          :validate-status="schedulerKeywordError ? 'error' : undefined"
+          :help="schedulerKeywordError || undefined"
+        >
+          <template #label>
+            <div class="gh-label-with-link">
+              <span>{{ pageText('pages.keywordLabel2') }}</span>
+              <a
+                v-if="schedulerForm.keyword && schedulerForm.keyword.trim()"
+                :href="buildGithubWebSearchUrl(schedulerForm.keyword)"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="gh-web-verify-link"
               >
-                + {{ pageText(preset.labelKey) }}
-              </a-tag>
+                {{ pageText('pages.githubVerifyOnWeb') }} <link-outlined />
+              </a>
             </div>
-          </div>
-        </a-form-item>
-
-        <a-form-item :label="pageText('pages.cronExpression')" required>
-          <a-input v-model:value="schedulerForm.cron" :placeholder="pageText('pages.enterACronExpressionEG30')" />
-          <div class="gh-preset-block">
-            <div class="gh-preset-label">{{ pageText('pages.githubCronPresetsLabel') }}</div>
-            <div class="gh-preset-chips">
-              <a-tag
-                v-for="cp in cronPresetsList"
-                :key="cp.cron"
-                class="gh-clickable-tag"
-                @click="schedulerForm.cron = cp.cron"
-              >
-                {{ pageText(cp.labelKey) }} ({{ cp.cron }})
-              </a-tag>
-            </div>
-          </div>
-        </a-form-item>
-
-        <a-alert type="info" show-icon class="gh-builtin-info">
-          <template #message>{{ pageText('pages.githubBuiltinSuffixNoticeTitle') }}</template>
-          <template #description>
-            <div>{{ pageText('pages.githubBuiltinSuffixNoticeDesc') }}</div>
-            <ul class="gh-bucket-list">
-              <li v-for="bucket in builtinBucketsList" :key="bucket">{{ bucket }}</li>
-            </ul>
           </template>
-        </a-alert>
+          <a-input
+            v-model:value="schedulerForm.keyword"
+            :placeholder="pageText('pages.enterAKeyword')"
+            allowClear
+          />
+          <div class="gh-preset-chips gh-preset-chips-tight">
+            <a-tag
+              v-for="preset in dorkPresetsList"
+              :key="preset.id"
+              color="blue"
+              class="gh-clickable-tag"
+              @click="schedulerForm.keyword = applyDorkPresetHelper(schedulerForm.keyword, preset)"
+            >
+              + {{ pageText(preset.labelKey) }}
+            </a-tag>
+          </div>
+        </a-form-item>
+
+        <!-- 2. 扫描场景卡片 -->
+        <a-form-item :label="pageText('pages.githubScanScenarioLabel')" class="gh-compact-item">
+          <div class="gh-scenario-grid">
+            <div
+              v-for="preset in scanPresetsList"
+              :key="preset.id"
+              :class="['gh-scenario-card', { 'is-active': schedulerForm.scan_preset === preset.id }]"
+              @click="applyScanPreset(schedulerForm, preset.id)"
+            >
+              <div class="gh-scenario-head">
+                <span class="gh-scenario-title">{{ pageText(preset.labelKey) }}</span>
+                <span class="gh-scenario-badge">{{ pageText(preset.badgeKey) }}</span>
+              </div>
+              <div class="gh-scenario-desc">{{ pageText(preset.descKey) }}</div>
+            </div>
+          </div>
+        </a-form-item>
+
+        <!-- 3. 策略专属：执行频率 + 告警推送 -->
+        <a-form-item :label="pageText('pages.cronExpression')" required class="gh-compact-item">
+          <div class="gh-cron-quick-row">
+            <a-radio-group
+              :value="schedulerCronCustom ? 'custom' : schedulerForm.cron"
+              button-style="solid"
+              size="small"
+              @change="(e) => handleSchedulerCronModeChange(e.target.value)"
+            >
+              <a-radio-button v-for="cp in cronPresetsList" :key="cp.cron" :value="cp.cron">
+                {{ pageText(cp.labelKey) }}
+              </a-radio-button>
+              <a-radio-button value="custom">{{ pageText('pages.githubCronCustomLabel') }}</a-radio-button>
+            </a-radio-group>
+          </div>
+          <a-input
+            v-if="schedulerCronCustom"
+            v-model:value="schedulerForm.cron"
+            size="small"
+            class="gh-cron-custom-input"
+            :placeholder="pageText('pages.enterACronExpressionEG30')"
+          />
+        </a-form-item>
+
+        <a-form-item :label="pageText('pages.githubPushMinRiskLabel')" class="gh-compact-item">
+          <a-radio-group v-model:value="schedulerForm.push_min_risk" button-style="solid" size="small">
+            <a-radio-button value="all">{{ pageText('pages.githubPushRiskAll') }}</a-radio-button>
+            <a-radio-button value="medium">{{ pageText('pages.githubPushRiskMedium') }}</a-radio-button>
+            <a-radio-button value="high">{{ pageText('pages.githubPushRiskHigh') }}</a-radio-button>
+          </a-radio-group>
+        </a-form-item>
+
+        <!-- 4. 可折叠高级设置 -->
+        <div class="gh-advanced-section">
+          <div class="gh-advanced-toggle" @click="schedulerAdvancedOpen = !schedulerAdvancedOpen">
+            <span class="gh-advanced-title">
+              <down-outlined v-if="schedulerAdvancedOpen" />
+              <right-outlined v-else />
+              {{ pageText('pages.githubAdvancedSettingsLabel') }}
+            </span>
+            <span class="gh-advanced-summary">{{ schedulerAdvancedSummary }}</span>
+          </div>
+
+          <div v-if="schedulerAdvancedOpen" class="gh-advanced-body">
+            <a-form-item :label="pageText('tasks.policyName')" class="gh-compact-item">
+              <a-input
+                v-model:value="schedulerForm.name"
+                size="small"
+                :placeholder="pageText('pages.githubAutoNamePlaceholder')"
+                allowClear
+              />
+            </a-form-item>
+
+            <a-form-item :label="pageText('pages.githubChannelsLabel')" class="gh-compact-item">
+              <a-checkbox-group v-model:value="schedulerForm.channels" class="gh-compact-check-wrap">
+                <a-tooltip v-for="ch in githubChannelsList" :key="ch.id" :title="pageText(ch.descKey)">
+                  <a-checkbox :value="ch.id">{{ pageText(ch.labelKey) }}</a-checkbox>
+                </a-tooltip>
+              </a-checkbox-group>
+            </a-form-item>
+
+            <a-form-item
+              v-if="schedulerForm.query_mode === 'template'"
+              :label="pageText('pages.githubIntentTemplatesLabel')"
+              class="gh-compact-item"
+            >
+              <a-checkbox-group v-model:value="schedulerForm.intent_templates" class="gh-compact-check-wrap">
+                <a-tooltip v-for="tpl in intentTemplatesList" :key="tpl.id" :title="pageText(tpl.descKey)">
+                  <a-checkbox :value="tpl.id">{{ pageText(tpl.labelKey) }}</a-checkbox>
+                </a-tooltip>
+              </a-checkbox-group>
+              <div v-if="schedulerCompiledPreview.length > 0" class="gh-compiled-preview">
+                {{ pageText('pages.githubCompiledSubqueryCount', { count: schedulerCompiledPreview.length }) }}
+                <code>{{ schedulerCompiledPreview.slice(0, 2).join(' | ') }}</code>
+              </div>
+            </a-form-item>
+
+            <a-form-item :label="pageText('pages.githubExcludeKeywordsLabel')" class="gh-compact-item">
+              <a-input
+                v-model:value="schedulerForm.exclude_keywords_text"
+                size="small"
+                :placeholder="pageText('pages.githubExcludeKeywordsPlaceholder')"
+                allowClear
+              />
+            </a-form-item>
+
+            <div class="gh-advanced-switches-row">
+              <div v-if="schedulerForm.query_mode === 'raw'" class="gh-advanced-switch-item">
+                <a-switch v-model:checked="schedulerForm.use_builtin_rules" size="small" />
+                <span>{{ pageText('pages.githubUseBuiltinRulesLabel') }}</span>
+                <a-tooltip>
+                  <template #title>
+                    <div>{{ pageText('pages.githubUseBuiltinRulesHint') }}</div>
+                    <div v-for="bucket in builtinBucketsList" :key="bucket">{{ bucket }}</div>
+                  </template>
+                  <question-circle-outlined class="gh-help-icon" />
+                </a-tooltip>
+              </div>
+              <div class="gh-advanced-switch-item">
+                <a-switch v-model:checked="schedulerForm.enable_size_sharding" size="small" />
+                <span>{{ pageText('pages.githubSizeShardingLabel') }}</span>
+                <a-tooltip :title="pageText('pages.githubSizeShardingHint')">
+                  <question-circle-outlined class="gh-help-icon" />
+                </a-tooltip>
+              </div>
+            </div>
+          </div>
+        </div>
       </a-form>
     </a-modal>
 
-    <!-- ================= 弹窗 2: 单次扫描弹窗 (Dork 预设 + 后缀说明) ================= -->
+    <!-- ================= 弹窗 2: 单次扫描弹窗 (场景化极简首屏 + 高级设置折叠) ================= -->
     <a-modal
       v-model:open="taskModalVisible"
       :title="pageText('pages.newOneTimeScan')"
       @ok="submitTaskModal"
       :confirmLoading="taskSubmitLoading"
-      width="620px"
+      width="580px"
       :okText="pageText('pages.confirm')"
       :cancelText="pageText('tasks.cancel')"
       destroyOnClose
       wrapClassName="arl-theme-modal"
     >
-      <a-form :label-wrap="true" :model="taskForm" :label-col="{ span: 5 }" :wrapper-col="{ span: 18 }" class="page-modal-form">
-        <a-form-item :label="pageText('assets.taskName')" required>
-          <a-input v-model:value="taskForm.name" :placeholder="pageText('tasks.enterATaskName')" />
+      <a-form :model="taskForm" layout="vertical" class="page-modal-form gh-compact-modal-form">
+        <!-- 1. 扫描目标 / 表达式 -->
+        <a-form-item
+          v-if="taskForm.query_mode === 'template'"
+          :label="pageText('pages.githubScanTargetLabel')"
+          required
+          class="gh-compact-item"
+        >
+          <a-input
+            v-model:value="taskForm.target_expr"
+            :placeholder="pageText('pages.githubScanTargetPlaceholder')"
+            allowClear
+          />
         </a-form-item>
 
-        <a-form-item :label="pageText('pages.keywordLabel2')" required>
-          <a-input v-model:value="taskForm.keyword" :placeholder="pageText('pages.enterAKeyword')" />
-          <div class="gh-preset-block">
-            <div class="gh-preset-label">{{ pageText('pages.githubDorkPresetsLabel') }}</div>
-            <div class="gh-preset-chips">
-              <a-tag
-                v-for="preset in dorkPresetsList"
-                :key="preset.id"
-                color="blue"
-                class="gh-clickable-tag"
-                @click="taskForm.keyword = applyDorkPresetHelper(taskForm.keyword, preset)"
+        <a-form-item
+          v-else
+          required
+          class="gh-compact-item"
+          :validate-status="taskKeywordError ? 'error' : undefined"
+          :help="taskKeywordError || undefined"
+        >
+          <template #label>
+            <div class="gh-label-with-link">
+              <span>{{ pageText('pages.keywordLabel2') }}</span>
+              <a
+                v-if="taskForm.keyword && taskForm.keyword.trim()"
+                :href="buildGithubWebSearchUrl(taskForm.keyword)"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="gh-web-verify-link"
               >
-                + {{ pageText(preset.labelKey) }}
-              </a-tag>
+                {{ pageText('pages.githubVerifyOnWeb') }} <link-outlined />
+              </a>
+            </div>
+          </template>
+          <a-input
+            v-model:value="taskForm.keyword"
+            :placeholder="pageText('pages.enterAKeyword')"
+            allowClear
+          />
+          <div class="gh-preset-chips gh-preset-chips-tight">
+            <a-tag
+              v-for="preset in dorkPresetsList"
+              :key="preset.id"
+              color="blue"
+              class="gh-clickable-tag"
+              @click="taskForm.keyword = applyDorkPresetHelper(taskForm.keyword, preset)"
+            >
+              + {{ pageText(preset.labelKey) }}
+            </a-tag>
+          </div>
+        </a-form-item>
+
+        <!-- 2. 扫描场景卡片 -->
+        <a-form-item :label="pageText('pages.githubScanScenarioLabel')" class="gh-compact-item">
+          <div class="gh-scenario-grid">
+            <div
+              v-for="preset in scanPresetsList"
+              :key="preset.id"
+              :class="['gh-scenario-card', { 'is-active': taskForm.scan_preset === preset.id }]"
+              @click="applyScanPreset(taskForm, preset.id)"
+            >
+              <div class="gh-scenario-head">
+                <span class="gh-scenario-title">{{ pageText(preset.labelKey) }}</span>
+                <span class="gh-scenario-badge">{{ pageText(preset.badgeKey) }}</span>
+              </div>
+              <div class="gh-scenario-desc">{{ pageText(preset.descKey) }}</div>
             </div>
           </div>
         </a-form-item>
 
-        <a-alert type="info" show-icon class="gh-builtin-info">
-          <template #message>{{ pageText('pages.githubBuiltinSuffixNoticeTitle') }}</template>
-          <template #description>
-            <div>{{ pageText('pages.githubBuiltinSuffixNoticeDesc') }}</div>
-            <ul class="gh-bucket-list">
-              <li v-for="bucket in builtinBucketsList" :key="bucket">{{ bucket }}</li>
-            </ul>
-          </template>
-        </a-alert>
+        <!-- 3. 可折叠高级设置 -->
+        <div class="gh-advanced-section">
+          <div class="gh-advanced-toggle" @click="taskAdvancedOpen = !taskAdvancedOpen">
+            <span class="gh-advanced-title">
+              <down-outlined v-if="taskAdvancedOpen" />
+              <right-outlined v-else />
+              {{ pageText('pages.githubAdvancedSettingsLabel') }}
+            </span>
+            <span class="gh-advanced-summary">{{ taskAdvancedSummary }}</span>
+          </div>
+
+          <div v-if="taskAdvancedOpen" class="gh-advanced-body">
+            <a-form-item :label="pageText('assets.taskName')" class="gh-compact-item">
+              <a-input
+                v-model:value="taskForm.name"
+                size="small"
+                :placeholder="pageText('pages.githubAutoNamePlaceholder')"
+                allowClear
+              />
+            </a-form-item>
+
+            <a-form-item :label="pageText('pages.githubChannelsLabel')" class="gh-compact-item">
+              <a-checkbox-group v-model:value="taskForm.channels" class="gh-compact-check-wrap">
+                <a-tooltip v-for="ch in githubChannelsList" :key="ch.id" :title="pageText(ch.descKey)">
+                  <a-checkbox :value="ch.id">{{ pageText(ch.labelKey) }}</a-checkbox>
+                </a-tooltip>
+              </a-checkbox-group>
+            </a-form-item>
+
+            <a-form-item
+              v-if="taskForm.query_mode === 'template'"
+              :label="pageText('pages.githubIntentTemplatesLabel')"
+              class="gh-compact-item"
+            >
+              <a-checkbox-group v-model:value="taskForm.intent_templates" class="gh-compact-check-wrap">
+                <a-tooltip v-for="tpl in intentTemplatesList" :key="tpl.id" :title="pageText(tpl.descKey)">
+                  <a-checkbox :value="tpl.id">{{ pageText(tpl.labelKey) }}</a-checkbox>
+                </a-tooltip>
+              </a-checkbox-group>
+              <div v-if="taskCompiledPreview.length > 0" class="gh-compiled-preview">
+                {{ pageText('pages.githubCompiledSubqueryCount', { count: taskCompiledPreview.length }) }}
+                <code>{{ taskCompiledPreview.slice(0, 2).join(' | ') }}</code>
+              </div>
+            </a-form-item>
+
+            <a-form-item :label="pageText('pages.githubExcludeKeywordsLabel')" class="gh-compact-item">
+              <a-input
+                v-model:value="taskForm.exclude_keywords_text"
+                size="small"
+                :placeholder="pageText('pages.githubExcludeKeywordsPlaceholder')"
+                allowClear
+              />
+            </a-form-item>
+
+            <div class="gh-advanced-switches-row">
+              <div v-if="taskForm.query_mode === 'raw'" class="gh-advanced-switch-item">
+                <a-switch v-model:checked="taskForm.use_builtin_rules" size="small" />
+                <span>{{ pageText('pages.githubUseBuiltinRulesLabel') }}</span>
+                <a-tooltip>
+                  <template #title>
+                    <div>{{ pageText('pages.githubUseBuiltinRulesHint') }}</div>
+                    <div v-for="bucket in builtinBucketsList" :key="bucket">{{ bucket }}</div>
+                  </template>
+                  <question-circle-outlined class="gh-help-icon" />
+                </a-tooltip>
+              </div>
+              <div class="gh-advanced-switch-item">
+                <a-switch v-model:checked="taskForm.enable_size_sharding" size="small" />
+                <span>{{ pageText('pages.githubSizeShardingLabel') }}</span>
+                <a-tooltip :title="pageText('pages.githubSizeShardingHint')">
+                  <question-circle-outlined class="gh-help-icon" />
+                </a-tooltip>
+              </div>
+            </div>
+          </div>
+        </div>
       </a-form>
     </a-modal>
 
@@ -1866,6 +2499,11 @@
             :rows="4"
             :placeholder="pageText('pages.githubToolsBatchPlaceholder')"
           />
+        </a-form-item>
+        <a-form-item>
+          <a-checkbox v-model:checked="toolForm.include_prerelease">
+            {{ pageText('pages.githubToolIncludePrerelease') }}
+          </a-checkbox>
         </a-form-item>
         <div class="gh-preset-block">
           <div class="gh-preset-label">{{ pageText('pages.githubPresetToolsLabel') }}</div>
@@ -1931,6 +2569,8 @@ import {
   UndoOutlined,
   DownloadOutlined,
   DownOutlined,
+  RightOutlined,
+  QuestionCircleOutlined,
   EyeInvisibleOutlined,
   EyeOutlined,
   CheckOutlined,
@@ -1938,6 +2578,7 @@ import {
   CopyOutlined,
   HistoryOutlined,
   ExclamationCircleOutlined,
+  WarningOutlined,
 } from '@ant-design/icons-vue';
 import { useGlobalPageSize } from '../utils/useGlobalPageSize';
 import { useSticky } from '../utils/useSticky';
@@ -1946,10 +2587,18 @@ import { copyText } from '../utils/clipboard';
 import GithubCodeReader from '../components/github/GithubCodeReader.vue';
 import {
   GITHUB_BUILTIN_BUCKETS,
+  GITHUB_CHANNELS,
+  GITHUB_SCAN_PRESETS,
   GITHUB_DORK_PRESETS,
+  GITHUB_INTENT_TEMPLATES,
   GITHUB_CRON_PRESETS,
   REDTEAM_TOOL_PRESETS,
   applyDorkPreset,
+  buildAutoScanName,
+  buildGithubWebSearchUrl,
+  inferScanPreset,
+  previewTemplateSubqueries,
+  validateGithubCodeQuery,
   parseMultilineList,
   extractRepoSlugFromApiUrl,
   toGithubWebUrl,
@@ -1965,11 +2614,72 @@ const actionBarRef = ref(null);
 const { stickyConfig } = typeof useSticky === 'function' ? useSticky(actionBarRef) : { stickyConfig: computed(() => false) };
 
 const dorkPresetsList = computed(() => GITHUB_DORK_PRESETS);
+const githubChannelsList = computed(() => GITHUB_CHANNELS);
+const scanPresetsList = computed(() => GITHUB_SCAN_PRESETS);
+const intentTemplatesList = computed(() => GITHUB_INTENT_TEMPLATES);
 const cronPresetsList = computed(() => GITHUB_CRON_PRESETS);
 const builtinBucketsList = computed(() => GITHUB_BUILTIN_BUCKETS);
 const redteamToolPresetsList = computed(() => REDTEAM_TOOL_PRESETS);
 
 const applyDorkPresetHelper = (current, preset) => applyDorkPreset(current, preset);
+
+const applyScanPreset = (form, presetId) => {
+  const preset = GITHUB_SCAN_PRESETS.find(p => p.id === presetId);
+  if (!preset) return;
+  const prevMode = form.query_mode;
+  if (preset.query_mode === 'raw' && prevMode === 'template' && !(form.keyword || '').trim() && (form.target_expr || '').trim()) {
+    form.keyword = form.target_expr.trim();
+  } else if (preset.query_mode === 'template' && prevMode === 'raw' && !(form.target_expr || '').trim() && (form.keyword || '').trim()) {
+    form.target_expr = form.keyword.trim();
+  }
+  form.scan_preset = preset.id;
+  form.query_mode = preset.query_mode;
+  form.channels = [...preset.channels];
+  form.intent_templates = [...preset.intent_templates];
+};
+
+const formatAdvancedSummary = (form) => {
+  const parts = [];
+  const activeChs = Array.isArray(form.channels) && form.channels.length > 0 ? form.channels : ['code'];
+  if (activeChs.length === 1 && activeChs[0] === 'code') {
+    parts.push(pageText('pages.githubChannelCode'));
+  } else {
+    parts.push(pageText('pages.githubSummaryChannels', { count: activeChs.length }));
+  }
+  if (form.query_mode === 'template') {
+    parts.push(pageText('pages.githubSummaryTemplates', { count: (form.intent_templates || []).length }));
+  } else {
+    parts.push(pageText('pages.githubSummaryCustomDork'));
+  }
+  const excludes = parseMultilineList(form.exclude_keywords_text || '');
+  if (excludes.length > 0) {
+    parts.push(pageText('pages.githubSummaryExcludes', { count: excludes.length }));
+  }
+  if (!(form.name || '').trim()) {
+    parts.push(pageText('pages.githubSummaryAutoName'));
+  }
+  return parts.join(' · ');
+};
+
+const formatGithubQueryError = (keyword) => {
+  if (!keyword || !keyword.trim()) return '';
+  const check = validateGithubCodeQuery(keyword);
+  if (check.valid) return '';
+  if (check.code === 'regex') return pageText('pages.githubQueryErrRegex');
+  if (check.code === 'parentheses') return pageText('pages.githubQueryErrParens');
+  if (check.code === 'or_operator') return pageText('pages.githubQueryErrOr');
+  if (check.code === 'unsupported_qualifier') {
+    return pageText('pages.githubQueryErrUnsupportedQual', { qualifier: check.params.qualifier });
+  }
+  if (check.code === 'too_many_operators') {
+    return pageText('pages.githubQueryErrTooManyOps', { count: check.params.count, max: check.params.max });
+  }
+  if (check.code === 'missing_term') return pageText('pages.githubQueryErrMissingTerm');
+  if (check.code === 'too_long') {
+    return pageText('pages.githubQueryErrTooLong', { length: check.params.length, max: check.params.max });
+  }
+  return pageText('pages.githubQueryErrEmpty');
+};
 
 const goToGithubTokenConfig = () => {
   router.push({ path: '/systemSettings', query: { tab: 'api_config', focus: 'github_token' } });
@@ -2004,14 +2714,18 @@ const switchMainTab = (tab) => {
 };
 
 // ==========================================
-// Token 与双维度限流状态
+// Token 与三桶限流状态
 // ==========================================
 const tokenChecking = ref(false);
 const tokenStatus = reactive({
   status: '',
   msg: '',
+  pool_size: 0,
+  healthy_count: 0,
   core: { remaining: 0, limit: 0 },
   search: { remaining: 0, limit: 0 },
+  code_search: { remaining: 0, limit: 0 },
+  tokens: [],
 });
 
 const fetchTokenStatus = async () => {
@@ -2021,8 +2735,12 @@ const fetchTokenStatus = async () => {
     if (res.code === 200 && res.data) {
       tokenStatus.status = res.data.status || '';
       tokenStatus.msg = res.data.msg || '';
+      tokenStatus.pool_size = Number(res.data.pool_size || 0);
+      tokenStatus.healthy_count = Number(res.data.healthy_count || 0);
       tokenStatus.core = res.data.core || { remaining: 0, limit: 0 };
       tokenStatus.search = res.data.search || { remaining: 0, limit: 0 };
+      tokenStatus.code_search = res.data.code_search || { remaining: 0, limit: 0 };
+      tokenStatus.tokens = Array.isArray(res.data.tokens) ? res.data.tokens : [];
     }
   } catch (error) {
     console.error(error);
@@ -2040,13 +2758,30 @@ const tokenTagColor = computed(() => {
 
 const tokenPillLabel = computed(() => {
   if (!tokenStatus.status) return pageText('pages.githubTokenChecking');
+  const hasCodeQuota = (tokenStatus.code_search?.limit ?? 0) > 0;
+  const poolPrefix = tokenStatus.pool_size > 1
+    ? pageText('pages.githubTokenPoolPrefix', { healthy: tokenStatus.healthy_count, total: tokenStatus.pool_size })
+    : '';
   if (tokenStatus.status === 'valid') {
-    return pageText('pages.githubTokenHealthyPill', {
+    if (hasCodeQuota) {
+      return `${poolPrefix}${pageText('pages.githubTokenHealthyCodePill', {
+        code: tokenStatus.code_search?.remaining ?? 0,
+        codeLimit: tokenStatus.code_search?.limit ?? 10,
+        core: tokenStatus.core?.remaining ?? 0,
+      })}`;
+    }
+    return `${poolPrefix}${pageText('pages.githubTokenHealthyPill', {
       core: tokenStatus.core?.remaining ?? 0,
       search: tokenStatus.search?.remaining ?? 0,
-    });
+    })}`;
   }
   if (tokenStatus.status === 'rate_limited') {
+    if (hasCodeQuota) {
+      return pageText('pages.githubTokenRateLimitedCodePill', {
+        code: tokenStatus.code_search?.remaining ?? 0,
+        codeLimit: tokenStatus.code_search?.limit ?? 10,
+      });
+    }
     return pageText('pages.githubTokenRateLimitedPill', {
       search: tokenStatus.search?.remaining ?? 0,
       limit: tokenStatus.search?.limit ?? 30,
@@ -2057,12 +2792,24 @@ const tokenPillLabel = computed(() => {
   return pageText('pages.githubTokenErrorPill');
 });
 
-const tokenTooltipText = computed(() => pageText('pages.githubTokenQuotaTooltip', {
-  core: tokenStatus.core?.remaining ?? 0,
-  coreLimit: tokenStatus.core?.limit ?? 5000,
-  search: tokenStatus.search?.remaining ?? 0,
-  searchLimit: tokenStatus.search?.limit ?? 30,
-}));
+const tokenTooltipText = computed(() => {
+  if ((tokenStatus.code_search?.limit ?? 0) > 0) {
+    return pageText('pages.githubTokenQuotaTooltipV2', {
+      code: tokenStatus.code_search?.remaining ?? 0,
+      codeLimit: tokenStatus.code_search?.limit ?? 10,
+      search: tokenStatus.search?.remaining ?? 0,
+      searchLimit: tokenStatus.search?.limit ?? 30,
+      core: tokenStatus.core?.remaining ?? 0,
+      coreLimit: tokenStatus.core?.limit ?? 5000,
+    });
+  }
+  return pageText('pages.githubTokenQuotaTooltip', {
+    core: tokenStatus.core?.remaining ?? 0,
+    coreLimit: tokenStatus.core?.limit ?? 5000,
+    search: tokenStatus.search?.remaining ?? 0,
+    searchLimit: tokenStatus.search?.limit ?? 30,
+  });
+});
 
 const showTokenWarningAlert = computed(() =>
   ['missing', 'invalid', 'error', 'rate_limited'].includes(tokenStatus.status)
@@ -2101,6 +2848,28 @@ const triageStatusLabel = (st) => {
   if (st === 'confirmed') return pageText('pages.githubTriageConfirmed');
   if (st === 'false_positive') return pageText('pages.githubTriageFalsePositive');
   return pageText('pages.githubTriagePending');
+};
+
+const riskLevelColor = (level) => {
+  if (level === 'high') return 'error';
+  if (level === 'medium') return 'warning';
+  return 'default';
+};
+
+const riskLevelLabel = (level) => {
+  if (level === 'high') return pageText('pages.githubRiskHigh');
+  if (level === 'medium') return pageText('pages.githubRiskMedium');
+  return pageText('pages.githubRiskLow');
+};
+
+const channelTagColor = (ch) => {
+  const found = GITHUB_CHANNELS.find(item => item.id === ch);
+  return found ? found.color : 'blue';
+};
+
+const channelLabel = (ch) => {
+  const found = GITHUB_CHANNELS.find(item => item.id === ch);
+  return found ? pageText(found.labelKey) : pageText('pages.githubChannelCode');
 };
 
 const isTodayRecord = (...dateStrs) => {
@@ -2148,6 +2917,8 @@ const findingsStats = reactive({
   confirmed: 0,
   false_positive: 0,
   total: 0,
+  high_risk: 0,
+  medium_risk: 0,
   ignored_repos: 0,
   running_tasks: 0,
   running_schedulers: 0,
@@ -2161,6 +2932,9 @@ const findingsSearchForm = reactive({
   human_content: '',
   keyword: '',
   triage_status: '',
+  risk_level: undefined,
+  channel: undefined,
+  sort_by: 'latest',
   only_ignored: false,
 });
 const findingsPager = reactive({ current: 1, pageSize: globalPageSize.value, total: 0 });
@@ -2210,6 +2984,11 @@ const buildFindingsQueryParams = () => {
   if (findingsSearchForm.path) params.path = findingsSearchForm.path;
   if (findingsSearchForm.human_content) params.human_content = findingsSearchForm.human_content;
   if (findingsSearchForm.keyword) params.keyword = findingsSearchForm.keyword;
+  if (findingsSearchForm.risk_level) params.risk_level = findingsSearchForm.risk_level;
+  if (findingsSearchForm.channel) params.channel = findingsSearchForm.channel;
+  if (findingsSearchForm.sort_by && findingsSearchForm.sort_by !== 'latest') {
+    params.sort_by = findingsSearchForm.sort_by;
+  }
   if (findingsSearchForm.only_ignored) {
     params.only_ignored = 'true';
   } else if (findingsSearchForm.triage_status) {
@@ -2282,6 +3061,9 @@ const resetFindingsSearch = () => {
     human_content: '',
     keyword: '',
     triage_status: '',
+    risk_level: undefined,
+    channel: undefined,
+    sort_by: 'latest',
     only_ignored: false,
   });
   findingsPager.current = 1;
@@ -2357,12 +3139,109 @@ const findingDetailDrawerVisible = ref(false);
 const findingDetailRecord = ref(null);
 const findingDetailSaving = ref(false);
 const findingDetailForm = reactive({ triage_status: 'pending', note: '' });
+const findingRawContent = reactive({
+  loading: false,
+  loaded: false,
+  content: '',
+  size: 0,
+  truncated: false,
+  commits: [],
+  error: '',
+});
+
+const resetFindingRawContent = () => {
+  findingRawContent.loading = false;
+  findingRawContent.loaded = false;
+  findingRawContent.content = '';
+  findingRawContent.size = 0;
+  findingRawContent.truncated = false;
+  findingRawContent.commits = [];
+  findingRawContent.error = '';
+};
+
+const fetchFindingRawContent = async () => {
+  const rec = findingDetailRecord.value;
+  if (!rec) return;
+  findingRawContent.loading = true;
+  findingRawContent.error = '';
+  try {
+    const params = rec.hash_md5
+      ? { hash_md5: rec.hash_md5 }
+      : { repo_full_name: rec.repo_full_name, path: rec.path };
+    const res = await request.get('/github_result/raw_content/', { params });
+    if (res.code === 200 && res.data) {
+      findingRawContent.loaded = true;
+      findingRawContent.content = res.data.content || '';
+      findingRawContent.size = Number(res.data.size || 0);
+      findingRawContent.truncated = Boolean(res.data.truncated);
+      findingRawContent.commits = Array.isArray(res.data.commits) ? res.data.commits : [];
+    } else {
+      findingRawContent.error = res.data?.error || res.message || pageText('tasks.requestFailed');
+    }
+  } catch {
+    findingRawContent.error = pageText('tasks.requestFailed');
+  } finally {
+    findingRawContent.loading = false;
+  }
+};
 
 const openFindingDetailDrawer = (record) => {
   findingDetailRecord.value = record;
   findingDetailForm.triage_status = record.triage_status || 'pending';
   findingDetailForm.note = record.triage_note || '';
+  selectedExtractedAssets.value = [];
+  resetFindingRawContent();
   findingDetailDrawerVisible.value = true;
+};
+
+const selectedExtractedAssets = ref([]);
+const reconDispatchLoading = ref(false);
+const findingExtractedCandidates = computed(() => {
+  const assets = findingDetailRecord.value?.extracted_assets;
+  if (!assets || typeof assets !== 'object') return [];
+  const out = [];
+  const seen = new Set();
+  for (const dom of (assets.domains || [])) {
+    if (dom && !seen.has(dom)) {
+      seen.add(dom);
+      out.push({ kind: 'domain', value: dom });
+    }
+  }
+  for (const ip of (assets.ips || [])) {
+    if (ip && !seen.has(ip)) {
+      seen.add(ip);
+      out.push({ kind: 'ip', value: ip });
+    }
+  }
+  return out.slice(0, 30);
+});
+
+const createReconTaskFromFinding = async () => {
+  const targets = [...selectedExtractedAssets.value].filter(Boolean);
+  if (targets.length === 0) return;
+  reconDispatchLoading.value = true;
+  try {
+    const repoSlug = findingDetailRecord.value?.repo_full_name || 'github';
+    const res = await request.post('/task/', {
+      name: `GitHub泄露资产探测-${repoSlug}`,
+      target: targets.join(' '),
+      domain_brute: false,
+      port_scan: true,
+      port_scan_type: 'top100',
+      site_identify: true,
+      site_capture: true,
+    });
+    if (res.code === 200) {
+      message.success(pageText('pages.githubReconTaskQueued', { count: targets.length }));
+      selectedExtractedAssets.value = [];
+    } else {
+      message.error(res.data?.error || res.message || pageText('tasks.operationFailedLabel'));
+    }
+  } catch {
+    message.error(pageText('tasks.requestFailed'));
+  } finally {
+    reconDispatchLoading.value = false;
+  }
 };
 
 const saveFindingDetailTriage = async () => {
@@ -2599,41 +3478,168 @@ const schedulerModalVisible = ref(false);
 const schedulerSubmitLoading = ref(false);
 const schedulerIsEdit = ref(false);
 const schedulerEditId = ref('');
-const schedulerForm = reactive({ name: '', keyword: '', cron: '' });
+const schedulerAdvancedOpen = ref(false);
+const schedulerCronCustom = ref(false);
+const schedulerForm = reactive({
+  name: '',
+  keyword: '',
+  scan_preset: 'quick',
+  query_mode: 'template',
+  target_expr: '',
+  intent_templates: ['creds', 'cloud_aksk', 'sensitive_files'],
+  channels: ['code'],
+  exclude_keywords_text: '',
+  push_min_risk: 'medium',
+  cron: '0 */6 * * *',
+  use_builtin_rules: true,
+  enable_size_sharding: false,
+});
+const schedulerHasCodeChannel = computed(() => (
+  !Array.isArray(schedulerForm.channels) || schedulerForm.channels.length === 0 || schedulerForm.channels.includes('code')
+));
+const schedulerKeywordError = computed(() => (
+  schedulerForm.query_mode === 'raw' && schedulerHasCodeChannel.value ? formatGithubQueryError(schedulerForm.keyword) : ''
+));
+const schedulerCompiledPreview = computed(() => (
+  schedulerForm.query_mode === 'template'
+    ? previewTemplateSubqueries(schedulerForm.target_expr, schedulerForm.intent_templates)
+    : []
+));
+const schedulerAdvancedSummary = computed(() => formatAdvancedSummary(schedulerForm));
+
+const handleSchedulerCronModeChange = (val) => {
+  if (val === 'custom') {
+    schedulerCronCustom.value = true;
+  } else {
+    schedulerCronCustom.value = false;
+    schedulerForm.cron = val;
+  }
+};
 
 const openSchedulerAdd = () => {
   schedulerIsEdit.value = false;
   schedulerEditId.value = '';
-  Object.assign(schedulerForm, { name: '', keyword: '', cron: '0 */6 * * *' });
+  schedulerAdvancedOpen.value = false;
+  schedulerCronCustom.value = false;
+  Object.assign(schedulerForm, {
+    name: '',
+    keyword: '',
+    scan_preset: 'quick',
+    query_mode: 'template',
+    target_expr: '',
+    intent_templates: ['creds', 'cloud_aksk', 'sensitive_files'],
+    channels: ['code'],
+    exclude_keywords_text: '',
+    push_min_risk: 'medium',
+    cron: '0 */6 * * *',
+    use_builtin_rules: true,
+    enable_size_sharding: false,
+  });
   schedulerModalVisible.value = true;
 };
 
 const openSchedulerEdit = (record) => {
   schedulerIsEdit.value = true;
   schedulerEditId.value = record._id;
-  Object.assign(schedulerForm, { name: record.name, keyword: record.keyword, cron: record.cron });
+  const presetId = inferScanPreset(record);
+  const excludesText = Array.isArray(record.exclude_keywords) ? record.exclude_keywords.join(', ') : '';
+  schedulerCronCustom.value = !GITHUB_CRON_PRESETS.some(cp => cp.cron === record.cron);
+  schedulerAdvancedOpen.value = Boolean(
+    excludesText
+    || record.enable_size_sharding
+    || record.use_builtin_rules === false
+  );
+  Object.assign(schedulerForm, {
+    name: record.name,
+    keyword: record.keyword,
+    scan_preset: presetId,
+    query_mode: record.query_mode === 'template' ? 'template' : 'raw',
+    target_expr: record.target_expr || '',
+    intent_templates: Array.isArray(record.intent_templates) && record.intent_templates.length > 0
+      ? [...record.intent_templates]
+      : ['creds', 'cloud_aksk', 'sensitive_files'],
+    channels: Array.isArray(record.channels) && record.channels.length > 0 ? [...record.channels] : ['code'],
+    exclude_keywords_text: excludesText,
+    push_min_risk: record.push_min_risk || 'all',
+    cron: record.cron,
+    use_builtin_rules: record.use_builtin_rules !== false,
+    enable_size_sharding: Boolean(record.enable_size_sharding),
+  });
   schedulerModalVisible.value = true;
 };
 
 const submitSchedulerModal = async () => {
-  if (!schedulerForm.name || !schedulerForm.keyword || !schedulerForm.cron) {
+  const isTpl = schedulerForm.query_mode === 'template';
+  const activeChannels = Array.isArray(schedulerForm.channels) && schedulerForm.channels.length > 0
+    ? [...schedulerForm.channels]
+    : ['code'];
+  const hasCode = activeChannels.includes('code');
+  if (
+    !schedulerForm.cron
+    || (!isTpl && !(schedulerForm.keyword || '').trim())
+    || (isTpl && (!(schedulerForm.target_expr || '').trim() || (hasCode && !schedulerForm.intent_templates.length)))
+  ) {
     return message.warning(pageText('pages.completeAllRequiredFields'));
+  }
+  if (!isTpl && hasCode) {
+    const kwErr = formatGithubQueryError(schedulerForm.keyword);
+    if (kwErr) {
+      return message.warning(kwErr);
+    }
+  }
+  const explicitName = (schedulerForm.name || '').trim();
+  let resolvedName = explicitName;
+  if (!resolvedName) {
+    const presetMeta = typeof GITHUB_SCAN_PRESETS !== 'undefined'
+      ? GITHUB_SCAN_PRESETS.find(p => p.id === schedulerForm.scan_preset)
+      : null;
+    const suffix = presetMeta ? pageText(presetMeta.labelKey) : '';
+    resolvedName = typeof buildAutoScanName === 'function'
+      ? buildAutoScanName(schedulerForm, suffix)
+      : (isTpl ? schedulerForm.target_expr : schedulerForm.keyword).trim();
+  }
+  const excludes = parseMultilineList(schedulerForm.exclude_keywords_text || '');
+  const basePayload = {
+    name: resolvedName,
+    cron: schedulerForm.cron,
+    use_builtin_rules: schedulerForm.use_builtin_rules,
+    enable_size_sharding: schedulerForm.enable_size_sharding,
+  };
+  if (isTpl) {
+    basePayload.query_mode = 'template';
+    basePayload.target_expr = schedulerForm.target_expr.trim();
+    basePayload.intent_templates = [...schedulerForm.intent_templates];
+  } else {
+    basePayload.keyword = schedulerForm.keyword;
+  }
+  if (activeChannels.length > 1 || activeChannels[0] !== 'code') {
+    basePayload.channels = activeChannels;
+  } else if (schedulerIsEdit.value) {
+    basePayload.channels = ['code'];
+  }
+  if (excludes.length > 0) {
+    basePayload.exclude_keywords = excludes;
+  }
+  if (schedulerForm.push_min_risk && schedulerForm.push_min_risk !== 'all') {
+    basePayload.push_min_risk = schedulerForm.push_min_risk;
+  } else if (schedulerIsEdit.value) {
+    basePayload.push_min_risk = 'all';
   }
   schedulerSubmitLoading.value = true;
   try {
     let res;
     if (schedulerIsEdit.value) {
-      const payload = { _id: schedulerEditId.value, ...schedulerForm };
+      const payload = { _id: schedulerEditId.value, ...basePayload };
       res = await request.post('/github_scheduler/update/', payload);
     } else {
-      res = await request.post('/github_scheduler/', schedulerForm);
+      res = await request.post('/github_scheduler/', basePayload);
     }
     if (res.code === 200) {
       message.success(schedulerIsEdit.value ? pageText('pages.policyUpdated') : pageText('pages.policyCreated'));
       schedulerModalVisible.value = false;
       onSchedulerSearch();
     } else {
-      message.error(res.message || pageText('tasks.operationFailedLabel'));
+      message.error(res.data?.error || res.message || pageText('tasks.operationFailedLabel'));
     }
   } catch {
     message.error(pageText('tasks.requestFailed'));
@@ -2737,13 +3743,31 @@ const confirmTaskBatchAction = (actionType) => {
 
 const handleTaskRestart = async (record) => {
   try {
-    const res = await request.post('/github_task/', { name: record.name, keyword: record.keyword });
+    const payload = {
+      name: record.name,
+      keyword: record.keyword,
+      use_builtin_rules: record.use_builtin_rules !== false,
+      enable_size_sharding: Boolean(record.enable_size_sharding),
+      skip_syntax_check: true,
+    };
+    if (record.query_mode === 'template') {
+      payload.query_mode = 'template';
+      payload.target_expr = record.target_expr || '';
+      payload.intent_templates = Array.isArray(record.intent_templates) ? [...record.intent_templates] : [];
+    }
+    if (Array.isArray(record.exclude_keywords) && record.exclude_keywords.length > 0) {
+      payload.exclude_keywords = [...record.exclude_keywords];
+    }
+    if (Array.isArray(record.channels) && (record.channels.length > 1 || (record.channels.length === 1 && record.channels[0] !== 'code'))) {
+      payload.channels = [...record.channels];
+    }
+    const res = await request.post('/github_task/', payload);
     if (res.code === 200) {
       message.success(pageText('pages.taskRestartedANewTaskWasQueued'));
       onTaskSearch();
       fetchFindingsStats();
     } else {
-      message.error(pageText('tasks.failedToRestartTask') + res.message);
+      message.error(pageText('tasks.failedToRestartTask') + (res.data?.error || res.message));
     }
   } catch {
     message.error(pageText('tasks.requestFailed'));
@@ -2752,28 +3776,126 @@ const handleTaskRestart = async (record) => {
 
 const taskModalVisible = ref(false);
 const taskSubmitLoading = ref(false);
-const taskForm = reactive({ name: '', keyword: '' });
+const taskAdvancedOpen = ref(false);
+const taskForm = reactive({
+  name: '',
+  keyword: '',
+  scan_preset: 'quick',
+  query_mode: 'template',
+  target_expr: '',
+  intent_templates: ['creds', 'cloud_aksk', 'sensitive_files'],
+  channels: ['code'],
+  exclude_keywords_text: '',
+  use_builtin_rules: true,
+  enable_size_sharding: false,
+});
+const taskHasCodeChannel = computed(() => (
+  !Array.isArray(taskForm.channels) || taskForm.channels.length === 0 || taskForm.channels.includes('code')
+));
+const taskKeywordError = computed(() => (
+  taskForm.query_mode === 'raw' && taskHasCodeChannel.value ? formatGithubQueryError(taskForm.keyword) : ''
+));
+const taskCompiledPreview = computed(() => (
+  taskForm.query_mode === 'template'
+    ? previewTemplateSubqueries(taskForm.target_expr, taskForm.intent_templates)
+    : []
+));
+const taskAdvancedSummary = computed(() => formatAdvancedSummary(taskForm));
 
 const openTaskAdd = () => {
-  taskForm.name = '';
-  taskForm.keyword = '';
+  taskAdvancedOpen.value = false;
+  Object.assign(taskForm, {
+    name: '',
+    keyword: '',
+    scan_preset: 'quick',
+    query_mode: 'template',
+    target_expr: '',
+    intent_templates: ['creds', 'cloud_aksk', 'sensitive_files'],
+    channels: ['code'],
+    exclude_keywords_text: '',
+    use_builtin_rules: true,
+    enable_size_sharding: false,
+  });
+  taskModalVisible.value = true;
+};
+
+const quickScanShadowRepo = (repoFullName) => {
+  if (!repoFullName) return;
+  findingDetailDrawerVisible.value = false;
+  taskAdvancedOpen.value = false;
+  Object.assign(taskForm, {
+    name: `RepoDeepScan-${repoFullName}`,
+    keyword: '',
+    scan_preset: 'quick',
+    query_mode: 'template',
+    target_expr: `repo:${repoFullName}`,
+    intent_templates: ['creds', 'cloud_aksk', 'db_dsn', 'sensitive_files'],
+    channels: ['code'],
+    exclude_keywords_text: '',
+    use_builtin_rules: true,
+    enable_size_sharding: false,
+  });
   taskModalVisible.value = true;
 };
 
 const submitTaskModal = async () => {
-  if (!taskForm.name || !taskForm.keyword) {
-    return message.warning(pageText('pages.enterATaskNameAndKeyword'));
+  const isTpl = taskForm.query_mode === 'template';
+  const activeChannels = Array.isArray(taskForm.channels) && taskForm.channels.length > 0
+    ? [...taskForm.channels]
+    : ['code'];
+  const hasCode = activeChannels.includes('code');
+  if (
+    (!isTpl && !(taskForm.keyword || '').trim())
+    || (isTpl && (!(taskForm.target_expr || '').trim() || (hasCode && !taskForm.intent_templates.length)))
+  ) {
+    return message.warning(pageText('pages.githubTargetRequiredWarn'));
+  }
+  if (!isTpl && hasCode) {
+    const kwErr = formatGithubQueryError(taskForm.keyword);
+    if (kwErr) {
+      return message.warning(kwErr);
+    }
+  }
+  const explicitName = (taskForm.name || '').trim();
+  let resolvedName = explicitName;
+  if (!resolvedName) {
+    const presetMeta = typeof GITHUB_SCAN_PRESETS !== 'undefined'
+      ? GITHUB_SCAN_PRESETS.find(p => p.id === taskForm.scan_preset)
+      : null;
+    const suffix = presetMeta ? pageText(presetMeta.labelKey) : '';
+    resolvedName = typeof buildAutoScanName === 'function'
+      ? buildAutoScanName(taskForm, suffix)
+      : (isTpl ? taskForm.target_expr : taskForm.keyword).trim();
+  }
+  const excludes = parseMultilineList(taskForm.exclude_keywords_text || '');
+  const payload = {
+    name: resolvedName,
+    use_builtin_rules: taskForm.use_builtin_rules,
+    enable_size_sharding: taskForm.enable_size_sharding,
+  };
+  if (isTpl) {
+    payload.query_mode = 'template';
+    payload.target_expr = taskForm.target_expr.trim();
+    payload.intent_templates = [...taskForm.intent_templates];
+  } else {
+    payload.keyword = taskForm.keyword;
+  }
+  if (activeChannels.length > 1 || activeChannels[0] !== 'code') {
+    payload.channels = activeChannels;
+  }
+  if (excludes.length > 0) {
+    payload.exclude_keywords = excludes;
   }
   taskSubmitLoading.value = true;
   try {
-    const res = await request.post('/github_task/', taskForm);
+    const res = await request.post('/github_task/', payload);
     if (res.code === 200) {
       message.success(pageText('pages.oneTimeScanningTaskCreated'));
       taskModalVisible.value = false;
       onTaskSearch();
       fetchFindingsStats();
     } else {
-      message.error(pageText('tasks.failedToCreateTaskLabel') + res.message);
+      message.error(pageText('tasks.failedToCreateTaskLabel') + (res.data?.error || res.message));
     }
   } catch {
     message.error(pageText('tasks.requestFailed'));
@@ -2959,13 +4081,51 @@ const onToolsSelectChange = (keys) => { toolsSelectedRowKeys.value = keys; };
 
 const toolModalVisible = ref(false);
 const toolSubmitLoading = ref(false);
-const toolForm = reactive({ repo_url: '' });
+const toolForm = reactive({ repo_url: '', include_prerelease: false });
 
 const toolNotesDrawerVisible = ref(false);
 const toolNotesRecord = ref(null);
 const openToolNotesDrawer = (record) => {
   toolNotesRecord.value = record;
   toolNotesDrawerVisible.value = true;
+};
+
+const toolTrackModeLabel = (mode) => {
+  if (mode === 'tag') return pageText('pages.githubToolTrackTag');
+  if (mode === 'commit') return pageText('pages.githubToolTrackCommit');
+  return pageText('pages.githubToolTrackRelease');
+};
+
+const toolTrackModeColor = (mode) => {
+  if (mode === 'tag') return 'blue';
+  if (mode === 'commit') return 'orange';
+  return 'green';
+};
+
+const formatAssetBytes = (bytes) => {
+  const num = Number(bytes || 0);
+  if (num <= 0) return '-';
+  if (num >= 1024 * 1024) return `${(num / (1024 * 1024)).toFixed(1)} MB`;
+  if (num >= 1024) return `${(num / 1024).toFixed(1)} KB`;
+  return `${num} B`;
+};
+
+const toggleToolPrerelease = async (record, checked) => {
+  if (!record?.repo_url) return;
+  try {
+    const res = await request.post('/github_threat/tools_target/update', {
+      repo_url: record.repo_url,
+      include_prerelease: Boolean(checked),
+    });
+    if (res.code === 200) {
+      record.include_prerelease = Boolean(checked);
+      message.success(pageText('pages.configurationSaved'));
+    } else {
+      message.error(res.data?.error || res.message || pageText('pages.failedToSaveConfiguration'));
+    }
+  } catch {
+    message.error(pageText('pages.failedToSaveConfiguration'));
+  }
 };
 
 const toolsColumns = [
@@ -3000,6 +4160,7 @@ const handleToolDelete = async (repo_url) => {
 
 const openToolAdd = () => {
   toolForm.repo_url = '';
+  toolForm.include_prerelease = false;
   toolModalVisible.value = true;
 };
 
@@ -3019,6 +4180,9 @@ const submitToolModal = async () => {
   toolSubmitLoading.value = true;
   try {
     const payload = items.length > 1 ? { repo_urls: items } : { repo_url: items[0] };
+    if (toolForm.include_prerelease) {
+      payload.include_prerelease = true;
+    }
     const res = await request.post('/github_threat/tools_target', payload);
     if (res.code === 200) {
       message.success(res.data?.msg || pageText('pages.added'));
@@ -3068,7 +4232,19 @@ const hackerForm = reactive({ github_id: '' });
 const historyDrawerVisible = ref(false);
 const historyLoading = ref(false);
 const hackersHistoryData = ref([]);
-const historyFilter = reactive({ github_id: '', q: '' });
+const historyFilter = reactive({ github_id: '', q: '', event_type: '' });
+
+const hackerEventTypeLabel = (eventType) => {
+  if (eventType === 'star') return pageText('pages.githubHackerEventStar');
+  if (eventType === 'gist') return pageText('pages.githubHackerEventGist');
+  return pageText('pages.githubHackerEventRepo');
+};
+
+const hackerEventTypeColor = (eventType) => {
+  if (eventType === 'star') return 'gold';
+  if (eventType === 'gist') return 'purple';
+  return 'blue';
+};
 
 const hackersColumns = [
   { get title() { return pageText('pages.githubIdResearcherTeam'); }, dataIndex: 'github_id', key: 'github_id', width: 250 },
@@ -3090,6 +4266,7 @@ const fetchHackersHistory = async () => {
     const params = {};
     if (historyFilter.github_id) params.github_id = historyFilter.github_id;
     if (historyFilter.q) params.q = historyFilter.q;
+    if (historyFilter.event_type) params.event_type = historyFilter.event_type;
     const res = await request.get('/github_threat/hackers_history', { params });
     if (res.code === 200) {
       hackersHistoryData.value = res.data || [];
@@ -3104,6 +4281,7 @@ const fetchHackersHistory = async () => {
 const openHackersHistoryDrawer = (githubId = '') => {
   historyFilter.github_id = typeof githubId === 'string' ? githubId : '';
   historyFilter.q = '';
+  historyFilter.event_type = '';
   historyDrawerVisible.value = true;
   fetchHackersHistory();
 };
@@ -3164,9 +4342,39 @@ const submitHackerModal = async () => {
 // ==========================================
 const cveLoading = ref(false);
 const cveData = ref([]);
-const cveSearchForm = reactive({ cve_name: '', desc: '', todayOnly: false });
-const appliedCveSearchForm = reactive({ cve_name: '', desc: '', todayOnly: false });
+const cveSearchForm = reactive({ cve_name: '', desc: '', severity: undefined, todayOnly: false, onlyAssetMatched: false });
+const appliedCveSearchForm = reactive({ cve_name: '', desc: '', severity: undefined, todayOnly: false, onlyAssetMatched: false });
 const onCveSearch = () => { Object.assign(appliedCveSearchForm, cveSearchForm); cvePagination.current = 1; };
+
+const cvePocDrawerVisible = ref(false);
+const cvePocDrawerRecord = ref(null);
+const openCvePocDrawer = (record) => {
+  cvePocDrawerRecord.value = record;
+  cvePocDrawerVisible.value = true;
+};
+
+const cveSeverityColor = (sev) => {
+  const s = String(sev || '').toLowerCase();
+  if (s === 'critical') return 'magenta';
+  if (s === 'high') return 'red';
+  if (s === 'medium') return 'orange';
+  if (s === 'low') return 'blue';
+  return 'default';
+};
+
+const cveSeverityLabel = (sev) => {
+  const s = String(sev || '').toLowerCase();
+  if (s === 'critical') return pageText('pages.githubCveSevCritical');
+  if (s === 'high') return pageText('pages.githubCveSevHigh');
+  if (s === 'medium') return pageText('pages.githubCveSevMedium');
+  if (s === 'low') return pageText('pages.githubCveSevLow');
+  return pageText('pages.githubCveSevUnknown');
+};
+
+const hasSuspiciousPocFlag = (record) => {
+  const flags = record?.risk_flags || [];
+  return flags.includes('commercial_lure') || flags.includes('suspicious_lure');
+};
 
 const filteredCveData = computed(() =>
   cveData.value.filter((item) => {
@@ -3176,7 +4384,13 @@ const filteredCveData = computed(() =>
     if (appliedCveSearchForm.desc && !(item.desc || '').toLowerCase().includes(appliedCveSearchForm.desc.toLowerCase())) {
       return false;
     }
+    if (appliedCveSearchForm.severity && String(item.severity || 'unknown').toLowerCase() !== appliedCveSearchForm.severity) {
+      return false;
+    }
     if (appliedCveSearchForm.todayOnly && !isTodayRecord(item.insert_time, item.pushed_at)) {
+      return false;
+    }
+    if (appliedCveSearchForm.onlyAssetMatched && !(item.asset_matched_tags && item.asset_matched_tags.length > 0)) {
       return false;
     }
     return true;
@@ -3210,7 +4424,7 @@ const pagedCveData = computed(() => {
 });
 const onCveTableChange = (page, pageSize) => { cvePagination.current = page; cvePagination.pageSize = pageSize; };
 const resetCveSearch = () => {
-  Object.assign(cveSearchForm, { cve_name: '', desc: '', todayOnly: false });
+  Object.assign(cveSearchForm, { cve_name: '', desc: '', severity: undefined, todayOnly: false, onlyAssetMatched: false });
   Object.assign(appliedCveSearchForm, cveSearchForm);
   cvePagination.current = 1;
 };
@@ -3312,11 +4526,25 @@ const fetchCveData = async () => {
 // ==========================================
 // 威胁情报三雷达统一配置与静默轮询
 // ==========================================
-const cveConfig = reactive({ enabled: false, interval: 6, is_running: false });
+const cveConfig = reactive({
+  enabled: false,
+  interval: 6,
+  is_running: false,
+  min_severity: 'all',
+  watch_keywords_text: '',
+  only_asset_matched: false,
+});
 const cveRunLoading = ref(false);
 const toolsConfig = reactive({ enabled: false, interval: 6, is_running: false });
 const toolsRunLoading = ref(false);
-const hackersConfig = reactive({ enabled: false, interval: 6, is_running: false });
+const hackersConfig = reactive({
+  enabled: false,
+  interval: 6,
+  is_running: false,
+  track_repos: true,
+  track_stars: false,
+  track_gists: false,
+});
 const hackersRunLoading = ref(false);
 
 const runningRadarCount = computed(() =>
@@ -3331,6 +4559,9 @@ const fetchCveConfig = async () => {
       cveConfig.enabled = res.data.enabled;
       cveConfig.interval = res.data.interval;
       cveConfig.is_running = !!res.data.is_running;
+      cveConfig.min_severity = res.data.min_severity || 'all';
+      cveConfig.watch_keywords_text = Array.isArray(res.data.watch_keywords) ? res.data.watch_keywords.join(', ') : '';
+      cveConfig.only_asset_matched = Boolean(res.data.only_asset_matched);
       if (wasRunning && !cveConfig.is_running) fetchCveData();
     }
   } catch (e) { console.error(e); }
@@ -3338,7 +4569,14 @@ const fetchCveConfig = async () => {
 
 const saveCveConfig = async () => {
   try {
-    const res = await request.post('/github_threat/cve_config', cveConfig);
+    const payload = {
+      enabled: cveConfig.enabled,
+      interval: cveConfig.interval,
+      min_severity: cveConfig.min_severity || 'all',
+      watch_keywords: parseMultilineList(cveConfig.watch_keywords_text || ''),
+      only_asset_matched: Boolean(cveConfig.only_asset_matched),
+    };
+    const res = await request.post('/github_threat/cve_config', payload);
     if (res.code === 200) message.success(pageText('pages.configurationSaved'));
     else message.error(res.message || pageText('pages.failedToSaveConfiguration'));
   } catch {
@@ -3413,6 +4651,9 @@ const fetchHackersConfig = async () => {
       hackersConfig.enabled = res.data.enabled;
       hackersConfig.interval = res.data.interval;
       hackersConfig.is_running = !!res.data.is_running;
+      hackersConfig.track_repos = res.data.track_repos !== false;
+      hackersConfig.track_stars = Boolean(res.data.track_stars);
+      hackersConfig.track_gists = Boolean(res.data.track_gists);
       if (wasRunning && !hackersConfig.is_running) fetchHackersData();
     }
   } catch (e) { console.error(e); }
@@ -3420,7 +4661,14 @@ const fetchHackersConfig = async () => {
 
 const saveHackersConfig = async () => {
   try {
-    const res = await request.post('/github_threat/hackers_config', hackersConfig);
+    const payload = {
+      enabled: hackersConfig.enabled,
+      interval: hackersConfig.interval,
+      track_repos: Boolean(hackersConfig.track_repos),
+      track_stars: Boolean(hackersConfig.track_stars),
+      track_gists: Boolean(hackersConfig.track_gists),
+    };
+    const res = await request.post('/github_threat/hackers_config', payload);
     if (res.code === 200) message.success(pageText('pages.configurationSaved'));
     else message.error(res.message || pageText('pages.failedToSaveConfiguration'));
   } catch {
@@ -3560,6 +4808,7 @@ onDeactivated(() => {
   findingDetailDrawerVisible.value = false;
   ignoredDrawerVisible.value = false;
   toolNotesDrawerVisible.value = false;
+  cvePocDrawerVisible.value = false;
   schedulerModalVisible.value = false;
   taskModalVisible.value = false;
   toolModalVisible.value = false;
@@ -3978,15 +5227,419 @@ onUnmounted(() => {
   gap: 6px;
 }
 
-.gh-builtin-info {
+.gh-status-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.gh-status-error-icon {
+  color: #ff4d4f;
+  cursor: help;
+}
+
+.gh-status-warn-icon {
+  color: #faad14;
+  cursor: help;
+}
+
+.gh-drawer-msg-alert {
+  margin-bottom: 12px;
+}
+
+.gh-token-popover {
+  max-width: 380px;
+}
+
+.gh-token-popover-summary {
+  font-size: 12px;
+  color: var(--arl-text-color);
+  line-height: 1.5;
+}
+
+.gh-token-popover-list {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--arl-border-color);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.gh-token-popover-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.gh-token-mask {
+  font-family: var(--arl-font-mono);
+  font-size: 11px;
+  color: var(--arl-text-secondary);
+}
+
+.gh-web-verify-link {
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.gh-raw-content-bar {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.gh-raw-content-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.gh-raw-content-err {
+  font-size: 12px;
+  color: #ff4d4f;
+}
+
+.gh-commits-panel {
+  border: 1px solid var(--arl-border-color);
+  border-radius: 6px;
+  padding: 8px 10px;
+  background: var(--arl-bg-light);
+}
+
+.gh-commits-title {
+  font-size: 12px;
+  font-weight: 600;
+  margin-bottom: 6px;
+  color: var(--arl-text-color);
+}
+
+.gh-commit-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.gh-commit-sha {
+  font-family: var(--arl-font-mono);
+  flex-shrink: 0;
+}
+
+.gh-commit-msg {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gh-commit-meta {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--arl-text-secondary);
+}
+
+.gh-triage-badges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.gh-matched-rules-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.gh-mini-rule-tag {
+  font-size: 11px;
+  line-height: 16px;
+  margin: 0;
+}
+
+.gh-more-rules {
+  font-size: 11px;
+  color: var(--arl-text-secondary);
+}
+
+.gh-drawer-rules-row {
+  margin-top: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.gh-secret-previews-box,
+.gh-extracted-assets-box {
+  margin-top: 10px;
+  border: 1px solid var(--arl-border-color);
+  border-radius: 6px;
+  padding: 8px 10px;
+  background: var(--arl-bg-light);
+}
+
+.gh-secret-preview-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  flex-wrap: wrap;
+}
+
+.gh-secret-preview-code {
+  font-family: var(--arl-font-mono);
+  font-size: 12px;
+  word-break: break-all;
+}
+
+.gh-extracted-assets-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.gh-extracted-assets-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.gh-asset-val {
+  font-family: var(--arl-font-mono);
+  font-size: 12px;
+}
+
+.gh-compiled-preview {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--arl-text-secondary);
+  word-break: break-all;
+}
+
+.gh-cve-tags-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.gh-cve-filter-popover {
+  width: 260px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.gh-cve-filter-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.gh-cve-filter-label {
+  font-size: 12px;
+  color: var(--arl-text-secondary);
+}
+
+.gh-cve-filter-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.gh-assets-box {
+  margin-bottom: 12px;
+  border: 1px solid var(--arl-border-color);
+  border-radius: 6px;
+  padding: 8px 10px;
+  background: var(--arl-bg-light);
+}
+
+.gh-asset-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.8;
+}
+
+.gh-poc-card {
+  border: 1px solid var(--arl-border-color);
+  border-radius: 6px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  background: var(--arl-bg-light);
+}
+
+.gh-compact-modal-form {
+  margin-top: 8px;
+}
+
+.gh-compact-item {
+  margin-bottom: 14px;
+}
+
+.gh-label-with-link {
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.gh-preset-chips-tight {
   margin-top: 6px;
 }
 
-.gh-bucket-list {
-  margin: 6px 0 0;
-  padding-left: 16px;
-  font-family: var(--arl-font-mono);
+.gh-scenario-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.gh-scenario-card {
+  border: 1px solid var(--arl-border-color);
+  border-radius: 8px;
+  padding: 10px 10px 8px;
+  cursor: pointer;
+  background: var(--arl-bg-light);
+  transition: border-color 0.18s ease, background-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.gh-scenario-card:hover {
+  border-color: var(--arl-theme-color);
+}
+
+.gh-scenario-card.is-active {
+  border-color: var(--arl-theme-color);
+  background: rgba(24, 144, 255, 0.08);
+  box-shadow: 0 0 0 1px rgba(24, 144, 255, 0.25);
+}
+
+.gh-scenario-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  margin-bottom: 4px;
+}
+
+.gh-scenario-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--arl-text-color);
+}
+
+.gh-scenario-badge {
+  font-size: 10px;
+  line-height: 16px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--arl-bg-hover);
+  color: var(--arl-text-secondary);
+  white-space: nowrap;
+}
+
+.gh-scenario-card.is-active .gh-scenario-badge {
+  background: rgba(24, 144, 255, 0.18);
+  color: var(--arl-theme-color);
+  font-weight: 600;
+}
+
+.gh-scenario-desc {
   font-size: 11px;
+  line-height: 1.45;
+  color: var(--arl-text-secondary);
+}
+
+.gh-cron-quick-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.gh-cron-custom-input {
+  margin-top: 6px;
+}
+
+.gh-advanced-section {
+  border: 1px solid var(--arl-border-color);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--arl-bg-light);
+}
+
+.gh-advanced-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  cursor: pointer;
+  user-select: none;
+  font-size: 12px;
+}
+
+.gh-advanced-toggle:hover {
+  background: var(--arl-bg-hover);
+}
+
+.gh-advanced-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  color: var(--arl-text-color);
+  flex-shrink: 0;
+}
+
+.gh-advanced-summary {
+  font-size: 11px;
+  color: var(--arl-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gh-advanced-body {
+  padding: 10px 12px 6px;
+  border-top: 1px solid var(--arl-border-color);
+}
+
+.gh-compact-check-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+}
+
+.gh-advanced-switches-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  padding: 2px 0 6px;
+}
+
+.gh-advanced-switch-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--arl-text-color);
+}
+
+.gh-help-icon {
+  color: var(--arl-text-secondary);
+  cursor: help;
 }
 
 .page-flush-bottom { margin-bottom: 0; }

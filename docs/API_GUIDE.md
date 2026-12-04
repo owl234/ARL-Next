@@ -491,15 +491,28 @@ Worker 不可达、控制指令没有完整确认或停止超时，均中止恢�
 
 | 方法 | 路径 | 用途 |
 | :--- | :--- | :--- |
-| `GET` | `/api/github_result/overview/` | 分页查询跨任务去重后的代码泄露命中；支持 `source_type`（`all`/`task`/`scheduler`）、`triage_status`、`group_by`（`flat`/`repo`）、`only_ignored` 与关键词筛选 |
-| `GET` | `/api/github_result/stats/` | 获取去重后的研判口径统计（`pending`、`confirmed`、`false_positive`、`total`、`ignored_repos`、`running_tasks`、`running_schedulers`） |
+| `GET` | `/api/github_result/overview/` | 分页查询跨任务去重后的代码泄露命中；支持 `source_type`（`all`/`task`/`scheduler`）、`channel`（`code`/`commit`/`issue`/`repo`/`gist`）、`triage_status`、`risk_level`（`high`/`medium`/`low`）、`sort_by`（`latest`/`risk`）、`group_by`（`flat`/`repo`）、`only_ignored` 与关键词筛选 |
+| `GET` | `/api/github_result/stats/` | 获取去重后的研判口径统计（`pending`、`confirmed`、`false_positive`、`total`、`high_risk`、`medium_risk`、`ignored_repos`、`running_tasks`、`running_schedulers`） |
+| `GET` | `/api/github_result/intent_templates/` | 获取内置渗透测试泄露意图模板组定义（`creds`、`cloud_aksk`、`db_dsn`、`sensitive_files`、`api_internal`） |
 | `POST` | `/api/github_result/triage/` | 按 `hash_md5s` 批量更新研判状态（`pending` / `confirmed` / `false_positive`）与备注 `note`，同步回写存量结果并供后续任务自动继承 |
 | `GET` / `POST` | `/api/github_result/ignored_repos/` | 读取、新增或移出噪声仓库屏蔽列表（`action`: `add` / `remove`，`repo_full_names`）；已屏蔽仓库默认从待研判视图隐去且不触发周期告警推送 |
-| `GET` | `/api/github_result/export/` | 按当前筛选条件导出去重命中结果（`format`: `csv` / `json`，单次上限 50,000 条，CSV 对公式前缀做字面转义） |
-| `POST` | `/api/github_scheduler/run/` | 传入 `_id` 列表，立即触发指定周期监控策略执行一次 |
-| `GET` | `/api/github_threat/token_status` | 经 `intel` 代理域探测 GitHub API 连通性与双维度额度（同时返回 `core` 与 `search` 剩余限额） |
-| `GET` | `/api/github_threat/hackers_history` | 查询监控研究员开源工具发现记录，支持可选 `github_id` 与 `q`（仓库名/简介/语言）过滤 |
+| `GET` | `/api/github_result/export/` | 按当前筛选条件导出去重命中结果（`format`: `csv` / `json`，单次上限 50,000 条，含 `channel`、`risk_level` 与 `matched_rules`，CSV 对公式前缀做字面转义） |
+| `GET` | `/api/github_result/raw_content/` | 按 `hash_md5`（或经合法性校验的 `repo_full_name` + `path`）按需实时拉取完整源码（上限 384 KB）及最近 5 条 Commit 记录 |
+| `POST` | `/api/github_task/` | 创建单次 GitHub 泄露检索任务；支持 `channels`（多通道组合：`code`/`commit`/`issue`/`repo`/`gist`，默认 `["code"]`）、`query_mode`（`raw` \| `template`）、`exclude_keywords`、`scope_id`、`use_builtin_rules`、`enable_size_sharding` 及 `skip_syntax_check` |
+| `POST` | `/api/github_scheduler/` / `/api/github_scheduler/update/` | 新增或修改周期监控策略；支持 `channels`、`query_mode` / `target_expr` / `intent_templates`、`exclude_keywords`、`scope_id`、`use_builtin_rules`、`enable_size_sharding` 与 `push_min_risk`（`all` \| `medium` \| `high`） |
+| `POST` | `/api/github_scheduler/run/` | 传入 `_id` 列表，立即触发指定周期监控策略执行一次（若该策略存在排队或阶段执行中的任务将被防重入拦截） |
+| `GET` | `/api/github_threat/token_status` | 经 `intel` 代理域探测多 Token 池中全部 GitHub Token 的连通性与三桶限额（聚合返回 `code_search`、`search`、`core` 及逐条 `tokens` 健康状态） |
+| `GET` | `/api/github_threat/cve_history` | 查询 CVE 漏洞雷达历史（跨年检索、多 PoC 聚合 `poc_repos`、防假 PoC 质量分与风险标签、GHSA/CVE Services 富化 `severity`/`cvss_score`/`affected_products` 及本地 Nuclei/指纹联动）；支持可选 `severity`、`nuclei_matched`、`asset_matched`、`q`、`limit` 过滤 |
+| `GET` / `POST` | `/api/github_threat/cve_config` | 读取/配置 CVE 雷达开关、轮询周期及推送过滤条件（`min_severity`: `all`/`medium`/`high`/`critical`、`watch_keywords`、`only_asset_matched`） |
+| `GET` / `POST` | `/api/github_threat/tools_target` / `/tools_target/update` | 管理武器库监控目标；检测按 `Release` → `Tag` → `Commit` 三级自动回退并持久化 `etag`（304 零配额），支持单工具 `include_prerelease` 开关与 `release_assets` 产物列表 |
+| `GET` / `POST` | `/api/github_threat/hackers_config` | 读取/配置安全研究员监控开关、周期及追踪维度（`track_repos`、`track_stars`、`track_gists`；采用首次建基线 + 增量差集 + ETag 304） |
+| `GET` | `/api/github_threat/hackers_history` | 查询监控研究员动态记录，支持可选 `github_id`、`event_type`（`repo`/`star`/`gist`）与 `q`（仓库名/简介/语言）过滤 |
 
+- **GitHub REST `/search/code` 语法校验、配额治理与变更感知**：
+  - 新建/编辑单次任务与周期策略时，后端会校验引号外语法——拦截裸括号 `()`、布尔 `OR`、正则字面量 `/.../`、Web 专属限定符（`content:`/`symbol:`/`is:`/`stars:`/`pushed:` 等）、超过 5 个布尔运算符、仅含限定符缺少搜索词（作用域限定符 `org:`/`repo:`/`user:` 与文件目标限定符 `filename:`/`path:`/`extension:` 的组合除外，如 `org:acme filename:.env`）、以及去限定符后超过 256 字符的查询（返回错误码 `1502`）；双引号内的字面量（如 `"getPassword()"`）正常放行。
+  - `GET /api/system_config/general` 中的 `github_token` 支持单/多行 PAT 池配置并脱敏回显；`POST` 提交时自动合并保留未改动的脱敏行。客户端按 `code_search`（10 次/分）、`search`（30 次/分）、`core`（5,000 次/时）分桶节流并在 401/429 时自动切换池内可用 Token，检索请求默认携带 `Accept: application/vnd.github.text-match+json` 与 `X-GitHub-Api-Version: 2022-11-28`。
+  - 检索任务持久化 `api_total_count` 与 `truncated` 截断标记；已屏蔽仓库与噪声路径在抓取前前置剪枝跳过额外 Core 请求；周期监控在保留 `hash_md5` 兼容存量的基础上记录 `blob_sha`，当同文件内容发生变化时重新入库（标记 `content_updated: true`）、恢复待研判并触发告警。
+  - 执行阶段遇到认证失败（`401`/无 Token）或语法错误（`422`）立即失败并写入 `github_task.error_msg`；多桶检索部分失败时保留已命中结果并写入 `github_task.warning_msg`。
 - **仪表盘统计口径同步**：`GET /api/dashboard/stats` 中的 `github_monitors` 统计 `github_scheduler` 集合记录数；`POST /api/github_threat/tools_target` 与 `POST /api/github_threat/hackers_target` 均同时兼容单条提交与批量数组（`repo_urls` / `github_ids`）。
 
 ## 10. 消息推送与 Nuclei 漏洞告警回调

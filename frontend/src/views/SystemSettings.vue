@@ -290,8 +290,14 @@
                 </template>
 
                 <a-form-item :label="pageText('pages.githubTokenMonitoringTasks')" style="margin-bottom: 6px;">
-                  <a-input-password v-model:value="generalForm.github_token" :placeholder="pageText('pages.enterYourGithubPat')" />
+                  <a-textarea
+                    v-model:value="generalForm.github_token"
+                    :auto-size="{ minRows: 2, maxRows: 5 }"
+                    :placeholder="pageText('pages.enterYourGithubPatPool')"
+                    class="arl-mono-textarea"
+                  />
                 </a-form-item>
+                <div class="arl-field-hint">{{ pageText('pages.githubTokenPoolMaskHint') }}</div>
                 <div class="arl-field-hint">{{ pageText('pages.requiredForCodeLeakMonitoringAndCveTracking') }}</div>
               </a-card>
             </a-col>
@@ -1653,23 +1659,42 @@ const verifyGithubToken = async () => {
     const res = await request.get('/github_threat/token_status');
     if (res.code === 200 && res.data) {
       const d = res.data;
+      const csLimit = d.code_search?.limit ?? 0;
+      const csRem = d.code_search?.remaining ?? 0;
+      const poolPrefix = (d.pool_size || 0) > 1 ? `${d.healthy_count ?? 0}/${d.pool_size} · ` : '';
       if (d.status === 'valid') {
         intelChecks.github.status = 'ok';
         intelChecks.github.color = 'success';
-        intelChecks.github.text = pageText('pages.githubStatusValid', {
-          core: d.core?.remaining ?? 0,
-          coreLimit: d.core?.limit ?? 5000,
-          search: d.search?.remaining ?? 0,
-          searchLimit: d.search?.limit ?? 30,
-        });
+        intelChecks.github.text = csLimit > 0
+          ? `${poolPrefix}${pageText('pages.githubStatusValidCode', {
+              code: csRem,
+              codeLimit: csLimit,
+              search: d.search?.remaining ?? 0,
+              searchLimit: d.search?.limit ?? 30,
+              core: d.core?.remaining ?? 0,
+            })}`
+          : pageText('pages.githubStatusValid', {
+              core: d.core?.remaining ?? 0,
+              coreLimit: d.core?.limit ?? 5000,
+              search: d.search?.remaining ?? 0,
+              searchLimit: d.search?.limit ?? 30,
+            });
         message.success(savedNow ? pageText('pages.autoSavedAndChecked') : intelChecks.github.text);
+        if (savedNow) fetchGeneralConfig();
       } else if (d.status === 'rate_limited') {
         intelChecks.github.status = 'warning';
         intelChecks.github.color = 'warning';
-        intelChecks.github.text = pageText('pages.githubStatusLimited', {
-          search: d.search?.remaining ?? 0,
-          searchLimit: d.search?.limit ?? 30,
-        });
+        intelChecks.github.text = csLimit > 0
+          ? pageText('pages.githubStatusLimitedCode', {
+              code: csRem,
+              codeLimit: csLimit,
+              search: d.search?.remaining ?? 0,
+              searchLimit: d.search?.limit ?? 30,
+            })
+          : pageText('pages.githubStatusLimited', {
+              search: d.search?.remaining ?? 0,
+              searchLimit: d.search?.limit ?? 30,
+            });
         message.warning(intelChecks.github.text);
       } else {
         intelChecks.github.status = 'error';
