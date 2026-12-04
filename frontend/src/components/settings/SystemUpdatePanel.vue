@@ -2,7 +2,7 @@
   <div class="update-panel-root">
     <a-card data-setting-anchor="update" :title="pageText('pages.systemUpdateManagement')" size="small" class="page-dialog-content">
       <template #extra>
-        <a-button size="small" :loading="checkingVersion" @click="checkVersion(true)">
+        <a-button size="small" :loading="checkingVersion || sourceStatusLoading" @click="handleRefreshAll">
           <template #icon><ReloadOutlined /></template>
           {{ pageText('pages.checkForUpdates') }}
         </a-button>
@@ -22,6 +22,45 @@
           <span v-else-if="remoteVersion" style="margin-left: 10px; color: #52c41a;">
             {{ pageText('pages.alreadyUpToDate') }}
           </span>
+        </a-descriptions-item>
+        <a-descriptions-item :label="pageText('pages.imageRegistryAndUpdater')">
+          <div class="registry-status-row">
+            <a-tag :color="updaterOnline ? 'green' : 'default'">
+              {{ updaterOnline ? pageText('pages.updaterOnlineStatus') : pageText('pages.updaterOfflineStatus') }}
+            </a-tag>
+            <template v-if="updaterOnline">
+              <a-tag :color="registrySourceTagColor">{{ registrySourceLabel }}</a-tag>
+              <a-tag :color="isPinnedTag ? 'orange' : 'default'">
+                {{ pageText('pages.imageTagChannel', { tag: imageTag }) }}
+              </a-tag>
+              <a-popconfirm
+                v-if="canSwitchRegistrySource"
+                :title="pageText('pages.confirmSwitchRegistrySource', { target: alternateRegistryLabel })"
+                @confirm="handleSwitchRegistrySource(alternateRegistrySource)"
+              >
+                <a-button size="small" :loading="switchingSource" :disabled="updateInProgress">
+                  {{ alternateRegistryActionLabel }}
+                </a-button>
+              </a-popconfirm>
+            </template>
+          </div>
+          <div v-if="updaterOnline && registrySource === 'custom'" class="registry-hint-text">
+            {{ pageText('pages.customRegistryReadonlyHint', { registry: imageRegistry }) }}
+          </div>
+          <a-alert
+            v-if="updaterOnline && isPinnedTag"
+            type="warning"
+            show-icon
+            style="margin-top: 8px;"
+            :message="pageText('pages.pinnedTagBlocksOnlineUpdate', { tag: imageTag })"
+          />
+          <a-alert
+            v-if="updaterOnline && updateInProgress"
+            type="info"
+            show-icon
+            style="margin-top: 8px;"
+            :message="pageText('pages.updateAlreadyInProgressHint')"
+          />
         </a-descriptions-item>
         <a-descriptions-item :label="pageText('pages.releaseNotes')">
           <div v-if="checkingVersion && !renderedReleaseNotes" class="release-notes-placeholder">
@@ -48,13 +87,13 @@
       </a-descriptions>
 
       <div style="margin-top: 20px; text-align: center;">
-        <a-popconfirm :title="pageText('pages.thisWillDownloadTheLatestImagesAndRestartSystem')" @confirm="handleStartUpdateClick">
-          <a-button type="primary" size="large" danger :loading="updateButtonLoading" :disabled="!hasNewVersion && !forceUpdateMode">
+        <a-popconfirm :title="pageText('pages.thisWillDownloadTheLatestImagesAndRestartSystem')" :disabled="isUpdateButtonDisabled" @confirm="handleStartUpdateClick">
+          <a-button type="primary" size="large" danger :loading="updateButtonLoading" :disabled="isUpdateButtonDisabled">
             {{ pageText('pages.updateSystem') }}
           </a-button>
         </a-popconfirm>
         <div style="margin-top: 10px;">
-          <a-checkbox v-model:checked="forceUpdateMode">{{ pageText('pages.forceShowUpdateButton') }}</a-checkbox>
+          <a-checkbox v-model:checked="forceUpdateMode" :disabled="isPinnedTag || updateInProgress">{{ pageText('pages.forceShowUpdateButton') }}</a-checkbox>
         </div>
       </div>
 
@@ -158,6 +197,49 @@ const isOffline = ref(false);
 const checkingVersion = ref(false);
 const checkVersionSeq = ref(0);
 const forceUpdateMode = ref(false);
+
+const updaterOnline = ref(false);
+const sourceStatusLoading = ref(false);
+const switchingSource = ref(false);
+const registrySource = ref('aliyun');
+const imageRegistry = ref('');
+const imageTag = ref('latest');
+const isPinnedTag = ref(false);
+const updateInProgress = ref(false);
+
+const registrySourceTagColor = computed(() => {
+  if (registrySource.value === 'dockerhub') return 'geekblue';
+  if (registrySource.value === 'custom') return 'purple';
+  return 'cyan';
+});
+
+const registrySourceLabel = computed(() => {
+  if (registrySource.value === 'dockerhub') return pageText('pages.registrySourceDockerHub');
+  if (registrySource.value === 'custom') return pageText('pages.registrySourceCustom');
+  return pageText('pages.registrySourceAliyun');
+});
+
+const canSwitchRegistrySource = computed(
+  () => updaterOnline.value && (registrySource.value === 'aliyun' || registrySource.value === 'dockerhub')
+);
+
+const alternateRegistrySource = computed(() => (registrySource.value === 'dockerhub' ? 'aliyun' : 'dockerhub'));
+
+const alternateRegistryLabel = computed(() =>
+  alternateRegistrySource.value === 'dockerhub'
+    ? pageText('pages.registrySourceDockerHub')
+    : pageText('pages.registrySourceAliyun')
+);
+
+const alternateRegistryActionLabel = computed(() =>
+  alternateRegistrySource.value === 'dockerhub'
+    ? pageText('pages.switchToDockerHub')
+    : pageText('pages.switchToAliyunAcr')
+);
+
+const isUpdateButtonDisabled = computed(
+  () => isPinnedTag.value || updateInProgress.value || (!hasNewVersion.value && !forceUpdateMode.value)
+);
 
 const updateModalVisible = ref(false);
 const updateLogs = ref('');
@@ -266,6 +348,129 @@ const checkVersion = async (force = false) => {
   }
 };
 
+const fetchRegistrySourceStatus = async () => {
+  sourceStatusLoading.value = true;
+  try {
+    const tokenRes = await request.post('/api/system_config/request_update_token', { purpose: 'status' });
+    if (tokenRes.code !== 200 || !tokenRes.data?.token) {
+      updaterOnline.value = false;
+      return;
+    }
+    const resp = await fetch('/update_stream/source_status', {
+      headers: { 'X-Update-Token': tokenRes.data.token }
+    });
+    if (!resp.ok) {
+      updaterOnline.value = false;
+      return;
+    }
+    const data = await resp.json();
+    if (data && data.status === 'ok') {
+      updaterOnline.value = Boolean(data.updater_online ?? true);
+      registrySource.value = data.registry_source || 'aliyun';
+      imageRegistry.value = data.image_registry || '';
+      imageTag.value = data.image_tag || 'latest';
+      isPinnedTag.value = Boolean(data.is_pinned_tag);
+      updateInProgress.value = Boolean(data.update_in_progress);
+    } else {
+      updaterOnline.value = false;
+    }
+  } catch (_) {
+    updaterOnline.value = false;
+  } finally {
+    sourceStatusLoading.value = false;
+  }
+};
+
+const handleSwitchRegistrySource = async (targetSource) => {
+  if (switchingSource.value) return;
+  switchingSource.value = true;
+  try {
+    const tokenRes = await request.post('/api/system_config/request_update_token', { purpose: 'control' });
+    if (tokenRes.code !== 200 || !tokenRes.data?.token) {
+      message.error(tokenRes.message || pageText('pages.failedToObtainUpdateToken'));
+      return;
+    }
+    const resp = await fetch('/update_stream/set_source', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Update-Token': tokenRes.data.token
+      },
+      body: JSON.stringify({ source: targetSource })
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || data.status !== 'ok') {
+      const reason = data.message || `HTTP ${resp.status}`;
+      message.error(pageText('pages.registrySourceSwitchFailed', { reason }));
+      return;
+    }
+    registrySource.value = data.registry_source || targetSource;
+    imageRegistry.value = data.image_registry || '';
+    imageTag.value = data.image_tag || 'latest';
+    isPinnedTag.value = Boolean(data.is_pinned_tag);
+    updateInProgress.value = Boolean(data.update_in_progress);
+    const label = registrySource.value === 'dockerhub'
+      ? pageText('pages.registrySourceDockerHub')
+      : pageText('pages.registrySourceAliyun');
+    message.success(pageText('pages.registrySourceSwitchedSuccess', { target: label }));
+  } catch (err) {
+    message.error(pageText('pages.registrySourceSwitchFailed', { reason: err?.message || 'network error' }));
+  } finally {
+    switchingSource.value = false;
+  }
+};
+
+const handleRefreshAll = () => {
+  checkVersion(true);
+  fetchRegistrySourceStatus();
+};
+
+const applyUpdateStageFromPayload = (data, logsText) => {
+  const stageMap = {
+    snapshot: { key: 'pages.stage23CreatingAStableSnapshotOfThe', progress: 20 },
+    pull_core: { key: 'pages.stage13PullingTheCoreImageToExtract', progress: 30 },
+    pull_images: { key: 'pages.stage23PullingTheLatestImagesFromThe', progress: 55 },
+    extract_files: { key: 'pages.stage13InfrastructureExtractedPreparingServiceDeployment', progress: 70 },
+    deploy: { key: 'pages.stage33StartingServiceContainersAndCheckingTheir', progress: 80 }
+  };
+
+  const structuredStage = data?.stage && stageMap[data.stage];
+  if (structuredStage) {
+    currentStageKey.value = structuredStage.key;
+    updateProgress.value = Math.max(updateProgress.value, structuredStage.progress);
+  }
+
+  const text = logsText || '';
+  if (text.includes('正在拉取核心镜像')) {
+    if (!structuredStage) currentStageKey.value = 'pages.stage13PullingTheCoreImageToExtract';
+    updateProgress.value = Math.max(updateProgress.value, 20);
+  }
+  if (text.includes('核心镜像拉取完成') || text.includes('基础架构同步完毕')) {
+    if (!structuredStage) currentStageKey.value = 'pages.stage13InfrastructureExtractedPreparingServiceDeployment';
+    updateProgress.value = Math.max(updateProgress.value, 35);
+  }
+  if (text.includes('正在为当前运行版本创建稳定备份快照')) {
+    if (!structuredStage) currentStageKey.value = 'pages.stage23CreatingAStableSnapshotOfThe';
+    updateProgress.value = Math.max(updateProgress.value, 45);
+  }
+  if (
+    text.includes('正在预拉取全量微服务镜像') ||
+    text.includes('正在拉取最新微服务镜像') ||
+    text.includes('正在从阿里云镜像库极速拉取最新构建')
+  ) {
+    if (!structuredStage) currentStageKey.value = 'pages.stage23PullingTheLatestImagesFromThe';
+    updateProgress.value = Math.max(updateProgress.value, 60);
+  }
+  if (text.includes('所有微服务镜像拉取完成') || text.includes('正在启动生产多服务容器组')) {
+    if (!structuredStage) currentStageKey.value = 'pages.stage33StartingServiceContainersAndCheckingTheir';
+    updateProgress.value = Math.max(updateProgress.value, 80);
+  }
+  if (text.includes('后端服务已完全就绪')) {
+    currentStageKey.value = 'pages.stage33BackendServicesAndDatabaseAreReady';
+    updateProgress.value = Math.max(updateProgress.value, 95);
+  }
+};
+
 const handleStartUpdateClick = async () => {
   try {
     const res = await request.get('/api/system_config/running_task_count');
@@ -351,12 +556,25 @@ const startUpdate = async () => {
     let logToken = '';
     try {
       const triggerRes = await fetch(triggerUrl, { method: 'POST', headers: { 'X-Update-Token': token } });
+      const triggerData = await triggerRes.json().catch(() => ({}));
       if (!triggerRes.ok) {
+        if (triggerRes.status === 409 && triggerData.error_code === 'pinned_tag') {
+          isPinnedTag.value = true;
+          const pinnedHint = pageText('pages.pinnedTagBlocksOnlineUpdate', { tag: triggerData.image_tag || imageTag.value });
+          updateLogs.value += `[ERROR] ${pinnedHint}\n`;
+          finishUpdate('pages.failedToStartUpdate', { hasError: true });
+          return;
+        }
+        if (triggerRes.status === 409 && triggerData.error_code === 'update_in_progress') {
+          updateInProgress.value = true;
+          updateLogs.value += `[ERROR] ${pageText('pages.updateAlreadyInProgressHint')}\n`;
+          finishUpdate('pages.failedToStartUpdate', { hasError: true });
+          return;
+        }
         updateLogs.value += pageText('pages.errorUpdateRequestFailedTheServiceReturnedAnUnexpected');
         finishUpdate('pages.failedToStartUpdate', { hasError: true });
         return;
       }
-      const triggerData = await triggerRes.json();
       logToken = triggerData.log_token;
       if (!logToken) throw new Error('Missing updater log token');
     } catch (e) {
@@ -369,10 +587,17 @@ const startUpdate = async () => {
       clearInterval(updatePollInterval.value);
     }
 
-    updatePollInterval.value = setInterval(async () => {
+    let pollInFlight = false;
+    const pollOnce = async () => {
+      if (pollInFlight || updateFinished.value) return;
+      pollInFlight = true;
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const abortTimer = controller && typeof setTimeout === 'function' ? setTimeout(() => controller.abort(), 8000) : null;
       try {
         const pollUrl = `/update_stream/log?offset=${logByteOffset.value}`;
-        const logRes = await fetch(pollUrl, { headers: { 'X-Update-Read-Token': logToken } });
+        const fetchOpts = { headers: { 'X-Update-Read-Token': logToken } };
+        if (controller) fetchOpts.signal = controller.signal;
+        const logRes = await fetch(pollUrl, fetchOpts);
         if (!logRes.ok) {
           if (logRes.status === 403) {
             finishUpdate('pages.failedToObtainUpdateToken', { hasError: true });
@@ -396,7 +621,9 @@ const startUpdate = async () => {
         const contentType = logRes.headers.get("content-type") || "";
         if (contentType.includes("application/json")) {
           const data = await logRes.json();
-          logByteOffset.value = data.offset !== undefined ? data.offset : logByteOffset.value;
+          if (data.offset !== undefined && data.offset >= logByteOffset.value) {
+            logByteOffset.value = data.offset;
+          }
           if (data.chunk) {
             updateLogs.value += data.chunk;
             scrollToBottom();
@@ -409,47 +636,32 @@ const startUpdate = async () => {
           }
 
           if (!updateFinished.value) {
-            if (updateLogs.value.includes('正在拉取核心镜像')) {
-              currentStageKey.value = 'pages.stage13PullingTheCoreImageToExtract';
-              updateProgress.value = Math.max(updateProgress.value, 20);
-            }
-            if (updateLogs.value.includes('核心镜像拉取完成') || updateLogs.value.includes('基础架构同步完毕')) {
-              currentStageKey.value = 'pages.stage13InfrastructureExtractedPreparingServiceDeployment';
-              updateProgress.value = Math.max(updateProgress.value, 35);
-            }
-            if (updateLogs.value.includes('正在为当前运行版本创建稳定备份快照')) {
-              currentStageKey.value = 'pages.stage23CreatingAStableSnapshotOfThe';
-              updateProgress.value = Math.max(updateProgress.value, 45);
-            }
-            if (updateLogs.value.includes('正在从阿里云镜像库极速拉取最新构建')) {
-              currentStageKey.value = 'pages.stage23PullingTheLatestImagesFromThe';
-              updateProgress.value = Math.max(updateProgress.value, 60);
-            }
-            if (updateLogs.value.includes('所有微服务镜像拉取完成') || updateLogs.value.includes('正在启动生产多服务容器组')) {
-              currentStageKey.value = 'pages.stage33StartingServiceContainersAndCheckingTheir';
-              updateProgress.value = Math.max(updateProgress.value, 80);
-            }
-            if (updateLogs.value.includes('后端服务已完全就绪')) {
-              currentStageKey.value = 'pages.stage33BackendServicesAndDatabaseAreReady';
-              updateProgress.value = Math.max(updateProgress.value, 95);
-            }
+            applyUpdateStageFromPayload(data, updateLogs.value);
           }
 
           if (data.done) {
+            if (typeof updateInProgress !== 'undefined') updateInProgress.value = false;
             finishUpdate('pages.systemUpdateAndDeploymentCompleted', { progress: 100 });
             message.success(pageText('pages.systemUpdatedSelectReloadBelowToRefreshThePage'), 5);
           } else if (data.error) {
+            if (typeof updateInProgress !== 'undefined') updateInProgress.value = false;
             finishUpdate('pages.systemUpdateFailed', { hasError: true });
-            message.error(pageText('pages.systemUpdateFailedCheckTheLogs'), 8);
+            if (data.error_code === 'rate_limited') {
+              message.error(pageText('pages.updateRateLimitedError'), 10);
+            } else {
+              message.error(pageText('pages.systemUpdateFailedCheckTheLogs'), 8);
+            }
           }
         } else {
           const logText = await logRes.text();
           updateLogs.value = logText;
           scrollToBottom();
           if (logText.includes('[DONE]')) {
+            if (typeof updateInProgress !== 'undefined') updateInProgress.value = false;
             finishUpdate('pages.systemUpdated', { progress: 100 });
             message.success(pageText('pages.systemUpdated'), 5);
           } else if (logText.includes('[ERROR]')) {
+            if (typeof updateInProgress !== 'undefined') updateInProgress.value = false;
             finishUpdate('pages.systemUpdateFailed', { hasError: true });
             message.error(pageText('pages.systemUpdateFailedLabel2'), 8);
           }
@@ -460,8 +672,13 @@ const startUpdate = async () => {
           updateLogs.value += pageText('pages.networkDisconnectedWaitingForContainersToRecover');
           scrollToBottom();
         }
+      } finally {
+        if (abortTimer && typeof clearTimeout === 'function') clearTimeout(abortTimer);
+        pollInFlight = false;
       }
-    }, 1200);
+    };
+
+    updatePollInterval.value = setInterval(pollOnce, 1200);
 
   } catch (e) {
     message.error(pageText('pages.failedToStartUpdateLabel2'));
@@ -480,6 +697,7 @@ const closeModals = () => {
 let hasDeactivated = false;
 onMounted(() => {
   checkVersion();
+  fetchRegistrySourceStatus();
 });
 
 onDeactivated(() => {
@@ -490,6 +708,7 @@ onActivated(() => {
   if (!hasDeactivated) return;
   hasDeactivated = false;
   checkVersion();
+  fetchRegistrySourceStatus();
 });
 
 watch(pageLocale, () => {
@@ -502,6 +721,7 @@ onUnmounted(() => {
 
 defineExpose({
   checkVersion,
+  fetchRegistrySourceStatus,
   stopUpdateTimers,
   closeModals
 });
@@ -511,6 +731,8 @@ defineExpose({
 .update-panel-root { max-width: 1240px; }
 .page-dialog-content { max-width: 100%; }
 .page-dialog-content :deep(.ant-descriptions-item-label) { width: 150px; min-width: 130px; }
+.registry-status-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.registry-hint-text { margin-top: 6px; font-size: 12px; color: var(--arl-text-secondary); }
 .page-sidebar-heading { font-weight: 600; font-size: 15px; color: var(--arl-text-color); }
 .page-small-heading { font-weight: 600; font-size: 12px; }
 .page-primary-action { border-radius: 6px; padding: 0 32px; font-weight: 600; }

@@ -47,10 +47,11 @@ class _FakeCollection:
 
 
 class _FakeResponse:
-    def __init__(self, status_code=200, json_data=None, text=""):
+    def __init__(self, status_code=200, json_data=None, text="", headers=None):
         self.status_code = status_code
         self._json_data = json_data
         self.text = text
+        self.headers = headers or {}
 
     def json(self):
         return self._json_data
@@ -259,6 +260,52 @@ class SystemUpdateChangelogTests(unittest.TestCase):
         src = ast.get_source_segment(ROUTE_PATH.read_text(encoding="utf-8"), fn)
         self.assertIn("flask_req.args.get('lang'", src)
         self.assertIn("check_system_update_info(force_refresh=force_refresh, lang=lang)", src)
+
+    def test_is_version_greater_distinguishes_prerelease_from_hotfix(self):
+        self.assertFalse(self.svc.is_version_greater("v1.5.0-rc.1", "v1.5.0"))
+        self.assertTrue(self.svc.is_version_greater("v1.5.0", "v1.5.0-rc.1"))
+        self.assertTrue(self.svc.is_version_greater("v1.5.0-rc.2", "v1.5.0-rc.1"))
+        self.assertTrue(self.svc.is_version_greater("v1.5.0-beta.1", "v1.5.0-alpha.9"))
+        self.assertTrue(self.svc.is_version_greater("v1.2.0-fix1", "v1.2.0"))
+        self.assertFalse(self.svc.is_version_greater("v1.2.0", "v1.2.0-fix1"))
+
+        picked = self.svc._pick_highest_tag([
+            {"name": "v1.5.0-rc.1"},
+            {"name": "v2.0.0-beta.1"},
+            {"name": "v1.4.6"},
+            {"name": "v1.4.5"},
+        ])
+        self.assertEqual(picked, "v1.4.6")
+
+    def test_github_api_403_falls_back_to_web_redirect_and_raw_changelog(self):
+        requested = []
+
+        def fake_get(url, **kwargs):
+            requested.append((url, kwargs))
+            if "api.github.com" in url:
+                return _FakeResponse(403, json_data={"message": "API rate limit exceeded"})
+            if url == "https://github.com/owl234/ARL-Next/releases/latest":
+                self.assertIs(kwargs.get("allow_redirects"), False)
+                return _FakeResponse(
+                    302,
+                    headers={"Location": "https://github.com/owl234/ARL-Next/releases/tag/v1.4.7"},
+                )
+            if url.endswith("/v1.4.7/CHANGELOG.md"):
+                return _FakeResponse(200, text="## [v1.4.7] - 2026-11-28\n\n### 🚀 新增功能\n- 双仓分发\n")
+            if url.endswith("/v1.4.7/CHANGELOG_en.md"):
+                return _FakeResponse(200, text="## [v1.4.7] - 2026-11-28\n\n### 🚀 New Features\n- Dual registry\n")
+            return _FakeResponse(404)
+
+        with patch.dict(sys.modules, self.module_stubs), \
+                patch.object(self.svc, "get_local_version_str", return_value="v1.4.6"), \
+                patch.object(self.svc.requests, "get", side_effect=fake_get):
+            res = self.svc.check_system_update_info(force_refresh=True, lang="en-US")
+
+        self.assertFalse(res["is_offline"])
+        self.assertTrue(res["has_new_version"])
+        self.assertEqual(res["remote_version"], "v1.4.7")
+        self.assertIn("Dual registry", res["release_notes"])
+        self.assertTrue(any(u == "https://github.com/owl234/ARL-Next/releases/latest" for u, _ in requested))
 
 
 if __name__ == "__main__":

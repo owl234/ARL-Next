@@ -151,4 +151,172 @@ test('SystemUpdatePanel: 模板始终展示更新日志行，无空框且含刷�
   assert.match(tpl, /pages\.noLocalReleaseNotesFound/);
   assert.match(tpl, /pages\.unableToReachGithubCheckNetwork/);
   assert.match(tpl, /pages\.checkForUpdates/);
+  assert.match(tpl, /pages\.imageRegistryAndUpdater/);
+  assert.match(tpl, /pages\.pinnedTagBlocksOnlineUpdate/);
+});
+
+test('SystemUpdatePanel: 镜像源状态拉取、受控切换与版本锁定防呆拦截', async () => {
+  const notices = [];
+  const fetchCalls = [];
+  const tokenCalls = [];
+
+  const page = loadUpdatePanel({
+    updaterOnline: ref(false),
+    sourceStatusLoading: ref(false),
+    switchingSource: ref(false),
+    registrySource: ref('aliyun'),
+    imageRegistry: ref(''),
+    imageTag: ref('latest'),
+    isPinnedTag: ref(false),
+    updateInProgress: ref(false),
+    hasNewVersion: ref(true),
+    forceUpdateMode: ref(true),
+    message: {
+      success: (...a) => notices.push({ type: 'success', a }),
+      error: (...a) => notices.push({ type: 'error', a }),
+    },
+    request: {
+      async post(url, payload) {
+        tokenCalls.push({ url, payload });
+        return { code: 200, data: { token: `tok_${payload.purpose}` } };
+      },
+    },
+    async fetch(url, opts) {
+      fetchCalls.push({ url, opts });
+      if (url === '/update_stream/source_status') {
+        return {
+          ok: true,
+          async json() {
+            return {
+              status: 'ok',
+              updater_online: true,
+              registry_source: 'aliyun',
+              image_registry: 'crpi.example/ns',
+              image_tag: 'v1.4.6',
+              is_pinned_tag: true,
+              update_in_progress: false,
+            };
+          },
+        };
+      }
+      if (url === '/update_stream/set_source') {
+        return {
+          ok: true,
+          async json() {
+            return {
+              status: 'ok',
+              updater_online: true,
+              registry_source: 'dockerhub',
+              image_registry: 'docker.io/owl234',
+              image_tag: 'latest',
+              is_pinned_tag: false,
+              update_in_progress: false,
+            };
+          },
+        };
+      }
+      throw new Error(`unexpected url ${url}`);
+    },
+  });
+
+  const fetchRegistrySourceStatus = page.read('fetchRegistrySourceStatus');
+  const handleSwitchRegistrySource = page.read('handleSwitchRegistrySource');
+  const isUpdateButtonDisabled = page.read('isUpdateButtonDisabled');
+
+  await fetchRegistrySourceStatus();
+  assert.equal(page.context.updaterOnline.value, true);
+  assert.equal(page.context.registrySource.value, 'aliyun');
+  assert.equal(page.context.isPinnedTag.value, true);
+  // 即使 hasNewVersion=true 且 forceUpdateMode=true，锁定标签仍必须禁用更新按钮
+  assert.equal(isUpdateButtonDisabled.value, true);
+
+  await handleSwitchRegistrySource('dockerhub');
+  assert.equal(page.context.registrySource.value, 'dockerhub');
+  assert.equal(page.context.isPinnedTag.value, false);
+  assert.equal(isUpdateButtonDisabled.value, false);
+  assert.equal(tokenCalls[0].payload.purpose, 'status');
+  assert.equal(tokenCalls[1].payload.purpose, 'control');
+  assert.equal(fetchCalls[1].url, '/update_stream/set_source');
+  assert.equal(notices.some((n) => n.type === 'success'), true);
+});
+
+test('SystemUpdatePanel: 结构化阶段映射与中性/历史日志文案均正确推进进度，三语无阿里云硬编码', () => {
+  const currentStageKey = ref('pages.preparingTheUpdateEnvironment');
+  const updateProgress = ref(10);
+  const page = loadUpdatePanel({ currentStageKey, updateProgress });
+  const applyUpdateStageFromPayload = page.read('applyUpdateStageFromPayload');
+
+  applyUpdateStageFromPayload({ stage: 'pull_images' }, '');
+  assert.equal(currentStageKey.value, 'pages.stage23PullingTheLatestImagesFromThe');
+  assert.equal(updateProgress.value, 55);
+
+  applyUpdateStageFromPayload({}, '🐳 [2/3] 正在拉取最新微服务镜像 (源: docker.io/owl234)');
+  assert.equal(updateProgress.value, 60);
+
+  applyUpdateStageFromPayload({}, '✅ 后端服务已完全就绪');
+  assert.equal(currentStageKey.value, 'pages.stage33BackendServicesAndDatabaseAreReady');
+  assert.equal(updateProgress.value, 95);
+
+  for (const loc of ['zh-CN', 'en-US', 'ru-RU']) {
+    i18n.global.locale.value = loc;
+    const text = pageText('pages.stage23PullingTheLatestImagesFromThe');
+    assert.doesNotMatch(text, /阿里云|Alibaba Cloud/i);
+  }
+});
+
+test('SystemUpdatePanel: 跨国高延迟轮询具备并发防重入保护，不重复拼接相同字节偏移日志', async () => {
+  const timers = new Map();
+  let seq = 0;
+  let logFetchCount = 0;
+  let releaseFirstPoll;
+  const firstPollGate = new Promise((resolve) => { releaseFirstPoll = resolve; });
+
+  const page = loadUpdatePanel({
+    ...Object.fromEntries(['updateModalVisible', 'updateButtonLoading', 'updateHasError', 'updateFinished', 'updateInProgress', 'isPinnedTag'].map((k) => [k, ref(false)])),
+    updateLogs: ref(''),
+    updateProgress: ref(0),
+    updateOfflineNotices: ref(''),
+    logByteOffset: ref(0),
+    activeLayers: ref({}),
+    updateElapsedSeconds: ref(0),
+    updateTimer: ref(null),
+    updatePollInterval: ref(null),
+    imageTag: ref('latest'),
+    scrollToBottom() {},
+    message: { success() {}, error() {} },
+    setInterval(fn, ms) { const id = ++seq; timers.set(id, { fn, ms }); return id; },
+    clearInterval(id) { timers.delete(id); },
+    request: { async post() { return { code: 200, data: { token: 'ctrl-tok' } }; } },
+    async fetch(url) {
+      if (url === '/update_stream/trigger') {
+        return { ok: true, async json() { return { log_token: 'read-tok' }; } };
+      }
+      logFetchCount += 1;
+      if (logFetchCount === 1) {
+        await firstPollGate;
+      }
+      return {
+        ok: true,
+        headers: { get: () => 'application/json' },
+        async json() { return { chunk: 'line-once\n', offset: 10, stage: 'pull_images' }; },
+      };
+    },
+  });
+
+  for (const name of ['currentStageKey', 'currentStageTitle', 'applyUpdateStageFromPayload', 'stopUpdateTimers', 'finishUpdate']) {
+    page.read(name);
+  }
+  await page.read('startUpdate')();
+  const poll = [...timers.values()].find((t) => t.ms === 1200).fn;
+
+  // 并发触发两次轮询：第二次在第一次未返回前应被直接短路丢弃
+  const p1 = poll();
+  const p2 = poll();
+  assert.equal(logFetchCount, 1);
+  releaseFirstPoll();
+  await Promise.all([p1, p2]);
+
+  assert.equal(logFetchCount, 1);
+  assert.equal((page.context.updateLogs.value.match(/line-once/g) || []).length, 1);
+  assert.equal(page.context.logByteOffset.value, 10);
 });

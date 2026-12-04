@@ -150,12 +150,42 @@ def _github_proxies():
     return None
 
 
-def _github_get(url: str, headers: dict = None, timeout: int = 8):
+def _github_get(url: str, headers: dict = None, timeout: int = 8, allow_redirects: bool = True):
     kwargs = {"headers": headers or {}, "timeout": timeout}
+    if not allow_redirects:
+        kwargs["allow_redirects"] = False
     proxies = _github_proxies()
     if proxies:
         kwargs["proxies"] = proxies
     return requests.get(url, **kwargs)
+
+
+def _get_configured_github_token() -> str:
+    """读取系统配置中的首个可用 GitHub Token（可选用于提升 API 限额）。"""
+    try:
+        from app.config import Config
+        raw = str(getattr(Config, "GITHUB_TOKEN", "") or "").strip()
+        if not raw:
+            return ""
+        for line in raw.splitlines():
+            tok = line.strip()
+            if tok and not tok.startswith("#") and "****" not in tok:
+                return tok
+    except Exception:
+        pass
+    return ""
+
+
+def _github_api_get(url: str, headers: dict = None, timeout: int = 8):
+    req_headers = dict(headers or {})
+    token = _get_configured_github_token()
+    if token and "Authorization" not in req_headers:
+        auth_headers = dict(req_headers)
+        auth_headers["Authorization"] = f"Bearer {token}"
+        resp = _github_get(url, headers=auth_headers, timeout=timeout)
+        if getattr(resp, "status_code", None) != 401:
+            return resp
+    return _github_get(url, headers=req_headers, timeout=timeout)
 
 
 def extract_changelog_section(content: str, tag: str) -> str:
@@ -201,13 +231,39 @@ def get_local_changelog_section(tag: str, lang: str = 'zh-CN') -> str:
     return ''
 
 
+_PRERELEASE_SUFFIX_RE = re.compile(r'^(alpha|beta|rc|dev|pre)(?:[\W_]*(\d+))?', re.IGNORECASE)
+_PRERELEASE_ORDER = {"dev": 0, "alpha": 1, "beta": 2, "pre": 3, "rc": 4}
+
+
+def _is_prerelease_tag(tag: str) -> bool:
+    clean = str(tag or "").strip().lstrip("vV")
+    if "-" not in clean:
+        return False
+    suffix = clean.split("-", 1)[1].strip()
+    return bool(_PRERELEASE_SUFFIX_RE.match(suffix))
+
+
+def _suffix_sort_key(suffix: str) -> tuple:
+    """返回版本后缀的可比较排序键：预发布 (-alpha/-beta/-rc) < 正式版 ('') < 补丁热修 (-fix1)。"""
+    s = (suffix or "").strip()
+    if not s:
+        return (0, 0, (), "")
+    pre_match = _PRERELEASE_SUFFIX_RE.match(s)
+    if pre_match:
+        stage = pre_match.group(1).lower()
+        nums = tuple(int(x) for x in re.findall(r'\d+', s))
+        return (-1, _PRERELEASE_ORDER.get(stage, 0), nums, s.lower())
+    nums = tuple(int(x) for x in re.findall(r'\d+', s))
+    return (1, 0, nums, s.lower())
+
+
 def is_version_greater(v1: str, v2: str) -> bool:
-    """比较版本号 v1 是否大于 v2 (支持 v1.2.0-fix1 等格式)"""
+    """比较版本号 v1 是否大于 v2（区分预发布 v1.5.0-rc.1 < v1.5.0 与补丁热修 v1.2.0-fix1 > v1.2.0）"""
     if not v1 or not v2 or v1 == '未知版本' or v2 == '未知版本':
         return False
 
-    clean1 = v1.lstrip('v').strip()
-    clean2 = v2.lstrip('v').strip()
+    clean1 = v1.lstrip('vV').strip()
+    clean2 = v2.lstrip('vV').strip()
 
     base1, *suffix1 = clean1.split('-', 1)
     base2, *suffix2 = clean2.split('-', 1)
@@ -225,20 +281,7 @@ def is_version_greater(v1: str, v2: str) -> bool:
 
     s1 = suffix1[0] if suffix1 else ''
     s2 = suffix2[0] if suffix2 else ''
-
-    if s1 and not s2:
-        return True
-    if not s1 and s2:
-        return False
-    if s1 and s2:
-        nums1 = [int(x) for x in re.findall(r'\d+', s1)]
-        nums2 = [int(x) for x in re.findall(r'\d+', s2)]
-        num1 = nums1[0] if nums1 else 0
-        num2 = nums2[0] if nums2 else 0
-        if num1 != num2:
-            return num1 > num2
-        return s1 > s2
-    return False
+    return _suffix_sort_key(s1) > _suffix_sort_key(s2)
 
 
 def _pick_highest_tag(tags: list) -> str:
@@ -248,6 +291,7 @@ def _pick_highest_tag(tags: list) -> str:
         if isinstance(t, dict)
         and t.get("name")
         and re.match(r'^v?\d+(?:\.\d+)*', str(t.get("name")).strip(), re.IGNORECASE)
+        and not _is_prerelease_tag(str(t.get("name")).strip())
     ]
     if not valid_tags:
         return ""
@@ -287,7 +331,7 @@ def _select_release_notes(notes_zh: str, notes_en: str, notes_raw: str, lang: st
 
 def _fetch_remote_release(url: str, headers: dict) -> tuple:
     try:
-        resp = _github_get(url, headers=headers, timeout=8)
+        resp = _github_api_get(url, headers=headers, timeout=8)
         if resp.status_code == 200:
             rel_data = resp.json() or {}
             return (
@@ -299,6 +343,29 @@ def _fetch_remote_release(url: str, headers: dict) -> tuple:
     except Exception:
         pass
     return "", "", "", ""
+
+
+def _fetch_latest_tag_via_web_redirect(headers: dict) -> tuple:
+    """绕过 GitHub REST API 60次/小时匿名限流：通过 releases/latest 的 302 Location 提取最新正式版 Tag。"""
+    try:
+        web_headers = {"User-Agent": headers.get("User-Agent", "ARL-Next-Server")}
+        resp = _github_get(
+            f"{_GITHUB_REPO_URL}/releases/latest",
+            headers=web_headers,
+            timeout=8,
+            allow_redirects=False,
+        )
+        if getattr(resp, "status_code", None) in (301, 302, 303, 307, 308):
+            resp_headers = getattr(resp, "headers", None) or {}
+            location = resp_headers.get("Location") or resp_headers.get("location") or ""
+            match = re.search(r"/releases/tag/([^/?#]+)", location)
+            if match:
+                tag = match.group(1).strip()
+                if tag and not _is_prerelease_tag(tag):
+                    return tag, location
+    except Exception:
+        pass
+    return "", ""
 
 
 def _fetch_remote_changelog_notes(tag: str, headers: dict) -> tuple:
@@ -413,8 +480,17 @@ def check_system_update_info(force_refresh: bool = False, lang: str = 'zh-CN') -
         html_url = rel_html_url
 
     if not remote_v:
+        redirect_tag, redirect_url = _fetch_latest_tag_via_web_redirect(headers)
+        if redirect_tag:
+            remote_v = redirect_tag
+            if redirect_url:
+                html_url = redirect_url
+            else:
+                html_url = f"{_GITHUB_REPO_URL}/releases/tag/{redirect_tag}"
+
+    if not remote_v:
         try:
-            tag_resp = _github_get(f"{_GITHUB_API_BASE}/tags?per_page=20", headers=headers, timeout=8)
+            tag_resp = _github_api_get(f"{_GITHUB_API_BASE}/tags?per_page=20", headers=headers, timeout=8)
             if tag_resp.status_code == 200:
                 tags = tag_resp.json()
                 if isinstance(tags, list):

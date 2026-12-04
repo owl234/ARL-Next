@@ -152,16 +152,35 @@
 ## <span id="quick-deploy"></span>🚀 Quick Deployment & Access
 
 **Requirements**: Linux server (Ubuntu / Debian / CentOS / RHEL / UOS, etc. with root privileges), recommended **4-Core CPU, 4GB RAM or higher**, with TCP port **5173** open.  
-**Delivery**: Pre-built container images hosted on Alibaba Cloud ACR; `start-prod.sh` automatically configures Swap, installs missing Docker / Compose packages, and runs readiness health probes.
+**Delivery**: Pre-built container images are distributed on both **Docker Hub (`docker.io/owl234`, global)** and **Alibaba Cloud ACR (China mainland default)**; `start-prod.sh` automatically configures Swap, installs missing Docker / Compose packages, persists the selected registry source into `.env`, and runs readiness health probes.
 
 > [!TIP]
 > First time deploying? Follow the [**🚀 5-Minute Quickstart Guide (QUICKSTART_en.md)**](./docs/QUICKSTART_en.md) to complete the minimal loop: **Deploy & Sign In → Create Asset Group → Dispatch First Task → Inspect Results**.
 
 ### Deployment Methods
 
-#### Method 1: Accelerated Mirror Deployment (Recommended)
+#### Method 1: Pre-built Image Deployment (Recommended)
 
-Run the command below in your server terminal to pull the orchestration scripts and start the stack:
+- **Global / Overseas Servers (Docker Hub: `docker.io/owl234`)**:
+
+```bash
+mkdir -p ~/ARL-Next && cd ~/ARL-Next && \
+docker pull docker.io/owl234/arl-web:latest && \
+docker rm -f arl-temp 2>/dev/null || true && \
+docker create --name arl-temp docker.io/owl234/arl-web:latest && \
+docker cp arl-temp:/code/start-prod.sh ./ && \
+docker cp arl-temp:/code/docker-compose.prod.yml ./ && \
+docker cp arl-temp:/code/updater ./ && \
+docker cp arl-temp:/code/tools ./ && \
+docker cp arl-temp:/code/version.txt ./ && \
+docker cp arl-temp:/code/CHANGELOG.md ./ && \
+docker cp arl-temp:/code/CHANGELOG_en.md ./ && \
+mkdir -p ./frontend && docker cp arl-temp:/code/frontend/default.conf.prod ./frontend/ && \
+docker rm -f arl-temp && \
+chmod +x start-prod.sh && bash start-prod.sh --source dockerhub
+```
+
+- **China Mainland Servers (Alibaba Cloud ACR, default)**:
 
 ```bash
 mkdir -p ~/ARL-Next && cd ~/ARL-Next && \
@@ -181,6 +200,9 @@ chmod +x start-prod.sh && bash start-prod.sh
 ```
 
 > [!TIP]
+> - **Persisted Registry Source & Updates**: Passing `--source dockerhub` persists the Docker Hub source to `.env` (pulling application images from `docker.io/owl234/*` and upstream official images for MongoDB / RabbitMQ / Autoheal). Subsequent terminal upgrades and Web console online updates automatically keep the configured source; you can also inspect or switch between official registries under **System settings → Updates & Version**.
+> - **Docker Hub Pull Rate Limits**: On shared-IP cloud VPS nodes, if Docker Hub returns `429 Too Many Requests` / `toomanyrequests`, run `docker login` with a free Docker Hub account to raise pull quotas before retrying.
+> - **Version Pinning & Private Registries**: Pass `--tag vX.Y.Z` (or set `ARL_IMAGE_TAG` in `.env`) to pin a release version, or set `ARL_IMAGE_REGISTRY` in `.env` to pull from an internal private registry.
 > - **Web Console Paste Tip**: Some cloud Web SSH, VNC, or bastion consoles drop line continuations on multi-line paste (causing errors like `No such container: arl-temp`). Expand "Step-by-Step Single-Line Commands" below and run one line at a time.
 > - **No Docker Yet**: Run Step 1 of "Method 2" below first, then return here.
 
@@ -227,7 +249,7 @@ chmod +x start-prod.sh && bash start-prod.sh
   apt-get update && apt-get install -y docker.io openssl curl && \
   (systemctl enable --now docker 2>/dev/null || service docker start 2>/dev/null || true)
   ```
-- CentOS / RHEL / Alibaba Cloud Linux / TencentOS:
+- CentOS / RHEL / Alibaba Cloud Linux / TencentOS (omit `--mirror Aliyun` on overseas servers):
   ```bash
   yum install -y openssl curl && \
   (command -v docker &>/dev/null || curl -fsSL https://get.docker.com | bash -s docker --mirror Aliyun) && \
@@ -336,7 +358,15 @@ The host update daemon pulls the latest images, syncs orchestration scripts and 
 
 Enter your deployment directory and run the command matching your initial install method:
 
-- **Mirror deployment users (Method 1 / Method 2)**:
+- **Docker Hub deployment users (Global)**:
+  ```bash
+  cd ~/ARL-Next && \
+  docker pull docker.io/owl234/arl-web:latest && \
+  docker run --rm -v $(pwd):/host docker.io/owl234/arl-web:latest bash -c "cp /code/start-prod.sh /host/start-prod.sh && cp /code/docker-compose.prod.yml /host/docker-compose.prod.yml && mkdir -p /host/updater && cp -r /code/updater/. /host/updater/ 2>/dev/null || true; mkdir -p /host/tools && cp -r /code/tools/. /host/tools/ 2>/dev/null || true; mkdir -p /host/frontend && cp /code/frontend/default.conf.prod /host/frontend/default.conf.prod 2>/dev/null || true; cp /code/version.txt /host/version.txt 2>/dev/null || true; cp /code/CHANGELOG.md /host/CHANGELOG.md 2>/dev/null || true; cp /code/CHANGELOG_en.md /host/CHANGELOG_en.md 2>/dev/null || true" && \
+  sudo bash start-prod.sh --source dockerhub
+  ```
+
+- **Alibaba Cloud ACR deployment users (China mainland)**:
   ```bash
   cd ~/ARL-Next && \
   docker pull crpi-laul1izptqrf0tkf.cn-beijing.personal.cr.aliyuncs.com/owl234-arl-prod/arl-web:latest && \

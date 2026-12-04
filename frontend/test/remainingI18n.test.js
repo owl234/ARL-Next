@@ -438,7 +438,7 @@ test('更新日志保留原始阶段识别和字节偏移，语言切换不重�
     request: { async post(url) { requests.push(url); return { code: 200, data: { token: 'fixture-update-token' } }; } },
     async fetch(url) { requests.push(url); assert.ok(responses.length); return responses.shift(); },
   });
-  for (const name of ['currentStageKey', 'currentStageTitle', 'stopUpdateTimers', 'finishUpdate']) page.read(name);
+  for (const name of ['currentStageKey', 'currentStageTitle', 'applyUpdateStageFromPayload', 'stopUpdateTimers', 'finishUpdate']) page.read(name);
   await page.read('startUpdate')();
   const poll = [...timers.values()].find(timer => timer.ms === 1200).fn;
   await poll(); const firstOfflineLog = page.context.updateLogs.value;

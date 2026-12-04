@@ -39,7 +39,28 @@
 
 ## Step 1: Deploy and log in (~1 min)
 
-On the server (fast path via regional mirror):
+On the server, pick the registry matching your network:
+
+- **Global / Overseas servers (Docker Hub: `docker.io/owl234`)**:
+
+```bash
+mkdir -p ~/ARL-Next && cd ~/ARL-Next && \
+docker pull docker.io/owl234/arl-web:latest && \
+docker rm -f arl-temp 2>/dev/null || true && \
+docker create --name arl-temp docker.io/owl234/arl-web:latest && \
+docker cp arl-temp:/code/start-prod.sh ./ && \
+docker cp arl-temp:/code/docker-compose.prod.yml ./ && \
+docker cp arl-temp:/code/updater ./ && \
+docker cp arl-temp:/code/tools ./ && \
+docker cp arl-temp:/code/version.txt ./ && \
+docker cp arl-temp:/code/CHANGELOG.md ./ && \
+docker cp arl-temp:/code/CHANGELOG_en.md ./ && \
+mkdir -p ./frontend && docker cp arl-temp:/code/frontend/default.conf.prod ./frontend/ && \
+docker rm -f arl-temp && \
+chmod +x start-prod.sh && bash start-prod.sh --source dockerhub
+```
+
+- **China mainland servers (Alibaba Cloud ACR, default)**:
 
 ```bash
 mkdir -p ~/ARL-Next && cd ~/ARL-Next && \
@@ -59,6 +80,7 @@ chmod +x start-prod.sh && bash start-prod.sh
 ```
 
 > [!TIP]
+> - **Registry Persistence**: Passing `--source dockerhub` persists the selection to `.env` so future Web console updates keep using Docker Hub. If a shared-IP server hits Docker Hub's anonymous pull limit (`429`), run `docker login` and retry.
 > - **Single-line Execution Tip**: Some cloud web terminals (such as Web SSH or VNC) may drop newlines when pasting multiple lines at once, causing errors such as `No such container: arl-temp`. If you encounter this, expand the "Step-by-Step Single-Line Commands" below and paste each line individually.
 
 <details>

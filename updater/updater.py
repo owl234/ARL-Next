@@ -14,7 +14,8 @@ import string
 import random
 import ipaddress
 import shutil
-from http.server import HTTPServer, BaseHTTPRequestHandler
+import glob
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 
 TOKEN_FILE = "/tmp/arl_update_token"
@@ -23,10 +24,199 @@ READ_TOKEN_FILE = '/var/lib/arl-updater/read_token.json'
 LOG_FILE = "/tmp/arl_update.log"
 PORT = 8888
 
+DEFAULT_ALIYUN_REGISTRY = "crpi-laul1izptqrf0tkf.cn-beijing.personal.cr.aliyuncs.com/owl234-arl-prod"
+DEFAULT_DOCKERHUB_REGISTRY = "docker.io/owl234"
+SNAPSHOT_SERVICES = ("arl-web", "arl-worker", "arl-frontend", "arl-puppeteer", "osint-service")
+VALID_REGISTRY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,254}$")
+VALID_TAG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+RATE_LIMIT_RE = re.compile(r"(toomanyrequests|pull rate limit|429 Too Many Requests)", re.IGNORECASE)
+REGISTRY_PRESETS = {
+    "aliyun": {
+        "ARL_REGISTRY_SOURCE": "aliyun",
+        "ARL_IMAGE_REGISTRY": DEFAULT_ALIYUN_REGISTRY,
+        "ARL_MONGO_IMAGE": f"{DEFAULT_ALIYUN_REGISTRY}/mongo:7.0",
+        "ARL_RABBITMQ_IMAGE": f"{DEFAULT_ALIYUN_REGISTRY}/rabbitmq:3-alpine",
+        "ARL_AUTOHEAL_IMAGE": f"{DEFAULT_ALIYUN_REGISTRY}/autoheal:latest",
+    },
+    "dockerhub": {
+        "ARL_REGISTRY_SOURCE": "dockerhub",
+        "ARL_IMAGE_REGISTRY": DEFAULT_DOCKERHUB_REGISTRY,
+        "ARL_MONGO_IMAGE": "mongo:7.0",
+        "ARL_RABBITMQ_IMAGE": "rabbitmq:3-alpine",
+        "ARL_AUTOHEAL_IMAGE": "willfarrell/autoheal:latest",
+    },
+}
+
 update_thread = None
 dynamic_progress = {}
+update_state = {
+    "status": "idle",
+    "stage": "idle",
+    "error_code": "",
+}
 progress_lock = threading.Lock()
 config_lock = threading.Lock()
+update_lock = threading.Lock()
+
+
+def set_update_state(status=None, stage=None, error_code=None):
+    with progress_lock:
+        if status is not None:
+            update_state["status"] = status
+        if stage is not None:
+            update_state["stage"] = stage
+        if error_code is not None:
+            update_state["error_code"] = error_code
+
+
+def get_update_state():
+    with progress_lock:
+        return dict(update_state)
+
+
+def load_env_file(env_path: str) -> dict:
+    """安全解析部署目录 .env 文件，不执行 shell 展开。"""
+    values = {}
+    if not env_path or not os.path.isfile(env_path):
+        return values
+    try:
+        with open(env_path, "r", encoding="utf-8", errors="ignore") as f:
+            for raw_line in f:
+                line = raw_line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                if line.startswith("export "):
+                    line = line[len("export "):].strip()
+                key, val = line.split("=", 1)
+                key = key.strip()
+                val = val.strip()
+                if not key or not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", key):
+                    continue
+                if len(val) >= 2 and ((val[0] == '"' and val[-1] == '"') or (val[0] == "'" and val[-1] == "'")):
+                    val = val[1:-1]
+                values[key] = val
+    except OSError:
+        return {}
+    return values
+
+
+def upsert_env_values(env_path: str, updates: dict):
+    """原子更新或追加 .env 指定键值，保留注释及其他配置，权限维持 0600。"""
+    directory = os.path.dirname(os.path.abspath(env_path))
+    os.makedirs(directory, exist_ok=True)
+    existing_lines = []
+    if os.path.isfile(env_path):
+        with open(env_path, "r", encoding="utf-8", errors="ignore") as f:
+            existing_lines = f.read().splitlines()
+
+    remaining = dict(updates)
+    new_lines = []
+    key_pattern = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=")
+    seen = set()
+    for line in existing_lines:
+        m = key_pattern.match(line)
+        if m and m.group(1) in updates:
+            k = m.group(1)
+            if k not in seen:
+                new_lines.append(f"{k}={updates[k]}")
+                seen.add(k)
+                remaining.pop(k, None)
+            continue
+        new_lines.append(line)
+
+    for k, v in remaining.items():
+        new_lines.append(f"{k}={v}")
+
+    content = "\n".join(new_lines) + "\n"
+    fd, tmp_path = tempfile.mkstemp(prefix=".arl_env_", dir=directory)
+    try:
+        os.chmod(tmp_path, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(content)
+        os.replace(tmp_path, env_path)
+    finally:
+        if os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+def _is_valid_registry(value: str) -> bool:
+    if not value or ".." in value or "://" in value:
+        return False
+    return bool(VALID_REGISTRY_RE.match(value))
+
+
+def _is_valid_tag(value: str) -> bool:
+    return bool(value and VALID_TAG_RE.match(value))
+
+
+def get_registry_source_status(base_dir: str) -> dict:
+    """动态读取部署目录 .env 并解析当前镜像源、通道标签与更新运行态。"""
+    env_data = load_env_file(os.path.join(base_dir, ".env"))
+    raw_source = str(env_data.get("ARL_REGISTRY_SOURCE") or "").strip().lower()
+    raw_registry = str(env_data.get("ARL_IMAGE_REGISTRY") or "").strip().rstrip("/")
+    raw_tag = str(env_data.get("ARL_IMAGE_TAG") or "").strip()
+
+    if raw_registry and _is_valid_registry(raw_registry):
+        image_registry = raw_registry
+        if image_registry in (DEFAULT_DOCKERHUB_REGISTRY, "owl234"):
+            registry_source = "dockerhub"
+            image_registry = DEFAULT_DOCKERHUB_REGISTRY
+        elif image_registry == DEFAULT_ALIYUN_REGISTRY:
+            registry_source = "aliyun"
+        else:
+            registry_source = "custom"
+    elif raw_source == "dockerhub":
+        registry_source = "dockerhub"
+        image_registry = DEFAULT_DOCKERHUB_REGISTRY
+    else:
+        registry_source = "aliyun"
+        image_registry = DEFAULT_ALIYUN_REGISTRY
+
+    image_tag = raw_tag if _is_valid_tag(raw_tag) else "latest"
+    with update_lock:
+        in_progress = bool(update_thread is not None and update_thread.is_alive())
+
+    return {
+        "updater_online": True,
+        "registry_source": registry_source,
+        "image_registry": image_registry,
+        "image_tag": image_tag,
+        "is_pinned_tag": image_tag != "latest",
+        "update_in_progress": in_progress,
+    }
+
+
+def resolve_web_image(base_dir: str) -> str:
+    info = get_registry_source_status(base_dir)
+    return f"{info['image_registry']}/arl-web:{info['image_tag']}"
+
+
+def apply_registry_source(base_dir: str, target_source: str) -> dict:
+    """受控官方双源切换：仅接受 aliyun/dockerhub 枚举，拒绝覆盖企业私有仓。"""
+    normalized = str(target_source or "").strip().lower()
+    if normalized not in REGISTRY_PRESETS:
+        raise ValueError("Unsupported registry source; only 'aliyun' or 'dockerhub' is allowed")
+
+    current = get_registry_source_status(base_dir)
+    if current["registry_source"] == "custom":
+        raise PermissionError("Custom private registry is configured in .env; change it via host CLI or .env")
+
+    env_path = os.path.join(base_dir, ".env")
+    upsert_env_values(env_path, REGISTRY_PRESETS[normalized])
+    return get_registry_source_status(base_dir)
+
+
+def prune_old_compose_backups(base_dir: str, keep: int = 3):
+    pattern = os.path.join(base_dir, "docker-compose.prod.yml.bak_*")
+    backups = sorted(glob.glob(pattern), reverse=True)
+    for old_path in backups[keep:]:
+        try:
+            os.unlink(old_path)
+        except OSError:
+            pass
 
 
 def issue_log_token():
@@ -297,6 +487,8 @@ class PollingHandler(BaseHTTPRequestHandler):
         
         if parsed_url.path == "/update/toggle_auth":
             self.handle_toggle_auth(parsed_url, body_data)
+        elif parsed_url.path == "/update/set_source":
+            self.handle_set_source(parsed_url, body_data)
         elif parsed_url.path == "/update/trigger":
             self.handle_trigger(parsed_url, body_data)
         else:
@@ -315,7 +507,7 @@ class PollingHandler(BaseHTTPRequestHandler):
             self.wfile.write(b'Forbidden: External IP access denied')
             return
 
-        if parsed_url.path in ('/update/trigger', '/update/toggle_auth'):
+        if parsed_url.path in ('/update/trigger', '/update/toggle_auth', '/update/set_source'):
             self.send_response(405)
             self.send_header('Allow', 'POST')
             self.end_headers()
@@ -324,6 +516,12 @@ class PollingHandler(BaseHTTPRequestHandler):
         elif parsed_url.path == "/update/auth_status":
             if self.verify_token(self._extract_token(parsed_url), purpose='status'):
                 self.handle_auth_status()
+            else:
+                self.send_response(403)
+                self.end_headers()
+        elif parsed_url.path == "/update/source_status":
+            if self.verify_token(self._extract_token(parsed_url), purpose='status'):
+                self.handle_source_status()
             else:
                 self.send_response(403)
                 self.end_headers()
@@ -347,40 +545,104 @@ class PollingHandler(BaseHTTPRequestHandler):
             self.end_headers()
             return False
 
+    def _send_json(self, status_code: int, payload: dict):
+        self.send_response(status_code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self._send_cors_headers()
+        self.end_headers()
+        self.wfile.write(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+
+    def handle_source_status(self):
+        info = get_registry_source_status(get_base_dir())
+        self._send_json(200, {"status": "ok", **info})
+
+    def handle_set_source(self, parsed_url, body_data=None):
+        token = self._extract_token(parsed_url, body_data)
+        if not self._authorize_token(token):
+            self._send_json(403, {"status": "error", "message": "Invalid token"})
+            return
+
+        with update_lock:
+            if update_thread is not None and update_thread.is_alive():
+                self._send_json(409, {
+                    "status": "error",
+                    "error_code": "update_in_progress",
+                    "message": "System update is currently in progress; cannot switch registry source now",
+                })
+                return
+
+        if not self._consume_control_token():
+            return
+
+        target_source = body_data.get("source") if isinstance(body_data, dict) else None
+        with config_lock:
+            try:
+                updated = apply_registry_source(get_base_dir(), target_source)
+            except ValueError as exc:
+                self._send_json(400, {"status": "error", "error_code": "invalid_source", "message": str(exc)})
+                return
+            except PermissionError as exc:
+                self._send_json(409, {"status": "error", "error_code": "custom_registry", "message": str(exc)})
+                return
+            except Exception as exc:
+                self._send_json(500, {"status": "error", "message": str(exc)})
+                return
+
+        self._send_json(200, {"status": "ok", "message": "Registry source updated", **updated})
+
     def handle_trigger(self, parsed_url, body_data=None):
         global update_thread, dynamic_progress
         token = self._extract_token(parsed_url, body_data)
         
         if not self._authorize_token(token):
-            self.send_response(403)
-            self.send_header("Content-Type", "application/json")
-            self._send_cors_headers()
-            self.end_headers()
-            self.wfile.write(b'{"status": "error", "message": "Invalid token"}')
+            self._send_json(403, {"status": "error", "message": "Invalid token"})
             return
 
-        if not self._consume_control_token():
+        source_info = get_registry_source_status(get_base_dir())
+        if source_info["is_pinned_tag"]:
+            self._send_json(409, {
+                "status": "error",
+                "error_code": "pinned_tag",
+                "image_tag": source_info["image_tag"],
+                "message": (
+                    f"Version tag is pinned to '{source_info['image_tag']}' in .env. "
+                    "Switch back to latest via 'sudo bash start-prod.sh --tag latest' before using online update."
+                ),
+            })
             return
-        log_token = issue_log_token()
 
-        # clear log file
-        with open(LOG_FILE, 'w', encoding='utf-8') as f:
-            f.write("⏳ 正在初始化更新任务...\n")
-        
-        with progress_lock:
-            dynamic_progress.clear()
+        with update_lock:
+            if update_thread is not None and update_thread.is_alive():
+                self._send_json(409, {
+                    "status": "error",
+                    "error_code": "update_in_progress",
+                    "message": "An update task is already running",
+                })
+                return
 
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self._send_cors_headers()
-        self.end_headers()
-        self.wfile.write(json.dumps({'status': 'ok', 'message': 'Update triggered',
-                                    'log_token': log_token}).encode())
+            if not self._consume_control_token():
+                return
+            log_token = issue_log_token()
 
-        # Start update in background if not already running
-        if update_thread is None or not update_thread.is_alive():
+            with open(LOG_FILE, 'w', encoding='utf-8') as f:
+                f.write("⏳ 正在初始化更新任务...\n")
+
+            with progress_lock:
+                dynamic_progress.clear()
+                update_state["status"] = "running"
+                update_state["stage"] = "pull_core"
+                update_state["error_code"] = ""
+
             update_thread = threading.Thread(target=self.run_update_task)
             update_thread.start()
+
+        self._send_json(200, {
+            "status": "ok",
+            "message": "Update triggered",
+            "log_token": log_token,
+            "registry_source": source_info["registry_source"],
+            "image_registry": source_info["image_registry"],
+        })
 
     def handle_log(self, parsed_url=None):
         if not verify_log_token(self.headers.get('X-Update-Read-Token', '').strip()):
@@ -415,13 +677,31 @@ class PollingHandler(BaseHTTPRequestHandler):
                     
             with progress_lock:
                 current_progress = dynamic_progress.copy()
+                state_snapshot = dict(update_state)
+
+            if state_snapshot["status"] == "running":
+                is_done = False
+                is_error = False
+            elif state_snapshot["status"] == "done":
+                is_done = True
+                is_error = False
+            elif state_snapshot["status"] == "error":
+                is_done = False
+                is_error = True
+            else:
+                # 守护进程重启后从持久化日志文件兜底还原终态
+                is_done = "[DONE]" in full_log
+                is_error = (not is_done) and ("[ERROR]" in full_log)
 
             resp_data = {
                 "offset": new_offset,
                 "chunk": chunk,
                 "progress": current_progress,
-                "done": "[DONE]" in full_log,
-                "error": "[ERROR]" in full_log
+                "stage": state_snapshot["stage"],
+                "status": state_snapshot["status"],
+                "error_code": state_snapshot["error_code"],
+                "done": is_done,
+                "error": is_error,
             }
             
             self.send_response(200)
@@ -692,91 +972,202 @@ class PollingHandler(BaseHTTPRequestHandler):
         self.log_append("[ERROR]    3. 检查 /var/lib/docker 目录权限")
         return False
 
-    def run_update_task(self):
-        self.log_append("[INFO] ✅ Token 验证成功，后台任务已启动...")
+    def _create_pre_pull_snapshots(self, registry: str, tag: str):
+        """在拉取新镜像前对当前本地运行版本打上 backup-stable 回滚快照。"""
+        self.log_append("[INFO] 🐳 正在为当前运行版本创建稳定备份快照...")
+        for svc in SNAPSHOT_SERVICES:
+            img = f"{registry}/{svc}:{tag}"
+            if self._run_quiet(["docker", "image", "inspect", img], timeout=5) == 0:
+                self._run_quiet(["docker", "tag", img, f"{svc}:backup-stable"], timeout=5)
+                self.log_append(f"  📦 已为 {svc} 创建稳定快照 ({svc}:backup-stable)")
 
-        # 前置：确保 Docker 守护进程运行，避免把 daemon 未启动误判为网络波动
-        if not self.ensure_docker_daemon():
-            time.sleep(5)
-            return
-
-        script_name = "start-prod.sh"
-        script_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", script_name))
-
-        self.log_append("[INFO] 📦 [阶段 1/3] 正在拉取核心镜像以提取最新架构配置...")
-        image_name = "crpi-laul1izptqrf0tkf.cn-beijing.personal.cr.aliyuncs.com/owl234-arl-prod/arl-web:latest"
-        
-        max_retries = 3
+    def _pull_with_resilience(self, cmd, label: str, extra_env=None, max_retries: int = 3):
+        """执行镜像拉取：区分 429 限流（立即 fail-fast）、Daemon 异常（自愈）与网络波动（退避重试）。"""
         retry_count = 0
         daemon_retry = 0
         max_daemon_retry = 2
-        pull_ok = False
 
         while retry_count < max_retries:
-            pull_ok = self.run_command(["docker", "pull", image_name])
-            if pull_ok:
-                break
+            captured = []
+            if self.run_command(cmd, extra_env=extra_env, capture_tail=captured, log_failure_as_error=False):
+                return True, ""
 
-            # 区分「Docker 守护进程未运行」与「网络波动」两类失败原因
+            joined_output = "\n".join(captured)
+            if RATE_LIMIT_RE.search(joined_output):
+                self.log_append(f"[ERROR] ❌ {label}触发 Docker Hub 匿名拉取限流 (429 Too Many Requests / toomanyrequests)，已立即中止以避免耗尽配额。")
+                self.log_append("[ERROR] 👉 解决建议：在宿主机执行 'docker login' 登录免费 Docker Hub 账号提升配额，或切换至阿里云国内镜像源后重试。")
+                return False, "rate_limited"
+
             if not self._docker_info_ok():
                 daemon_retry += 1
                 if daemon_retry > max_daemon_retry:
                     self.log_append(f"[ERROR] ❌ Docker 守护进程反复异常，已尝试恢复 {max_daemon_retry} 次仍失败。已中止更新。")
-                    time.sleep(5)
-                    return
+                    return False, "daemon_error"
                 self.log_append(f"[WARN] ⚠️ Docker 守护进程在拉取中途异常断开，正在尝试自愈恢复 (第 {daemon_retry}/{max_daemon_retry} 次)...")
                 if self.ensure_docker_daemon():
-                    self.log_append("[INFO] 🔄 Docker 守护进程已成功恢复，正在重新尝试拉取核心镜像...")
+                    self.log_append(f"[INFO] 🔄 Docker 守护进程已成功恢复，正在重新尝试{label}...")
                     continue
-                else:
-                    self.log_append("[ERROR] ❌ Docker 守护进程恢复失败，已中止更新流程。")
-                    time.sleep(5)
-                    return
+                self.log_append("[ERROR] ❌ Docker 守护进程恢复失败，已中止更新流程。")
+                return False, "daemon_error"
 
             retry_count += 1
             if retry_count >= max_retries:
-                self.log_append("[ERROR] ❌ 多次拉取核心镜像失败，请检查服务器网络或稍后重试。已中止更新。")
-                time.sleep(5)
-                return
-            self.log_append(f"[WARN] ⚠️ 核心镜像拉取遇到网络波动，正在进行第 {retry_count} 次重试 (等待 3 秒)...")
-            time.sleep(3)
+                self.log_append(f"[ERROR] ❌ 多次{label}失败，请检查服务器网络或镜像源连通性后重试。已中止更新。")
+                return False, "pull_failed"
+            wait_sec = 5 * retry_count
+            self.log_append(f"[WARN] ⚠️ {label}遇到网络波动，正在进行第 {retry_count}/{max_retries - 1} 次重试 (等待 {wait_sec} 秒)...")
+            time.sleep(wait_sec)
 
-        self.log_append("[INFO] 📦 核心镜像拉取完成，正在提取并覆盖最新基础架构文件...")
-        cwd = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        return False, "pull_failed"
+
+    def run_update_task(self):
+        self.log_append("[INFO] ✅ Token 验证成功，后台任务已启动...")
+
+        if not self.ensure_docker_daemon():
+            set_update_state(status="error", stage="error", error_code="daemon_error")
+            time.sleep(2)
+            return
+
+        base_dir = get_base_dir()
+        script_name = "start-prod.sh"
+        script_path = os.path.abspath(os.path.join(base_dir, script_name))
+        source_info = get_registry_source_status(base_dir)
+        image_registry = source_info["image_registry"]
+        image_tag = source_info["image_tag"]
+        image_name = f"{image_registry}/arl-web:{image_tag}"
+
+        self.log_append(
+            f"[INFO] 🌐 当前镜像源: {source_info['registry_source']} ({image_registry}, 标签: {image_tag})"
+        )
+
+        # 拉取新镜像前先对当前本机版本打稳定回滚快照（避免拉取新镜像后覆盖回滚基准）
+        set_update_state(stage="snapshot")
+        self._create_pre_pull_snapshots(image_registry, image_tag)
+
+        # 阶段 1：拉取核心镜像（识别 429 立即 fail-fast）
+        set_update_state(stage="pull_core")
+        self.log_append(f"[INFO] 📦 [阶段 1/3] 正在拉取核心镜像 ({image_name}) 以提取最新架构配置...")
+        pull_ok, err_code = self._pull_with_resilience(["docker", "pull", image_name], "核心镜像拉取")
+        if not pull_ok:
+            set_update_state(status="error", stage="error", error_code=err_code)
+            time.sleep(2)
+            return
+
+        # 阶段 2：暂存提取新 docker-compose.prod.yml 并拉取全量服务镜像
+        # 关键防撕裂设计：在全部目标镜像落盘前绝不覆盖宿主机任何正式编排或配置文件
+        set_update_state(stage="pull_images")
+        self.log_append(f"[INFO] 🐳 [阶段 2/3] 正在预拉取全量微服务镜像 (源: {image_registry}, 标签: {image_tag})...")
+        with tempfile.TemporaryDirectory(prefix="arl_staging_") as staging_dir:
+            staged_compose = os.path.join(staging_dir, "docker-compose.prod.yml")
+            extract_compose_cmd = [
+                "docker", "run", "--rm",
+                "-v", f"{staging_dir}:/staging",
+                image_name,
+                "bash", "-c",
+                "cp /code/docker-compose.prod.yml /staging/docker-compose.prod.yml",
+            ]
+            if not self.run_command(extract_compose_cmd, log_failure_as_error=False) or not os.path.isfile(staged_compose) or os.path.getsize(staged_compose) == 0:
+                self.log_append("[ERROR] ❌ 从核心镜像提取暂存编排文件失败，宿主机原文件未被修改。已中止更新。")
+                set_update_state(status="error", stage="error", error_code="extract_failed")
+                time.sleep(2)
+                return
+
+            compose_pull_cmd = ["docker", "compose"]
+            env_file_path = os.path.join(base_dir, ".env")
+            if os.path.isfile(env_file_path):
+                compose_pull_cmd.extend(["--env-file", env_file_path])
+            compose_pull_cmd.extend(["-f", staged_compose, "pull"])
+
+            pull_env = {}
+            preset = REGISTRY_PRESETS.get(source_info["registry_source"])
+            if preset:
+                pull_env.update(preset)
+            pull_env["ARL_IMAGE_REGISTRY"] = image_registry
+            pull_env["ARL_IMAGE_TAG"] = image_tag
+
+            all_pulled, err_code = self._pull_with_resilience(
+                compose_pull_cmd,
+                "全量微服务镜像拉取",
+                extra_env=pull_env,
+            )
+            if not all_pulled:
+                self.log_append("[INFO] 🛡️ 宿主机编排文件与运行中容器均保持原状，未产生半升级状态。")
+                set_update_state(status="error", stage="error", error_code=err_code)
+                time.sleep(2)
+                return
+
+        self.log_append("[INFO] ✅ 所有微服务镜像拉取完成！")
+
+        # 阶段 3：原子提取宿主机架构文件（校验返回值 + 备份轮转 + 无损保留 Basic Auth 开关）
+        set_update_state(stage="extract_files")
+        self.log_append("[INFO] 📦 核心镜像拉取完成，正在提取并更新宿主机基础架构文件...")
+
+        conf_prod = os.path.join(base_dir, "frontend", "default.conf.prod")
+        prev_auth_enabled = False
+        if os.path.isfile(conf_prod):
+            try:
+                with open(conf_prod, "r", encoding="utf-8", errors="ignore") as f:
+                    prev_auth_enabled = check_nginx_auth_status(f.read())
+            except OSError:
+                prev_auth_enabled = False
+
         copy_cmd = [
             "docker", "run", "--rm",
-            "-v", f"{cwd}:/host",
+            "-v", f"{base_dir}:/host",
             image_name,
-            "bash", "-c",
+            "bash", "-euo", "pipefail", "-c",
             """
-            cp /code/start-prod.sh /host/start-prod.sh 2>/dev/null || true
-            mkdir -p /host/updater && cp /code/updater/updater.py /host/updater/updater.py 2>/dev/null || true
-            mkdir -p /host/tools && cp -r /code/tools/. /host/tools/ 2>/dev/null || true
             if [ -f /host/docker-compose.prod.yml ]; then
-                cp /host/docker-compose.prod.yml /host/docker-compose.prod.yml.bak_$(date +%Y%m%d%H%M%S) 2>/dev/null || true
+                cp /host/docker-compose.prod.yml "/host/docker-compose.prod.yml.bak_$(date +%Y%m%d%H%M%S)"
             fi
-            cp /code/docker-compose.prod.yml /host/docker-compose.prod.yml 2>/dev/null || true
-            cp /code/version.txt /host/version.txt 2>/dev/null || true
-            cp /code/CHANGELOG.md /host/CHANGELOG.md 2>/dev/null || true
-            cp /code/CHANGELOG_en.md /host/CHANGELOG_en.md 2>/dev/null || true
-            mkdir -p /host/frontend && cp /code/frontend/default.conf.prod /host/frontend/default.conf.prod 2>/dev/null || true
+            cp /code/start-prod.sh /host/start-prod.sh
+            mkdir -p /host/updater && cp /code/updater/updater.py /host/updater/updater.py
+            mkdir -p /host/tools && cp -r /code/tools/. /host/tools/
+            cp /code/docker-compose.prod.yml /host/docker-compose.prod.yml
+            cp /code/version.txt /host/version.txt
+            cp /code/CHANGELOG.md /host/CHANGELOG.md
+            cp /code/CHANGELOG_en.md /host/CHANGELOG_en.md
+            mkdir -p /host/frontend && cp /code/frontend/default.conf.prod /host/frontend/default.conf.prod
             """
         ]
-        self.run_command(copy_cmd)
+        if not self.run_command(copy_cmd, log_failure_as_error=False):
+            self.log_append("[ERROR] ❌ 基础架构文件提取失败，已中止更新以避免半升级状态！")
+            set_update_state(status="error", stage="error", error_code="copy_failed")
+            time.sleep(2)
+            return
 
-        # 赋予可执行权限
+        prune_old_compose_backups(base_dir, keep=3)
+
+        # 无损继承升级前的 Basic Auth 开关状态
+        if prev_auth_enabled and os.path.isfile(conf_prod):
+            try:
+                ensure_htpasswd_file(base_dir)
+                with open(conf_prod, "r", encoding="utf-8") as f:
+                    new_nginx_conf = f.read()
+                restored_conf = update_nginx_auth_config(new_nginx_conf, True)
+                with open(conf_prod, "w", encoding="utf-8") as f:
+                    f.write(restored_conf)
+                self.log_append("[INFO] 🔒 已自动保留既有 Nginx Basic Auth 防护开启状态。")
+            except Exception as exc:
+                self.log_append(f"[WARN] ⚠️ 恢复 Basic Auth 配置状态时出现异常 ({exc})，部署后请在顶部安全开关核对。")
+
         subprocess.run(["chmod", "+x", script_path])
-        
+
+        # 阶段 4：执行部署脚本（透传 ARL_SKIP_PULL=1 避免重复消耗 Docker Hub 配额）
+        set_update_state(stage="deploy")
         self.log_append("[INFO] 📦 基础架构同步完毕，开始执行全量多服务部署...")
         self.log_append(f"[INFO] 🚀 开始执行 {script_name}，这可能需要几分钟...")
-        
-        success = self.run_command(["bash", script_path])
+
+        success = self.run_command(
+            ["bash", script_path],
+            extra_env={"ARL_SKIP_PULL": "1"},
+            log_failure_as_error=False,
+        )
         if success:
+            set_update_state(status="done", stage="done", error_code="")
             self.log_append("[DONE] 🎉 系统更新与部署已全部完成！请刷新页面体验新版本。")
-            # 让前端有充足的时间（约5秒）通过轮询获取到最后的 [DONE] 日志
             time.sleep(5)
-            
-            # 判断是否运行在 systemd 托管下
+
             is_systemd = False
             try:
                 if os.environ.get("INVOCATION_ID") or os.path.exists("/run/systemd/system"):
@@ -792,17 +1183,19 @@ class PollingHandler(BaseHTTPRequestHandler):
                 except Exception:
                     os._exit(0)
         else:
+            set_update_state(status="error", stage="error", error_code="deploy_failed")
             self.log_append("[ERROR] ❌ 部署脚本执行失败，部分服务异常，请仔细检查上述日志！")
-            # 失败时保持 Updater 进程存活，避免非 Systemd 环境下进程退出无法重试
 
-    def run_command(self, cmd):
+    def run_command(self, cmd, extra_env=None, capture_tail=None, log_failure_as_error=True):
         global dynamic_progress
         import pty
         ansi_escape = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
         
         env = os.environ.copy()
         env["ARL_UPDATER_SKIP_RESTART"] = "1"
-        cwd = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        if extra_env:
+            env.update(extra_env)
+        cwd = get_base_dir()
         
         master, slave = pty.openpty()
         process = None
@@ -878,6 +1271,11 @@ class PollingHandler(BaseHTTPRequestHandler):
                         if any(x in line for x in ['Pulling fs layer', 'Already exists', 'Pull complete', 'Download complete', 'Digest:', 'Status: Downloaded newer image', 'Status: Image is up to date']):
                             continue
                             
+                        if capture_tail is not None:
+                            capture_tail.append(line)
+                            if len(capture_tail) > 80:
+                                del capture_tail[:-80]
+
                         self.log_append(line)
                 except OSError:
                     break
@@ -885,11 +1283,15 @@ class PollingHandler(BaseHTTPRequestHandler):
             if process:
                 process.wait()
                 if process.returncode != 0:
-                    self.log_append(f"[ERROR] ⚠️ 脚本执行出错，退出码: {process.returncode}")
+                    prefix = "[ERROR]" if log_failure_as_error else "[WARN]"
+                    self.log_append(f"{prefix} ⚠️ 命令执行退出异常，退出码: {process.returncode}")
                     return False
             return True
         except Exception as e:
-            self.log_append(f"[ERROR] ❌ 执行异常: {str(e)}")
+            prefix = "[ERROR]" if log_failure_as_error else "[WARN]"
+            self.log_append(f"{prefix} ❌ 执行异常: {str(e)}")
+            if capture_tail is not None:
+                capture_tail.append(str(e))
             if process and process.poll() is None:
                 try:
                     process.kill()
@@ -925,7 +1327,7 @@ class PollingHandler(BaseHTTPRequestHandler):
         return False
 
 if __name__ == "__main__":
-    server = HTTPServer(("0.0.0.0", PORT), PollingHandler)
+    server = ThreadingHTTPServer(("0.0.0.0", PORT), PollingHandler)
     print(f"Update server started on port {PORT}...")
     try:
         server.serve_forever()

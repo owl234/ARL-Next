@@ -154,16 +154,16 @@
 ## <span id="quick-deploy"></span>🚀 快速部署与访问
 
 **环境要求**：Linux 服务器（Ubuntu / Debian / CentOS / RHEL / 统信等，需 root 权限），推荐 **4 核 4G 及以上**，并放行 **5173** TCP 端口。  
-**部署说明**：提供预构建阿里云国内镜像源，`start-prod.sh` 内置环境探测，会自动配置 Swap、补齐 Docker / Compose 并执行就绪探活检查。
+**部署说明**：提供**阿里云 ACR（国内默认）**与 **Docker Hub（海外源 `docker.io/owl234`）**双镜像源分发；`start-prod.sh` 内置环境探测，会自动配置 Swap、补齐 Docker / Compose、持久化镜像源配置至 `.env` 并执行就绪探活检查。
 
 > [!TIP]
 > 首次上手建议配合 [**🚀 5 分钟快速入门指南 (QUICKSTART.md)**](./docs/QUICKSTART.md)，按步骤走通「部署登录 → 建组 → 下发首个任务 → 查看结果」最小闭环。
 
 ### 部署方式
 
-#### 方式一：国内镜像快速部署（推荐）
+#### 方式一：预构建镜像快速部署（推荐）
 
-绝大多数场景在服务器终端直接执行下方命令即可完成拉取与启动：
+- **国内服务器（阿里云 ACR，默认）**：
 
 ```bash
 mkdir -p ~/ARL-Next && cd ~/ARL-Next && \
@@ -182,7 +182,29 @@ docker rm -f arl-temp && \
 chmod +x start-prod.sh && bash start-prod.sh
 ```
 
+- **海外服务器（Docker Hub：`docker.io/owl234`）**：
+
+```bash
+mkdir -p ~/ARL-Next && cd ~/ARL-Next && \
+docker pull docker.io/owl234/arl-web:latest && \
+docker rm -f arl-temp 2>/dev/null || true && \
+docker create --name arl-temp docker.io/owl234/arl-web:latest && \
+docker cp arl-temp:/code/start-prod.sh ./ && \
+docker cp arl-temp:/code/docker-compose.prod.yml ./ && \
+docker cp arl-temp:/code/updater ./ && \
+docker cp arl-temp:/code/tools ./ && \
+docker cp arl-temp:/code/version.txt ./ && \
+docker cp arl-temp:/code/CHANGELOG.md ./ && \
+docker cp arl-temp:/code/CHANGELOG_en.md ./ && \
+mkdir -p ./frontend && docker cp arl-temp:/code/frontend/default.conf.prod ./frontend/ && \
+docker rm -f arl-temp && \
+chmod +x start-prod.sh && bash start-prod.sh --source dockerhub
+```
+
 > [!TIP]
+> - **镜像源持久化与后续更新**：传入 `--source dockerhub` 后，`start-prod.sh` 会将镜像源写入部署目录 `.env`（业务镜像拉取 `docker.io/owl234/*`，MongoDB / RabbitMQ / Autoheal 直拉官方原仓），后续终端更新与 Web 控制台一键更新自动沿用该源，也可在「系统设置 → 版本与系统更新」中核对或切换官方双源。
+> - **海外拉取限流应对**：若共享 IP 服务器遇到 Docker Hub 匿名拉取限流（`429 Too Many Requests` / `toomanyrequests`），可先执行 `docker login` 登录免费账号提升配额后重试。
+> - **可选版本锁定与私有仓库**：支持 `--tag vX.Y.Z`（或 `.env` 配置 `ARL_IMAGE_TAG`）锁定指定版本，以及通过 `.env` 配置 `ARL_IMAGE_REGISTRY` 指向内网私有仓库。
 > - **网页终端粘贴提示**：部分云厂商 Web SSH、VNC 或堡垒机多行粘贴时可能吞掉换行导致报错（如 `No such container: arl-temp`），请展开下方「单行逐步执行版」逐行执行。
 > - **裸机未装 Docker**：请先展开下方「方式二」执行第一步补齐基础工具，再回到此处运行。
 
@@ -229,7 +251,7 @@ chmod +x start-prod.sh && bash start-prod.sh
   apt-get update && apt-get install -y docker.io openssl curl && \
   (systemctl enable --now docker 2>/dev/null || service docker start 2>/dev/null || true)
   ```
-- CentOS / RHEL / Alibaba Cloud Linux / TencentOS：
+- CentOS / RHEL / Alibaba Cloud Linux / TencentOS（国内加 `--mirror Aliyun`，海外服务器去掉 `--mirror Aliyun` 即可）：
   ```bash
   yum install -y openssl curl && \
   (command -v docker &>/dev/null || curl -fsSL https://get.docker.com | bash -s docker --mirror Aliyun) && \
@@ -338,12 +360,20 @@ ARL-Next 同时面向 **AI Agent 协同** 与 **传统自动化编排** 开放�
 
 在服务器终端进入部署目录，按初次部署方式执行对应命令：
 
-- **国内镜像部署用户（方式一 / 方式二）**：
+- **国内阿里云 ACR 镜像部署用户**：
   ```bash
   cd ~/ARL-Next && \
   docker pull crpi-laul1izptqrf0tkf.cn-beijing.personal.cr.aliyuncs.com/owl234-arl-prod/arl-web:latest && \
   docker run --rm -v $(pwd):/host crpi-laul1izptqrf0tkf.cn-beijing.personal.cr.aliyuncs.com/owl234-arl-prod/arl-web:latest bash -c "cp /code/start-prod.sh /host/start-prod.sh && cp /code/docker-compose.prod.yml /host/docker-compose.prod.yml && mkdir -p /host/updater && cp -r /code/updater/. /host/updater/ 2>/dev/null || true; mkdir -p /host/tools && cp -r /code/tools/. /host/tools/ 2>/dev/null || true; mkdir -p /host/frontend && cp /code/frontend/default.conf.prod /host/frontend/default.conf.prod 2>/dev/null || true; cp /code/version.txt /host/version.txt 2>/dev/null || true; cp /code/CHANGELOG.md /host/CHANGELOG.md 2>/dev/null || true; cp /code/CHANGELOG_en.md /host/CHANGELOG_en.md 2>/dev/null || true" && \
   sudo bash start-prod.sh
+  ```
+
+- **海外 Docker Hub 镜像部署用户**：
+  ```bash
+  cd ~/ARL-Next && \
+  docker pull docker.io/owl234/arl-web:latest && \
+  docker run --rm -v $(pwd):/host docker.io/owl234/arl-web:latest bash -c "cp /code/start-prod.sh /host/start-prod.sh && cp /code/docker-compose.prod.yml /host/docker-compose.prod.yml && mkdir -p /host/updater && cp -r /code/updater/. /host/updater/ 2>/dev/null || true; mkdir -p /host/tools && cp -r /code/tools/. /host/tools/ 2>/dev/null || true; mkdir -p /host/frontend && cp /code/frontend/default.conf.prod /host/frontend/default.conf.prod 2>/dev/null || true; cp /code/version.txt /host/version.txt 2>/dev/null || true; cp /code/CHANGELOG.md /host/CHANGELOG.md 2>/dev/null || true; cp /code/CHANGELOG_en.md /host/CHANGELOG_en.md 2>/dev/null || true" && \
+  sudo bash start-prod.sh --source dockerhub
   ```
 
 - **Git 源码部署用户（方式三）**：

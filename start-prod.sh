@@ -3,6 +3,63 @@
 
 set -e
 
+CLI_REGISTRY_SOURCE=""
+CLI_IMAGE_TAG=""
+
+print_usage() {
+    cat <<'EOF'
+用法: sudo bash start-prod.sh [选项]
+
+选项:
+  --source <aliyun|dockerhub>   指定并持久化镜像源至 .env（默认 aliyun）
+  --tag <version-tag>           指定并持久化自研镜像标签至 .env（如 latest 或 v1.4.6）
+  -h, --help                    显示此帮助信息
+
+环境变量:
+  ARL_REGISTRY_SOURCE           镜像源预设（aliyun / dockerhub）
+  ARL_IMAGE_REGISTRY            自定义自研镜像仓库前缀（如企业私有 Harbor）
+  ARL_IMAGE_TAG                 自研镜像标签（默认 latest）
+  ARL_ADMIN_PASSWORD            首次初始化管理员密码（12-1024 字符）
+EOF
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --source|--registry-source)
+            if [ -z "${2:-}" ]; then
+                echo "❌ 错误：$1 需要指定参数值（aliyun 或 dockerhub）。" >&2
+                exit 2
+            fi
+            CLI_REGISTRY_SOURCE="$2"
+            shift 2
+            ;;
+        --source=*|--registry-source=*)
+            CLI_REGISTRY_SOURCE="${1#*=}"
+            shift
+            ;;
+        --tag)
+            if [ -z "${2:-}" ]; then
+                echo "❌ 错误：--tag 需要指定版本标签（如 latest 或 v1.4.6）。" >&2
+                exit 2
+            fi
+            CLI_IMAGE_TAG="$2"
+            shift 2
+            ;;
+        --tag=*)
+            CLI_IMAGE_TAG="${1#*=}"
+            shift
+            ;;
+        -h|--help)
+            print_usage
+            exit 0
+            ;;
+        *)
+            echo "❌ 错误：未知参数 $1（使用 --help 查看帮助）。" >&2
+            exit 2
+            ;;
+    esac
+done
+
 # 确保以 root 权限运行
 if [ "$EUID" -ne 0 ]; then
     echo "❌ 错误：修改系统 Docker 配置和重启服务需要 root 权限，请使用 sudo 运行此脚本："
@@ -158,13 +215,17 @@ check_and_install_docker() {
 
     echo "⚠️ 未检测到 Docker Engine，尝试自动安装..."
     
-    # 尝试使用官方 get.docker.com 脚本一键安装
+    # 尝试使用官方 get.docker.com 脚本一键安装（海外 Docker Hub 模式跳过国内 --mirror Aliyun）
     if command -v curl &>/dev/null || command -v wget &>/dev/null; then
         echo "🌐 正在通过 Docker 官方脚本下载并安装 Docker..."
+        local docker_install_args="docker --mirror Aliyun"
+        if [ "${ARL_REGISTRY_SOURCE:-aliyun}" = "dockerhub" ]; then
+            docker_install_args="docker"
+        fi
         if command -v curl &>/dev/null; then
-            run_with_spinner "下载并运行 Docker 安装脚本" bash -c "curl -fsSL https://get.docker.com | bash -s docker --mirror Aliyun" || true
+            run_with_spinner "下载并运行 Docker 安装脚本" bash -c "curl -fsSL https://get.docker.com | bash -s ${docker_install_args}" || true
         else
-            run_with_spinner "下载并运行 Docker 安装脚本" bash -c "wget -qO- https://get.docker.com | bash -s docker --mirror Aliyun" || true
+            run_with_spinner "下载并运行 Docker 安装脚本" bash -c "wget -qO- https://get.docker.com | bash -s ${docker_install_args}" || true
         fi
         
         # 启动并使能 Docker 服务（兼容 systemd 219：未引入 enable --now，拆分为 enable + start）
@@ -217,7 +278,11 @@ check_and_install_compose() {
         echo "🌐 尝试从 GitHub 下载 docker-compose 独立二进制包..."
         ARCH=$(uname -m)
         OS=$(uname -s | tr '[:upper:]' '[:lower:]')
-        COMPOSE_URL="https://ghproxy.cn/https://github.com/docker/compose/releases/download/v2.20.2/docker-compose-${OS}-${ARCH}"
+        if [ "${ARL_REGISTRY_SOURCE:-aliyun}" = "dockerhub" ]; then
+            COMPOSE_URL="https://github.com/docker/compose/releases/download/v2.20.2/docker-compose-${OS}-${ARCH}"
+        else
+            COMPOSE_URL="https://ghproxy.cn/https://github.com/docker/compose/releases/download/v2.20.2/docker-compose-${OS}-${ARCH}"
+        fi
         
         mkdir -p /usr/local/lib/docker/cli-plugins
         if command -v curl &>/dev/null; then
@@ -291,6 +356,167 @@ check_host_memory() {
     else
         echo "✅ 宿主机内存 ${total_mb}MB，满足去硬限制后的运行基线！"
     fi
+}
+
+# 辅助：安全读取 .env 中指定键的值（不执行 source，避免密码中特殊字符展开）
+read_env_value() {
+    local env_file="$1"
+    local key="$2"
+    [ -f "$env_file" ] || return 1
+    local line=""
+    line=$(grep -E "^[[:space:]]*(export[[:space:]]+)?${key}=" "$env_file" 2>/dev/null | tail -n 1 || true)
+    [ -n "$line" ] || return 1
+    local val="${line#*=}"
+    val="${val%$'\r'}"
+    val="$(printf '%s' "$val" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+    if [ "${#val}" -ge 2 ]; then
+        if { [ "${val:0:1}" = '"' ] && [ "${val: -1}" = '"' ]; } || { [ "${val:0:1}" = "'" ] && [ "${val: -1}" = "'" ]; }; then
+            val="${val:1:${#val}-2}"
+        fi
+    fi
+    printf '%s' "$val"
+    return 0
+}
+
+# 辅助：原子更新或追加 .env 中的键值（保持 0600 权限，保留其他无关配置行）
+upsert_env_value() {
+    local env_file="$1"
+    local key="$2"
+    local value="$3"
+
+    if [ ! -f "$env_file" ]; then
+        (umask 077 && : > "$env_file")
+    fi
+
+    local env_dir tmp_file
+    env_dir="$(dirname "$env_file")"
+    tmp_file="$(umask 077 && mktemp "${env_dir}/.arl_env_tmp.XXXXXX")"
+
+    awk -v k="$key" -v v="$value" '
+        BEGIN { updated = 0 }
+        $0 ~ "^[[:space:]]*(export[[:space:]]+)?" k "=" {
+            if (!updated) {
+                print k "=" v
+                updated = 1
+            }
+            next
+        }
+        { print }
+        END {
+            if (!updated) {
+                print k "=" v
+            }
+        }
+    ' "$env_file" > "$tmp_file"
+
+    chmod 600 "$tmp_file" 2>/dev/null || true
+    mv -f "$tmp_file" "$env_file"
+}
+
+# 镜像源解析与持久化（优先级：CLI --source > 环境变量 ARL_REGISTRY_SOURCE > .env 既有配置 > 默认 aliyun）
+configure_registry_source() {
+    local env_file="${ARL_ENV_FILE:-.env}"
+    local default_aliyun_reg="crpi-laul1izptqrf0tkf.cn-beijing.personal.cr.aliyuncs.com/owl234-arl-prod"
+    local default_dockerhub_reg="docker.io/owl234"
+
+    local env_source="" env_registry="" env_tag="" env_mongo="" env_rabbit="" env_autoheal=""
+    env_source="$(read_env_value "$env_file" "ARL_REGISTRY_SOURCE" || true)"
+    env_registry="$(read_env_value "$env_file" "ARL_IMAGE_REGISTRY" || true)"
+    env_tag="$(read_env_value "$env_file" "ARL_IMAGE_TAG" || true)"
+    env_mongo="$(read_env_value "$env_file" "ARL_MONGO_IMAGE" || true)"
+    env_rabbit="$(read_env_value "$env_file" "ARL_RABBITMQ_IMAGE" || true)"
+    env_autoheal="$(read_env_value "$env_file" "ARL_AUTOHEAL_IMAGE" || true)"
+
+    local explicit_source=""
+    if [ -n "${CLI_REGISTRY_SOURCE:-}" ]; then
+        explicit_source="$(printf '%s' "$CLI_REGISTRY_SOURCE" | tr '[:upper:]' '[:lower:]')"
+    elif [ -n "${ARL_REGISTRY_SOURCE:-}" ]; then
+        explicit_source="$(printf '%s' "$ARL_REGISTRY_SOURCE" | tr '[:upper:]' '[:lower:]')"
+    fi
+
+    if [ -n "$explicit_source" ] && [ "$explicit_source" != "aliyun" ] && [ "$explicit_source" != "dockerhub" ]; then
+        echo "❌ 错误：不支持的镜像源 '${explicit_source}'，仅支持 'aliyun' 或 'dockerhub'。" >&2
+        return 1
+    fi
+
+    local effective_tag="${CLI_IMAGE_TAG:-${ARL_IMAGE_TAG:-${env_tag:-latest}}}"
+    if [[ ! "$effective_tag" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]]; then
+        echo "❌ 错误：非法的镜像标签 '${effective_tag}'。" >&2
+        return 1
+    fi
+
+    local effective_source="" effective_registry="" effective_mongo="" effective_rabbit="" effective_autoheal=""
+
+    if [ -n "$explicit_source" ]; then
+        effective_source="$explicit_source"
+        if [ "$effective_source" = "dockerhub" ]; then
+            effective_registry="$default_dockerhub_reg"
+            effective_mongo="mongo:7.0"
+            effective_rabbit="rabbitmq:3-alpine"
+            effective_autoheal="willfarrell/autoheal:latest"
+        else
+            effective_registry="$default_aliyun_reg"
+            effective_mongo="${default_aliyun_reg}/mongo:7.0"
+            effective_rabbit="${default_aliyun_reg}/rabbitmq:3-alpine"
+            effective_autoheal="${default_aliyun_reg}/autoheal:latest"
+        fi
+        # 显式指定源时持久化写入 .env（仅在有 CLI 指定，或目标源与 .env 既有值不一致时写入）
+        if [ -n "${CLI_REGISTRY_SOURCE:-}" ] || [ "$effective_source" != "$env_source" ] || [ "$effective_registry" != "$env_registry" ]; then
+            upsert_env_value "$env_file" "ARL_REGISTRY_SOURCE" "$effective_source"
+            upsert_env_value "$env_file" "ARL_IMAGE_REGISTRY" "$effective_registry"
+            upsert_env_value "$env_file" "ARL_MONGO_IMAGE" "$effective_mongo"
+            upsert_env_value "$env_file" "ARL_RABBITMQ_IMAGE" "$effective_rabbit"
+            upsert_env_value "$env_file" "ARL_AUTOHEAL_IMAGE" "$effective_autoheal"
+            echo "✅ 已将镜像源持久化至 ${env_file}：${effective_source} (${effective_registry})"
+        fi
+    else
+        # 未显式传 --source/环境变量：尊重 .env 既有配置（含自定义私有仓库），否则回落默认阿里云 ACR
+        local norm_env_source
+        norm_env_source="$(printf '%s' "$env_source" | tr '[:upper:]' '[:lower:]')"
+        if [ -n "${ARL_IMAGE_REGISTRY:-}" ]; then
+            effective_registry="${ARL_IMAGE_REGISTRY%/}"
+            effective_source="${norm_env_source:-custom}"
+        elif [ -n "$env_registry" ]; then
+            effective_registry="${env_registry%/}"
+            if [ "$effective_registry" = "$default_dockerhub_reg" ]; then
+                effective_source="dockerhub"
+            elif [ "$effective_registry" = "$default_aliyun_reg" ]; then
+                effective_source="aliyun"
+            else
+                effective_source="${norm_env_source:-custom}"
+            fi
+        elif [ "$norm_env_source" = "dockerhub" ]; then
+            effective_source="dockerhub"
+            effective_registry="$default_dockerhub_reg"
+        else
+            effective_source="aliyun"
+            effective_registry="$default_aliyun_reg"
+        fi
+
+        if [ "$effective_source" = "dockerhub" ]; then
+            effective_mongo="${ARL_MONGO_IMAGE:-${env_mongo:-mongo:7.0}}"
+            effective_rabbit="${ARL_RABBITMQ_IMAGE:-${env_rabbit:-rabbitmq:3-alpine}}"
+            effective_autoheal="${ARL_AUTOHEAL_IMAGE:-${env_autoheal:-willfarrell/autoheal:latest}}"
+        else
+            effective_mongo="${ARL_MONGO_IMAGE:-${env_mongo:-${default_aliyun_reg}/mongo:7.0}}"
+            effective_rabbit="${ARL_RABBITMQ_IMAGE:-${env_rabbit:-${default_aliyun_reg}/rabbitmq:3-alpine}}"
+            effective_autoheal="${ARL_AUTOHEAL_IMAGE:-${env_autoheal:-${default_aliyun_reg}/autoheal:latest}}"
+        fi
+    fi
+
+    if [ -n "${CLI_IMAGE_TAG:-}" ]; then
+        upsert_env_value "$env_file" "ARL_IMAGE_TAG" "$effective_tag"
+        echo "✅ 已将镜像版本标签持久化至 ${env_file}：ARL_IMAGE_TAG=${effective_tag}"
+    fi
+
+    export ARL_REGISTRY_SOURCE="$effective_source"
+    export ARL_IMAGE_REGISTRY="$effective_registry"
+    export ARL_IMAGE_TAG="$effective_tag"
+    export ARL_MONGO_IMAGE="$effective_mongo"
+    export ARL_RABBITMQ_IMAGE="$effective_rabbit"
+    export ARL_AUTOHEAL_IMAGE="$effective_autoheal"
+
+    echo "🌐 当前生效镜像源：${ARL_REGISTRY_SOURCE} (${ARL_IMAGE_REGISTRY}, 标签: ${ARL_IMAGE_TAG})"
 }
 
 # 辅助：仅在 .env 中缺失某键时写入默认值，严禁覆盖用户手工配置
@@ -552,6 +778,7 @@ else:
     fi
 }
 check_arl_admin_password
+configure_registry_source
 
 check_and_install_docker
 
@@ -1006,62 +1233,94 @@ if [ ! -f "./frontend/.htpasswd" ]; then
     echo "✅ 已预置 Nginx Basic Auth 网关凭证: 账号 admin / 密码 arl_next (网关默认关闭，可在 Web 顶部导航栏按需开启；注意：此非平台系统登录密码)"
 fi
 
-echo "🐳 [1/3] 正在为当前运行版本创建稳定备份快照..."
-SNAPSHOT_SVCS=("arl-web" "arl-worker" "arl-frontend" "arl-puppeteer" "osint-service")
-for svc in "${SNAPSHOT_SVCS[@]}"; do
-    img="crpi-laul1izptqrf0tkf.cn-beijing.personal.cr.aliyuncs.com/owl234-arl-prod/${svc}:latest"
-    if docker image inspect "$img" >/dev/null 2>&1; then
-        docker tag "$img" "${svc}:backup-stable" 2>/dev/null || true
-        echo "  📦 已为 ${svc} 创建稳定快照 (${svc}:backup-stable)"
-    else
-        echo "  ℹ️  未检测到本地 ${svc} 历史镜像，跳过快照"
-    fi
-done
-echo "✅ 稳定版本镜像快照备份完毕！"
-
-echo "🐳 [2/3] 正在从阿里云镜像库极速拉取最新构建 (前端、Web、Worker、Puppeteer等)..."
-MAX_RETRIES=3
-RETRY_COUNT=0
-DAEMON_RETRY=0
-MAX_DAEMON_RETRY=2
-while [ $RETRY_COUNT -lt $MAX_RETRIES ]; do
-    PULL_LOG="/tmp/arl_pull_step.log"
-    if (set -o pipefail; docker compose -f docker-compose.prod.yml pull 2>&1 | tee "$PULL_LOG"); then
-        echo "✅ 所有微服务镜像拉取完成！"
-        break
-    fi
-
-    # 区分「Docker 守护进程未运行」与「网络波动」两类失败原因
-    if grep -qiE "Cannot connect to the Docker daemon|Is the docker daemon running|docker.sock" "$PULL_LOG"; then
-        DAEMON_RETRY=$((DAEMON_RETRY+1))
-        if [ $DAEMON_RETRY -gt $MAX_DAEMON_RETRY ]; then
-            echo "❌ 错误：Docker 守护进程反复异常，已尝试重启 $MAX_DAEMON_RETRY 次仍失败。"
-            echo "👉 请手动排查：执行 'journalctl -u docker' 查看日志，检查 'df -h' 磁盘空间。"
-            cat "$PULL_LOG"
-            exit 1
+if [ "${ARL_SKIP_PULL:-0}" = "1" ]; then
+    echo "🐳 [1/3] 更新守护进程已在拉取新镜像前创建稳定快照，保留既有 backup-stable 快照。"
+else
+    echo "🐳 [1/3] 正在为当前运行版本创建稳定备份快照..."
+    SNAPSHOT_SVCS=("arl-web" "arl-worker" "arl-frontend" "arl-puppeteer" "osint-service")
+    for svc in "${SNAPSHOT_SVCS[@]}"; do
+        img="${ARL_IMAGE_REGISTRY}/${svc}:${ARL_IMAGE_TAG}"
+        if docker image inspect "$img" >/dev/null 2>&1; then
+            docker tag "$img" "${svc}:backup-stable" 2>/dev/null || true
+            echo "  📦 已为 ${svc} 创建稳定快照 (${svc}:backup-stable)"
+        else
+            echo "  ℹ️  未检测到本地 ${svc} 历史镜像，跳过快照"
         fi
-        echo "⚠️ Docker 守护进程未在运行，正在尝试自动启动 (第 $DAEMON_RETRY/$MAX_DAEMON_RETRY 次)..."
-        if check_docker_daemon; then
-            # daemon 已恢复，本次失败不计入网络重试次数，直接重试一次
-            continue
-        fi
-        echo "❌ 错误：Docker 守护进程启动失败，请手动排查后再运行："
-        echo "   - 执行 'journalctl -u docker' 查看系统日志"
-        echo "   - 执行 'df -h' 确认磁盘空间充足"
-        echo "   - 确认 /var/lib/docker 目录权限正常"
-        cat "$PULL_LOG"
-        exit 1
+    done
+    echo "✅ 稳定版本镜像快照备份完毕！"
+fi
+
+pull_prod_images() {
+    if [ "${ARL_SKIP_PULL:-0}" = "1" ]; then
+        echo "ℹ️  更新守护进程已完成全量镜像预拉取 (ARL_SKIP_PULL=1)，跳过重复拉取以节省镜像仓配额。"
+        return 0
     fi
 
-    RETRY_COUNT=$((RETRY_COUNT+1))
-    if [ $RETRY_COUNT -eq $MAX_RETRIES ]; then
-        echo "❌ 错误：多次拉取镜像失败，请检查服务器网络或稍后再试。"
-        cat "$PULL_LOG"
-        exit 1
-    fi
-    echo "⚠️ 镜像拉取遇到网络波动，正在进行第 $RETRY_COUNT 次重试 (等待 5 秒)..."
-    sleep 5
-done
+    echo "🐳 [2/3] 正在拉取最新微服务镜像 (源: ${ARL_IMAGE_REGISTRY}, 标签: ${ARL_IMAGE_TAG})..."
+    local max_retries="${ARL_PULL_MAX_RETRIES:-3}"
+    local retry_sleep="${ARL_PULL_RETRY_SLEEP:-5}"
+    local retry_count=0
+    local daemon_retry=0
+    local max_daemon_retry=2
+    local pull_log="${ARL_PULL_LOG:-/tmp/arl_pull_step.log}"
+
+    while [ "$retry_count" -lt "$max_retries" ]; do
+        if (set -o pipefail; docker compose -f docker-compose.prod.yml pull 2>&1 | tee "$pull_log"); then
+            echo "✅ 所有微服务镜像拉取完成！"
+            return 0
+        fi
+
+        # 1. 优先识别 Docker Hub 匿名拉取限流 (429 / toomanyrequests)：立即中止，避免盲目重试耗尽配额
+        if grep -qiE "toomanyrequests|pull rate limit|429 Too Many Requests" "$pull_log"; then
+            echo "❌ 错误：触发 Docker Hub 匿名拉取频次限流 (429 Too Many Requests / toomanyrequests)！"
+            echo "👉 解决方案（二选一）："
+            echo "   1. 在宿主机执行 'docker login' 登录免费 Docker Hub 账号提升拉取配额后重试；"
+            echo "   2. 切换至阿里云国内镜像源：sudo bash start-prod.sh --source aliyun"
+            return 1
+        fi
+
+        # 2. 区分「Docker 守护进程未运行」与「网络波动」两类失败原因
+        if grep -qiE "Cannot connect to the Docker daemon|Is the docker daemon running|docker.sock" "$pull_log"; then
+            daemon_retry=$((daemon_retry+1))
+            if [ "$daemon_retry" -gt "$max_daemon_retry" ]; then
+                echo "❌ 错误：Docker 守护进程反复异常，已尝试重启 $max_daemon_retry 次仍失败。"
+                echo "👉 请手动排查：执行 'journalctl -u docker' 查看日志，检查 'df -h' 磁盘空间。"
+                cat "$pull_log"
+                return 1
+            fi
+            echo "⚠️ Docker 守护进程未在运行，正在尝试自动启动 (第 $daemon_retry/$max_daemon_retry 次)..."
+            if check_docker_daemon; then
+                continue
+            fi
+            echo "❌ 错误：Docker 守护进程启动失败，请手动排查后再运行："
+            echo "   - 执行 'journalctl -u docker' 查看系统日志"
+            echo "   - 执行 'df -h' 确认磁盘空间充足"
+            echo "   - 确认 /var/lib/docker 目录权限正常"
+            cat "$pull_log"
+            return 1
+        fi
+
+        retry_count=$((retry_count+1))
+        if [ "$retry_count" -ge "$max_retries" ]; then
+            echo "❌ 错误：多次拉取镜像失败，请检查服务器网络或稍后再试。"
+            if [ "${ARL_REGISTRY_SOURCE:-aliyun}" = "dockerhub" ]; then
+                echo "👉 若当前节点访问 Docker Hub 受限，可切换至阿里云源：sudo bash start-prod.sh --source aliyun"
+            else
+                echo "👉 若当前为海外服务器，可切换至 Docker Hub 镜像源：sudo bash start-prod.sh --source dockerhub"
+            fi
+            cat "$pull_log"
+            return 1
+        fi
+        local wait_sec=$((retry_sleep * retry_count))
+        echo "⚠️ 镜像拉取遇到网络波动，正在进行第 $retry_count 次重试 (等待 ${wait_sec} 秒)..."
+        if [ "$wait_sec" -gt 0 ] 2>/dev/null; then
+            sleep "$wait_sec"
+        fi
+    done
+    return 1
+}
+
+pull_prod_images || exit 1
 
 echo "🗺️ [2.5/3] 正在预填充 GeoIP 数据库命名卷 (arl-next-prod_arl_geoip)..."
 GEOIP_VOL="arl-next-prod_arl_geoip"
@@ -1070,7 +1329,7 @@ GEOIP_MOUNT_ARGS=()
 if [ -f "./tools/fetch_geoip.py" ]; then
     GEOIP_MOUNT_ARGS=(-v "$(pwd)/tools/fetch_geoip.py:/code/tools/fetch_geoip.py:ro")
 fi
-if ! docker run --rm -v "${GEOIP_VOL}:/geoip" "${GEOIP_MOUNT_ARGS[@]}" -e MAXMIND_LICENSE_KEY="${MAXMIND_LICENSE_KEY:-}" crpi-laul1izptqrf0tkf.cn-beijing.personal.cr.aliyuncs.com/owl234-arl-prod/arl-web:latest /code/backend/.venv-docker/bin/python /code/tools/fetch_geoip.py --dir /geoip; then
+if ! docker run --rm -v "${GEOIP_VOL}:/geoip" "${GEOIP_MOUNT_ARGS[@]}" -e MAXMIND_LICENSE_KEY="${MAXMIND_LICENSE_KEY:-}" "${ARL_IMAGE_REGISTRY}/arl-web:${ARL_IMAGE_TAG}" /code/backend/.venv-docker/bin/python /code/tools/fetch_geoip.py --dir /geoip; then
     echo "⚠️ GeoIP 卷预填充失败（不阻断部署，服务以降级模式运行）"
 fi
 
@@ -1088,22 +1347,54 @@ if ! docker exec arl-web-prod test -x /usr/local/bin/mongodump 2>/dev/null; then
     rm -rf "$MTOOLS_TMP"
 fi
 
-echo "⏳ 正在等待后端 API 就绪 (动态健康探针检测)..."
-MAX_WAIT=90
-WAIT_TIME=0
-while [ $WAIT_TIME -lt $MAX_WAIT ]; do
-    if docker exec arl-web-prod curl -s http://127.0.0.1:5000/ > /dev/null 2>&1; then
-        echo "✅ 后端服务已完全就绪 (耗时 $WAIT_TIME 秒)"
-        break
-    fi
-    sleep 2
-    WAIT_TIME=$((WAIT_TIME + 2))
-    echo "  ⏳ 健康探针探测中... ($WAIT_TIME / $MAX_WAIT 秒)"
-done
+wait_backend_ready() {
+    echo "⏳ 正在等待后端 API 就绪 (动态健康探针检测)..."
+    local max_wait="${ARL_BACKEND_READY_TIMEOUT:-120}"
+    local interval="${ARL_BACKEND_READY_INTERVAL:-2}"
+    local wait_time=0
 
-if [ $WAIT_TIME -ge $MAX_WAIT ]; then
-    echo "⚠️ 等待超时，服务可能仍在初始化或存在异常，请稍后重试。"
-fi
+    while [ "$wait_time" -lt "$max_wait" ]; do
+        if docker exec arl-web-prod curl -s http://127.0.0.1:5000/ > /dev/null 2>&1; then
+            echo "✅ 后端服务已完全就绪 (耗时 ${wait_time} 秒)"
+            return 0
+        fi
+
+        local web_status web_restarting web_restarts
+        web_status=$(docker inspect --format '{{.State.Status}}' arl-web-prod 2>/dev/null || echo "")
+        web_restarting=$(docker inspect --format '{{.State.Restarting}}' arl-web-prod 2>/dev/null || echo "false")
+        web_restarts=$(docker inspect --format '{{.RestartCount}}' arl-web-prod 2>/dev/null || echo "0")
+
+        if [ "$web_status" = "exited" ] || [ "$web_status" = "dead" ] || { [ "$web_restarting" = "true" ] && [ "${web_restarts:-0}" -ge 2 ] 2>/dev/null; }; then
+            echo ""
+            echo "❌ 致命错误：后端容器 (arl-web-prod) 启动崩溃 (状态: ${web_status}, 重启次数: ${web_restarts})！"
+            echo "📋 后端容器最近 30 行日志："
+            echo "------------------------------------------------------------"
+            docker logs --tail=30 arl-web-prod 2>&1 || true
+            echo "------------------------------------------------------------"
+            echo "💡 如需回退至更新前的稳定快照，可在部署目录执行："
+            echo "   for s in arl-web arl-worker arl-frontend arl-puppeteer osint-service; do docker image inspect \"\${s}:backup-stable\" >/dev/null 2>&1 && docker tag \"\${s}:backup-stable\" \"${ARL_IMAGE_REGISTRY}/\${s}:${ARL_IMAGE_TAG}\"; done && docker compose -f docker-compose.prod.yml up -d --no-build --pull never"
+            return 1
+        fi
+
+        if [ "$interval" -gt 0 ] 2>/dev/null; then
+            sleep "$interval"
+        fi
+        wait_time=$((wait_time + interval))
+        echo "  ⏳ 健康探针探测中... (${wait_time} / ${max_wait} 秒)"
+    done
+
+    echo ""
+    echo "❌ 错误：后端服务 (arl-web-prod) 在 ${max_wait} 秒内未就绪，已终止本次部署判定。"
+    echo "📋 后端容器最近 30 行日志："
+    echo "------------------------------------------------------------"
+    docker logs --tail=30 arl-web-prod 2>&1 || true
+    echo "------------------------------------------------------------"
+    echo "💡 若日志显示仍在执行大表索引构建或数据迁移，请勿立即回滚，等待其自然完成即可；若确认启动异常，可执行回滚："
+    echo "   for s in arl-web arl-worker arl-frontend arl-puppeteer osint-service; do docker image inspect \"\${s}:backup-stable\" >/dev/null 2>&1 && docker tag \"\${s}:backup-stable\" \"${ARL_IMAGE_REGISTRY}/\${s}:${ARL_IMAGE_TAG}\"; done && docker compose -f docker-compose.prod.yml up -d --no-build --pull never"
+    return 1
+}
+
+wait_backend_ready || exit 1
 
 ## 4.7 验证前端 5173 端口连通性，若内核转发异常则自动自愈
 verify_and_heal_port_forwarding() {

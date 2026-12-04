@@ -1,0 +1,502 @@
+name: Build and Release Docker Images
+
+on:
+  push:
+    tags:
+      - 'v*' # Stable SemVer (v1.4.6) updates :v1.4.6 + :latest; prerelease (v1.5.0-rc.1) updates :v1.5.0-rc.1 only
+  workflow_dispatch:
+    inputs:
+      push_acr:
+        description: 'Push to Aliyun ACR (国内阿里云镜像仓库)'
+        type: boolean
+        default: false
+      push_dockerhub:
+        description: 'Push to Docker Hub (国外 Docker Hub)'
+        type: boolean
+        default: true
+      push_official_images:
+        description: 'Mirror official base images (mongo/rabbitmq/autoheal) to Aliyun ACR'
+        type: boolean
+        default: false
+      services:
+        description: 'Services to build (all, or comma-separated: frontend,web-worker,puppeteer,osint)'
+        type: string
+        default: 'all'
+      image_tag:
+        description: 'Optional custom tag (e.g. v1.4.6 or test-smoke; empty defaults to tag ref or sha-<short>)'
+        type: string
+        default: ''
+      update_latest:
+        description: 'Also update :latest tag (CAUTION: affects default production pull)'
+        type: boolean
+        default: false
+
+concurrency:
+  group: release-images-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      is_official_repo: ${{ steps.compute.outputs.is_official_repo }}
+      enable_acr: ${{ steps.compute.outputs.enable_acr }}
+      enable_dockerhub: ${{ steps.compute.outputs.enable_dockerhub }}
+      enable_any: ${{ steps.compute.outputs.enable_any }}
+      enable_official: ${{ steps.compute.outputs.enable_official }}
+      build_frontend: ${{ steps.compute.outputs.build_frontend }}
+      build_web_worker: ${{ steps.compute.outputs.build_web_worker }}
+      build_puppeteer: ${{ steps.compute.outputs.build_puppeteer }}
+      build_osint: ${{ steps.compute.outputs.build_osint }}
+      version_tag: ${{ steps.compute.outputs.version_tag }}
+      is_prerelease: ${{ steps.compute.outputs.is_prerelease }}
+      push_latest: ${{ steps.compute.outputs.push_latest }}
+      tags_csv: ${{ steps.compute.outputs.tags_csv }}
+      aliyun_registry: ${{ steps.compute.outputs.aliyun_registry }}
+      aliyun_namespace: ${{ steps.compute.outputs.aliyun_namespace }}
+      aliyun_prefix: ${{ steps.compute.outputs.aliyun_prefix }}
+      dockerhub_namespace: ${{ steps.compute.outputs.dockerhub_namespace }}
+      dockerhub_prefix: ${{ steps.compute.outputs.dockerhub_prefix }}
+      build_time: ${{ steps.compute.outputs.build_time }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      - name: Compute release plan and validate config
+        id: compute
+        env:
+          VAR_ENABLE_ACR_BUILD: ${{ vars.ENABLE_ACR_BUILD }}
+          VAR_ENABLE_DOCKERHUB_BUILD: ${{ vars.ENABLE_DOCKERHUB_BUILD }}
+          VAR_DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE }}
+          VAR_ALIYUN_REGISTRY: ${{ vars.ALIYUN_REGISTRY }}
+          VAR_ALIYUN_NAMESPACE: ${{ vars.ALIYUN_NAMESPACE }}
+          INPUT_PUSH_ACR: ${{ inputs.push_acr }}
+          INPUT_PUSH_DOCKERHUB: ${{ inputs.push_dockerhub }}
+          INPUT_PUSH_OFFICIAL_IMAGES: ${{ inputs.push_official_images }}
+          INPUT_SERVICES: ${{ inputs.services }}
+          INPUT_IMAGE_TAG: ${{ inputs.image_tag }}
+          INPUT_UPDATE_LATEST: ${{ inputs.update_latest }}
+          HAS_ACR_CREDS: ${{ secrets.ALIYUN_REGISTRY_USER != '' && secrets.ALIYUN_REGISTRY_PASSWORD != '' }}
+          HAS_DOCKERHUB_CREDS: ${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
+        run: python3 .github/scripts/plan_release.py
+
+  push-official-images:
+    needs: [plan]
+    if: needs.plan.outputs.enable_official == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      - name: Install skopeo
+        run: bash .github/scripts/install_skopeo.sh
+      - name: Mirror official infra images to Aliyun ACR
+        env:
+          ALIYUN_REGISTRY: ${{ needs.plan.outputs.aliyun_registry }}
+          ALIYUN_PREFIX: ${{ needs.plan.outputs.aliyun_prefix }}
+          ALIYUN_REGISTRY_USER: ${{ secrets.ALIYUN_REGISTRY_USER }}
+          ALIYUN_REGISTRY_PASSWORD: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          AUTHFILE="$(mktemp)"
+          chmod 600 "$AUTHFILE"
+          trap 'rm -f "$AUTHFILE"' EXIT
+
+          # Authenticate to Docker Hub if credentials exist to avoid shared-IP 429 pull limits
+          if [ -n "${DOCKERHUB_USERNAME:-}" ] && [ -n "${DOCKERHUB_TOKEN:-}" ]; then
+            printf '%s' "$DOCKERHUB_TOKEN" | skopeo login --authfile "$AUTHFILE" --username "$DOCKERHUB_USERNAME" --password-stdin docker.io >/dev/null || \
+              echo "::warning::Optional Docker Hub login failed; proceeding with anonymous pull."
+          fi
+
+          printf '%s' "$ALIYUN_REGISTRY_PASSWORD" | skopeo login --authfile "$AUTHFILE" --username "$ALIYUN_REGISTRY_USER" --password-stdin "$ALIYUN_REGISTRY" >/dev/null
+
+          mirror_one() {
+            local src="$1"
+            local dst="$2"
+            local delays=(5 15 30)
+            local max_attempts=$(( ${#delays[@]} + 1 ))
+            for (( attempt=1; attempt<=max_attempts; attempt++ )); do
+              if skopeo copy \
+                --authfile "$AUTHFILE" \
+                --override-os linux \
+                --override-arch amd64 \
+                --format v2s2 \
+                "docker://${src}" \
+                "docker://${dst}"; then
+                local digest
+                digest="$(skopeo inspect --authfile "$AUTHFILE" --override-os linux --override-arch amd64 --format '{{.Digest}}' "docker://${dst}")"
+                echo "| Official Mirror | \`${src}\` → \`${dst}\` | OK | \`${digest}\` |" >> "$GITHUB_STEP_SUMMARY"
+                return 0
+              fi
+              if [ "$attempt" -lt "$max_attempts" ]; then
+                echo "::warning::Mirror ${src} -> ${dst} failed (attempt ${attempt}/${max_attempts}), retrying in ${delays[$((attempt - 1))]}s..."
+                sleep "${delays[$((attempt - 1))]}"
+              fi
+            done
+            echo "| Official Mirror | \`${src}\` → \`${dst}\` | FAILED | - |" >> "$GITHUB_STEP_SUMMARY"
+            return 1
+          }
+
+          {
+            echo "### Official Base Images Mirror (Aliyun ACR)"
+            echo ""
+            echo "| Type | Mapping | Status | Remote Digest |"
+            echo "| :--- | :--- | :--- | :--- |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          failed=0
+          mirror_one "docker.io/library/mongo:7.0" "${ALIYUN_PREFIX}/mongo:7.0" || failed=1
+          mirror_one "docker.io/library/rabbitmq:3-alpine" "${ALIYUN_PREFIX}/rabbitmq:3-alpine" || failed=1
+          mirror_one "docker.io/willfarrell/autoheal:latest" "${ALIYUN_PREFIX}/autoheal:latest" || failed=1
+          exit "$failed"
+
+  build-frontend:
+    needs: [plan]
+    if: needs.plan.outputs.build_frontend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      - name: Login to Docker Hub for base image pulls (anti-429)
+        if: secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != ''
+        continue-on-error: true
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Build Frontend to OCI layout
+        uses: docker/build-push-action@v6
+        with:
+          context: ./frontend
+          file: ./frontend/Dockerfile.prod
+          platforms: linux/amd64
+          push: false
+          load: false
+          provenance: false
+          sbom: false
+          outputs: type=oci,dest=/tmp/image.oci.tar
+          cache-from: type=gha,scope=frontend
+          cache-to: type=gha,mode=max,scope=frontend
+          labels: |
+            org.opencontainers.image.title=arl-frontend
+            org.opencontainers.image.source=https://github.com/owl234/ARL-Next
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.plan.outputs.version_tag }}
+            org.opencontainers.image.created=${{ needs.plan.outputs.build_time }}
+      - name: Unpack OCI layout and install skopeo
+        run: |
+          mkdir -p /tmp/oci-dir
+          tar -xf /tmp/image.oci.tar -C /tmp/oci-dir
+          rm -f /tmp/image.oci.tar
+          bash .github/scripts/install_skopeo.sh
+      - name: Fan-out push Frontend to enabled registries
+        env:
+          ALIYUN_REGISTRY_USER: ${{ secrets.ALIYUN_REGISTRY_USER }}
+          ALIYUN_REGISTRY_PASSWORD: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          bash .github/scripts/push_oci_fanout.sh \
+            --oci-dir /tmp/oci-dir \
+            --repos "arl-frontend" \
+            --tags "${{ needs.plan.outputs.tags_csv }}" \
+            --enable-acr "${{ needs.plan.outputs.enable_acr }}" \
+            --acr-registry "${{ needs.plan.outputs.aliyun_registry }}" \
+            --acr-prefix "${{ needs.plan.outputs.aliyun_prefix }}" \
+            --enable-dockerhub "${{ needs.plan.outputs.enable_dockerhub }}" \
+            --dockerhub-prefix "${{ needs.plan.outputs.dockerhub_prefix }}" \
+            --arch amd64
+
+  build-web-worker:
+    needs: [plan]
+    if: needs.plan.outputs.build_web_worker == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      - name: Pre-build check for critical deployment files
+        run: |
+          if ! grep -q "COPY ./version.txt ./start-prod.sh ./docker-compose.prod.yml /code/" Dockerfile.prod; then
+            echo "::error::Dockerfile.prod is missing the critical COPY instruction for deployment scripts."
+            exit 1
+          fi
+      - name: Login to Docker Hub for base image pulls (anti-429)
+        if: secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != ''
+        continue-on-error: true
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Build Web and Worker to OCI layout
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile.prod
+          platforms: linux/amd64
+          push: false
+          load: false
+          provenance: false
+          sbom: false
+          outputs: type=oci,dest=/tmp/image.oci.tar
+          cache-from: type=gha,scope=web-worker
+          cache-to: type=gha,mode=max,scope=web-worker
+          build-args: |
+            NUCLEI_CACHEBUST=${{ github.run_id }}
+          labels: |
+            org.opencontainers.image.title=arl-web
+            org.opencontainers.image.source=https://github.com/owl234/ARL-Next
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.plan.outputs.version_tag }}
+            org.opencontainers.image.created=${{ needs.plan.outputs.build_time }}
+      - name: Unpack OCI layout and install skopeo
+        run: |
+          mkdir -p /tmp/oci-dir
+          tar -xf /tmp/image.oci.tar -C /tmp/oci-dir
+          rm -f /tmp/image.oci.tar
+          bash .github/scripts/install_skopeo.sh
+      - name: Pre-push container smoke gate (arl-web)
+        run: |
+          set -euo pipefail
+          skopeo copy --override-os linux --override-arch amd64 \
+            oci:/tmp/oci-dir docker-daemon:arl-web-smoke:local
+          trap 'docker rmi -f arl-web-smoke:local >/dev/null 2>&1 || true' EXIT
+          docker run --rm arl-web-smoke:local bash -euo pipefail -c '
+            for f in \
+              /code/version.txt \
+              /code/start-prod.sh \
+              /code/docker-compose.prod.yml \
+              /code/CHANGELOG.md \
+              /code/CHANGELOG_en.md \
+              /code/updater/updater.py \
+              /code/tools/fetch_geoip.py \
+              /code/frontend/default.conf.prod; do
+              test -s "$f" || { echo "Missing or empty required artifact: $f" >&2; exit 1; }
+            done
+            bash -n /code/start-prod.sh
+            python3 -m py_compile /code/updater/updater.py
+            /usr/local/bin/nmap --version >/dev/null
+            /usr/local/bin/nuclei -version >/dev/null
+            test -x /usr/local/bin/massdns
+            /usr/local/bin/mongodump --version >/dev/null
+            tpl_count=$(find /root/nuclei-templates -name "*.yaml" 2>/dev/null | wc -l)
+            test "$tpl_count" -gt 0 || { echo "Nuclei templates directory is empty" >&2; exit 1; }
+            echo "Smoke gate passed (nuclei templates: ${tpl_count})."
+          '
+      - name: Fan-out push Web and Worker to enabled registries
+        env:
+          ALIYUN_REGISTRY_USER: ${{ secrets.ALIYUN_REGISTRY_USER }}
+          ALIYUN_REGISTRY_PASSWORD: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          bash .github/scripts/push_oci_fanout.sh \
+            --oci-dir /tmp/oci-dir \
+            --repos "arl-web,arl-worker" \
+            --tags "${{ needs.plan.outputs.tags_csv }}" \
+            --enable-acr "${{ needs.plan.outputs.enable_acr }}" \
+            --acr-registry "${{ needs.plan.outputs.aliyun_registry }}" \
+            --acr-prefix "${{ needs.plan.outputs.aliyun_prefix }}" \
+            --enable-dockerhub "${{ needs.plan.outputs.enable_dockerhub }}" \
+            --dockerhub-prefix "${{ needs.plan.outputs.dockerhub_prefix }}" \
+            --arch amd64
+
+  build-puppeteer:
+    needs: [plan]
+    if: needs.plan.outputs.build_puppeteer == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      - name: Login to Docker Hub for base image pulls (anti-429)
+        if: secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != ''
+        continue-on-error: true
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Build Puppeteer Service to OCI layout
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend
+          file: ./backend/Dockerfile.puppeteer
+          platforms: linux/amd64
+          push: false
+          load: false
+          provenance: false
+          sbom: false
+          outputs: type=oci,dest=/tmp/image.oci.tar
+          cache-from: type=gha,scope=puppeteer
+          cache-to: type=gha,mode=max,scope=puppeteer
+          labels: |
+            org.opencontainers.image.title=arl-puppeteer
+            org.opencontainers.image.source=https://github.com/owl234/ARL-Next
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.plan.outputs.version_tag }}
+            org.opencontainers.image.created=${{ needs.plan.outputs.build_time }}
+      - name: Unpack OCI layout and install skopeo
+        run: |
+          mkdir -p /tmp/oci-dir
+          tar -xf /tmp/image.oci.tar -C /tmp/oci-dir
+          rm -f /tmp/image.oci.tar
+          bash .github/scripts/install_skopeo.sh
+      - name: Fan-out push Puppeteer Service to enabled registries
+        env:
+          ALIYUN_REGISTRY_USER: ${{ secrets.ALIYUN_REGISTRY_USER }}
+          ALIYUN_REGISTRY_PASSWORD: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          bash .github/scripts/push_oci_fanout.sh \
+            --oci-dir /tmp/oci-dir \
+            --repos "arl-puppeteer" \
+            --tags "${{ needs.plan.outputs.tags_csv }}" \
+            --enable-acr "${{ needs.plan.outputs.enable_acr }}" \
+            --acr-registry "${{ needs.plan.outputs.aliyun_registry }}" \
+            --acr-prefix "${{ needs.plan.outputs.aliyun_prefix }}" \
+            --enable-dockerhub "${{ needs.plan.outputs.enable_dockerhub }}" \
+            --dockerhub-prefix "${{ needs.plan.outputs.dockerhub_prefix }}" \
+            --arch amd64
+
+  build-osint:
+    needs: [plan]
+    if: needs.plan.outputs.build_osint == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      - name: Login to Docker Hub for base image pulls (anti-429)
+        if: secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != ''
+        continue-on-error: true
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Build OSINT Service to OCI layout
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend/osint_service
+          platforms: linux/amd64
+          push: false
+          load: false
+          provenance: false
+          sbom: false
+          outputs: type=oci,dest=/tmp/image.oci.tar
+          cache-from: type=gha,scope=osint
+          cache-to: type=gha,mode=max,scope=osint
+          labels: |
+            org.opencontainers.image.title=osint-service
+            org.opencontainers.image.source=https://github.com/owl234/ARL-Next
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.plan.outputs.version_tag }}
+            org.opencontainers.image.created=${{ needs.plan.outputs.build_time }}
+      - name: Unpack OCI layout and install skopeo
+        run: |
+          mkdir -p /tmp/oci-dir
+          tar -xf /tmp/image.oci.tar -C /tmp/oci-dir
+          rm -f /tmp/image.oci.tar
+          bash .github/scripts/install_skopeo.sh
+      - name: Fan-out push OSINT Service to enabled registries
+        env:
+          ALIYUN_REGISTRY_USER: ${{ secrets.ALIYUN_REGISTRY_USER }}
+          ALIYUN_REGISTRY_PASSWORD: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          bash .github/scripts/push_oci_fanout.sh \
+            --oci-dir /tmp/oci-dir \
+            --repos "osint-service" \
+            --tags "${{ needs.plan.outputs.tags_csv }}" \
+            --enable-acr "${{ needs.plan.outputs.enable_acr }}" \
+            --acr-registry "${{ needs.plan.outputs.aliyun_registry }}" \
+            --acr-prefix "${{ needs.plan.outputs.aliyun_prefix }}" \
+            --enable-dockerhub "${{ needs.plan.outputs.enable_dockerhub }}" \
+            --dockerhub-prefix "${{ needs.plan.outputs.dockerhub_prefix }}" \
+            --arch amd64
+
+  create-github-release:
+    needs: [plan, push-official-images, build-frontend, build-web-worker, build-puppeteer, build-osint]
+    if: >-
+      always() &&
+      github.repository == 'owl234/ARL-Next' &&
+      startsWith(github.ref, 'refs/tags/v') &&
+      needs.plan.result == 'success' &&
+      (needs.push-official-images.result == 'success' || needs.push-official-images.result == 'skipped') &&
+      (needs.build-frontend.result == 'success' || needs.build-frontend.result == 'skipped') &&
+      (needs.build-web-worker.result == 'success' || needs.build-web-worker.result == 'skipped') &&
+      (needs.build-puppeteer.result == 'success' || needs.build-puppeteer.result == 'skipped') &&
+      (needs.build-osint.result == 'success' || needs.build-osint.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      - name: Extract Changelog for Current Tag
+        id: extract_notes
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          python3 - "$GITHUB_OUTPUT" <<'PY'
+          import os, re, sys
+
+          tag = os.environ["RELEASE_TAG"]
+
+          def extract(path):
+              try:
+                  with open(path, 'r', encoding='utf-8') as f:
+                      content = f.read()
+                  pattern = rf'##\s*\[?{re.escape(tag)}\]?.*?\n(.*?)(?=\n##\s*\[?v|\Z)'
+                  match = re.search(pattern, content, re.DOTALL | re.IGNORECASE)
+                  if match:
+                      section = match.group(1).strip()
+                      return re.sub(r'\n---+\s*$', '', section).strip()
+              except Exception as e:
+                  print(f'Error reading {path}: {e}')
+              return ''
+
+          notes_zh = extract('CHANGELOG.md')
+          notes_en = extract('CHANGELOG_en.md')
+          if notes_zh and notes_en:
+              notes = notes_zh + '\n\n---\n\n' + notes_en
+          else:
+              notes = notes_zh or notes_en
+
+          out_path = sys.argv[1] if len(sys.argv) > 1 else '/dev/null'
+          if notes:
+              print(f'Found changelog section for {tag}')
+              with open('RELEASE_NOTES.md', 'w', encoding='utf-8') as rf:
+                  rf.write(notes)
+              with open(out_path, 'a', encoding='utf-8') as ef:
+                  ef.write('has_custom_notes=true\n')
+          else:
+              print(f'No matching changelog section found for {tag}')
+              with open(out_path, 'a', encoding='utf-8') as ef:
+                  ef.write('has_custom_notes=false\n')
+          PY
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: ${{ github.ref_name }}
+          body_path: ${{ steps.extract_notes.outputs.has_custom_notes == 'true' && 'RELEASE_NOTES.md' || '' }}
+          generate_release_notes: true
+          prerelease: ${{ needs.plan.outputs.is_prerelease == 'true' }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

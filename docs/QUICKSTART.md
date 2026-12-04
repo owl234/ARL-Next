@@ -39,7 +39,9 @@
 
 ## 步骤 1：部署并登录（约 1 分钟）
 
-在服务器终端执行（国内镜像快速部署）：
+在服务器终端执行（按服务器所在网络二选一）：
+
+- **国内服务器（阿里云 ACR，默认）**：
 
 ```bash
 mkdir -p ~/ARL-Next && cd ~/ARL-Next && \
@@ -58,7 +60,27 @@ docker rm -f arl-temp && \
 chmod +x start-prod.sh && bash start-prod.sh
 ```
 
+- **海外服务器（Docker Hub：`docker.io/owl234`）**：
+
+```bash
+mkdir -p ~/ARL-Next && cd ~/ARL-Next && \
+docker pull docker.io/owl234/arl-web:latest && \
+docker rm -f arl-temp 2>/dev/null || true && \
+docker create --name arl-temp docker.io/owl234/arl-web:latest && \
+docker cp arl-temp:/code/start-prod.sh ./ && \
+docker cp arl-temp:/code/docker-compose.prod.yml ./ && \
+docker cp arl-temp:/code/updater ./ && \
+docker cp arl-temp:/code/tools ./ && \
+docker cp arl-temp:/code/version.txt ./ && \
+docker cp arl-temp:/code/CHANGELOG.md ./ && \
+docker cp arl-temp:/code/CHANGELOG_en.md ./ && \
+mkdir -p ./frontend && docker cp arl-temp:/code/frontend/default.conf.prod ./frontend/ && \
+docker rm -f arl-temp && \
+chmod +x start-prod.sh && bash start-prod.sh --source dockerhub
+```
+
 > [!TIP]
+> - **镜像源持久化**：传入 `--source dockerhub` 后配置会自动写入 `.env`，后续 Web 一键更新自动沿用 Docker Hub；若遇到匿名拉取限流（`429`），请先执行 `docker login` 后重试。
 > - **单行执行提示**：部分云厂商网页终端（如 Web SSH、VNC）多行粘贴时可能因吞换行导致报错（如 `No such container: arl-temp`）。若遇到此类问题，可点击展开下方「单行逐步执行版」，逐行复制执行。
 
 <details>
