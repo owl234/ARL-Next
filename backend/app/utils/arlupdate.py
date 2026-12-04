@@ -1695,6 +1695,51 @@ def ensure_proxy_config_schema():
     _ensure_proxy()
 
 
+def migrate_query_plugin_defaults():
+    """平滑演进：为存量 general_config.query_plugin_config 无损补齐新增内置插件默认结构（如 zerozone）"""
+    import logging
+    import time
+    log = logging.getLogger()
+    sys_db = conn_db("system_config")
+    migration_id = "migration_query_plugin_zerozone"
+    record = sys_db.find_one({"_id": migration_id})
+    if record and record.get("status") == "completed":
+        return
+
+    try:
+        from app.config import DEFAULT_BUILTIN_QUERY_PLUGINS, clear_system_config_cache, bump_system_config_version
+
+        general = sys_db.find_one({"_id": "general_config"})
+        updated = False
+        if general and isinstance(general.get("query_plugin_config"), dict):
+            plugin_cfg = general["query_plugin_config"]
+            set_ops = {}
+            for plugin_name, defaults in DEFAULT_BUILTIN_QUERY_PLUGINS.items():
+                existing = plugin_cfg.get(plugin_name)
+                if not isinstance(existing, dict):
+                    set_ops[f"query_plugin_config.{plugin_name}"] = dict(defaults)
+                else:
+                    for key, default_val in defaults.items():
+                        if key not in existing:
+                            set_ops[f"query_plugin_config.{plugin_name}.{key}"] = default_val
+            if set_ops:
+                sys_db.update_one({"_id": "general_config"}, {"$set": set_ops})
+                updated = True
+
+        if updated:
+            clear_system_config_cache()
+            bump_system_config_version()
+
+        sys_db.update_one(
+            {"_id": migration_id},
+            {"$set": {"status": "completed", "completed_at": int(time.time())}},
+            upsert=True,
+        )
+        log.info("migrate_query_plugin_defaults completed (updated=%s).", updated)
+    except Exception as e:
+        log.error(f"migrate_query_plugin_defaults error: {e}")
+
+
 def migrate_nuclei_push_options():
     """平滑演进：为存量 general_config 补齐 nuclei_vuln 订阅事件与严重等级白名单（单次迁移，保留后续手动关闭）"""
     import logging
@@ -2446,6 +2491,7 @@ def arl_update():
         _run_step("ensure_packet_lease_schema", ensure_packet_lease_schema)
         _run_step("ensure_proxy_config_schema", ensure_proxy_config_schema)
         _run_step("migrate_nuclei_push_options", migrate_nuclei_push_options)
+        _run_step("migrate_query_plugin_defaults", migrate_query_plugin_defaults)
         _run_step("migrate_nuclei_result_template_source", migrate_nuclei_result_template_source)
         _run_step("start_deferred_asset_migrations", start_deferred_asset_migrations)
         db.update_one({"_id": "init_lock"}, {"$set": {"status": "idle", "last_completed_at": time.time()}})

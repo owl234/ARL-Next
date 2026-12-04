@@ -586,3 +586,15 @@ Custom template lifecycle and online debugging are exposed under `/api/nuclei/te
   - The community channel enforces `-tags cve,http`, policy `severity`, and global `-eid` blocklist rules. Custom template channels bypass community `-tags`, `severity` (allowing `info`/`unknown` templates to run), and the global blocklist, routing ASM assets by protocol: `http`/`websocket` target alive web sites (including WIH-discovered sites), `tcp`/`network`/`ssl`/`javascript` also target discovered open `ip:port` endpoints, and `dns`/`whois` also target discovered subdomains. For security boundary isolation, `code`, `headless`, `file`, and `workflows` templates are blocked from online single-target dry runs and skipped before automated ASM execution with warning logs.
   - Channels are fault-isolated: an error in one channel preserves findings from succeeded channels, and channels with zero runnable templates or zero targets are skipped cleanly.
   - Findings record `template_source` (`custom` or `community`), filterable via `GET /api/nuclei_result/` and `GET /api/asset_nuclei_result/`. `POST /api/task/policy/` accepts an optional `related_scope_id` so risk cruising tasks launched from an asset group sync findings back to `asset_nuclei_result` and `asset_vuln`.
+
+## 12. ZeroZone (0.zone) Passive Subdomain Plugin & Liveness Probe
+
+Passive subdomain query plugin settings are managed under `query_plugin_config` via `GET` / `POST /api/system_config/general` (administrator `Token` header required). The built-in ZeroZone (`zerozone`) plugin fields and liveness probe endpoint follow the contract below:
+
+| Endpoint / Config Path | Method | Description |
+| :--- | :--- | :--- |
+| `query_plugin_config.zerozone` (`GET` / `POST /api/system_config/general`) | `GET` / `POST` | Fields: `api_key` (0.zone API key), `page_size` (`1–100`, default `100`), `max_page` (`1–100`, default `3`), `enable_site` (boolean, default `true`, supplementing results with the `site` module and TLS SANs), and `enable` (boolean, default `false`) |
+| `/api/system_config/test_zerozone` | `POST` | Lightweight connectivity probe for a 0.zone API key returning today's quota summary; accepts optional `{"api_key": "<key>"}` and falls back to the stored `query_plugin_config.zerozone.api_key` when omitted |
+
+- **Routing & Quota**: `POST /api/system_config/test_zerozone` sends a `pagesize=1` request to `https://0.zone/api/data/` via the `intel` proxy domain (consuming 1 `domain` query credit). On success it returns `code: 200` with `data` (`ok: true`, `quota.domain`, `quota.site`, `today_api_search_count`); validation or upstream failures return `code: 400` with masked API keys in error messages.
+- **Discovery Scope & Smooth Migration**: The plugin merges the primary `domain` module (`url=$.<target>`) with the optional `site` module (`url==<target>`, extracting `url`, `redirect_url`, `hostname`, `ssl_hostname`, and certificate CN/SAN domains) under strict dot-boundary suffix matching. Existing installations receive default `query_plugin_config.zerozone` entries idempotently via `arlupdate.py` without overwriting user settings.

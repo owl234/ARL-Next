@@ -806,6 +806,38 @@ class TestPush(ARLResource):
         return dispatch_test_push(push_type, config)
 
 
+@ns.route('/test_zerozone')
+class TestZeroZone(ARLResource):
+    @auth
+    def post(self):
+        """
+        测试零零信安（0.zone）API Key 连通性并返回今日配额概况
+        """
+        from flask import request
+        from app.config import Config
+        from app.services.dns_query_plugin.zerozone import probe_zerozone_key
+
+        req_data = request.get_json(silent=True) or {}
+        api_key = str(req_data.get("api_key") or "").strip()
+        if not api_key:
+            zz_conf = (Config.QUERY_PLUGIN_CONFIG or {}).get("zerozone") or {}
+            if isinstance(zz_conf, dict):
+                api_key = str(zz_conf.get("api_key") or "").strip()
+
+        result = probe_zerozone_key(api_key)
+        if result.get("ok"):
+            return {
+                "code": 200,
+                "message": "零零信安 API 连接成功",
+                "data": result,
+            }
+        return {
+            "code": 400,
+            "message": result.get("message") or "零零信安 API 连接失败",
+            "data": result,
+        }
+
+
 from flask import request as flask_req
 
 

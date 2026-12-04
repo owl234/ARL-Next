@@ -361,6 +361,24 @@
                       <a-input-number v-model:value="conf.max_page" :placeholder="pageText('pages.maxPagesPlaceholder')" size="small" class="page-flex-input" />
                       <a-input-number v-model:value="conf.page_size" :placeholder="pageText('pages.pageSizePlaceholder')" size="small" class="page-flex-input" />
                     </div>
+                    <div v-if="pluginName === 'zerozone'" class="plugin-tile-stack">
+                      <div class="plugin-tile-pair plugin-tile-pair-flush">
+                        <a-input-number v-model:value="conf.max_page" :min="1" :max="100" :placeholder="pageText('pages.maxPagesPlaceholder')" size="small" class="page-flex-input" />
+                        <a-input-number v-model:value="conf.page_size" :min="1" :max="100" :placeholder="pageText('pages.pageSizePlaceholder')" size="small" class="page-flex-input" />
+                      </div>
+                      <div class="plugin-tile-option-row">
+                        <a-checkbox v-model:checked="conf.enable_site">{{ pageText('pages.zerozoneEnableSite') }}</a-checkbox>
+                      </div>
+                      <div class="plugin-tile-action-row">
+                        <a-button size="small" :loading="intelChecks.zerozone.loading" @click="verifyZeroZoneConnection(conf)">
+                          <template #icon><ApiOutlined /></template>
+                          {{ pageText('pages.testZerozoneBtn') }}
+                        </a-button>
+                        <a-tag v-if="intelChecks.zerozone.status !== 'idle'" :color="intelChecks.zerozone.color" class="plugin-probe-tag">
+                          {{ intelChecks.zerozone.text }}
+                        </a-tag>
+                      </div>
+                    </div>
                     <div v-if="pluginName === 'certspotter'" style="margin-top: 8px;">
                       <a-input-number v-model:value="conf.max_page" :placeholder="pageText('pages.maxPagesPlaceholder')" size="small" class="page-full-width-input" />
                     </div>
@@ -1578,6 +1596,7 @@ const intelChecks = reactive({
   fofa: { loading: false, status: 'idle', color: 'default', text: '' },
   tyc: { loading: false, status: 'idle', color: 'default', text: '' },
   github: { loading: false, status: 'idle', color: 'default', text: '' },
+  zerozone: { loading: false, status: 'idle', color: 'default', text: '' },
 });
 
 const ensureIntelSavedBeforeCheck = async () => {
@@ -1711,6 +1730,47 @@ const verifyGithubToken = async () => {
     message.error(msg);
   } finally {
     intelChecks.github.loading = false;
+  }
+};
+
+const verifyZeroZoneConnection = async (conf) => {
+  const apiKey = String(conf?.api_key || '').trim();
+  if (!apiKey) {
+    intelChecks.zerozone.status = 'error';
+    intelChecks.zerozone.color = 'warning';
+    intelChecks.zerozone.text = pageText('pages.zerozoneKeyRequired');
+    message.warning(intelChecks.zerozone.text);
+    return;
+  }
+  intelChecks.zerozone.loading = true;
+  try {
+    const res = await request.post('/api/system_config/test_zerozone', { api_key: apiKey });
+    if (res.code === 200 && res.data?.ok) {
+      const q = res.data.quota || {};
+      const parts = [];
+      if (q.domain) parts.push(`domain ${q.domain}`);
+      if (q.site) parts.push(`site ${q.site}`);
+      intelChecks.zerozone.status = 'ok';
+      intelChecks.zerozone.color = 'success';
+      intelChecks.zerozone.text = parts.length > 0
+        ? pageText('pages.zerozoneProbeOkWithQuota', { quota: parts.join(' · ') })
+        : pageText('pages.zerozoneProbeOk');
+      message.success(intelChecks.zerozone.text);
+    } else {
+      const errMsg = res.message || res.data?.message || pageText('tasks.testFailed');
+      intelChecks.zerozone.status = 'error';
+      intelChecks.zerozone.color = 'error';
+      intelChecks.zerozone.text = pageText('pages.zerozoneProbeErr', { msg: errMsg });
+      message.error(intelChecks.zerozone.text);
+    }
+  } catch (err) {
+    const msg = err?.response?.data?.message || pageText('tasks.testRequestFailedCheckTheConfiguration');
+    intelChecks.zerozone.status = 'error';
+    intelChecks.zerozone.color = 'error';
+    intelChecks.zerozone.text = pageText('pages.zerozoneProbeErr', { msg });
+    message.error(intelChecks.zerozone.text);
+  } finally {
+    intelChecks.zerozone.loading = false;
   }
 };
 
@@ -2309,7 +2369,7 @@ const SETTINGS_INDEX = [
   { tab: 'intel', get tabLabel() { return pageText('pages.settingsDomainIntel'); }, get label() { return pageText('pages.searchEngineCookies'); }, anchor: 'search_cookie',
     get desc() { return pageText('pages.cookiesUsedToAccess360SearchAndBingSearch'); }, keywords: ['cookie', '360', '必应', 'bing', '搜索', '反爬'] },
   { tab: 'intel', get tabLabel() { return pageText('pages.settingsDomainIntel'); }, get label() { return pageText('pages.domainCollectionPlugins'); }, anchor: 'query_plugin',
-    get desc() { return pageText('pages.queryPluginDataSourceSwitchesAndCredentials'); }, keywords: ['插件', 'plugin', 'quake', 'hunter', 'virustotal', 'securitytrails', 'zoomeye', 'chaos', '扩展'] },
+    get desc() { return pageText('pages.queryPluginDataSourceSwitchesAndCredentials'); }, keywords: ['插件', 'plugin', 'quake', 'hunter', 'virustotal', 'securitytrails', 'zoomeye', 'chaos', 'zerozone', '0.zone', '零零信安', '扩展'] },
   // 主域 2：代理与红线
   { tab: 'egress_guardrails', subTab: 'proxy', get tabLabel() { return pageText('pages.settingsSubProxy'); }, get label() { return pageText('pages.systemProxy'); }, anchor: 'proxy',
     get desc() { return pageText('pages.proxyConfigDesc'); }, keywords: ['代理', 'proxy', '出口', 'socks5', 'socks5h', 'failover', '分流', 'osint', 'bypass', '旁路', 'uri'] },
@@ -3755,11 +3815,34 @@ onBeforeRouteLeave(() => {
   gap: 8px;
 }
 
+.plugin-tile-pair-flush {
+  margin-top: 0;
+}
+
 .plugin-tile-stack {
   margin-top: 8px;
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.plugin-tile-option-row {
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.plugin-tile-action-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.plugin-probe-tag {
+  margin: 0;
+  max-width: 100%;
+  white-space: normal;
+  word-break: break-word;
 }
 
 .plugin-free-badge {

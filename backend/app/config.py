@@ -115,12 +115,58 @@ DYNAMIC_KEYS_MAP = {
     "BING_SEARCH_COOKIE": "bing_search_cookie"
 }
 
+DEFAULT_BUILTIN_QUERY_PLUGINS = {
+    "zerozone": {
+        "api_key": "",
+        "page_size": 100,
+        "max_page": 3,
+        "enable_site": True,
+        "enable": False,
+    }
+}
+
+
+def merge_query_plugin_config(saved_conf, yaml_defaults=None):
+    """
+    将默认插件配置与数据库存量 query_plugin_config 非破坏性合并。
+    确保宿主机挂载旧版 config.yaml 或存量 MongoDB 升级后，新增插件（如 zerozone）自动显现，
+    同时完全保留用户已有插件开关、凭据与自定义参数（包括显式 False）。
+    """
+    merged = {}
+    base_sources = (yaml_defaults, DEFAULT_BUILTIN_QUERY_PLUGINS)
+    for src in base_sources:
+        if not isinstance(src, dict):
+            continue
+        for plugin_name, defaults in src.items():
+            if not isinstance(defaults, dict):
+                merged.setdefault(plugin_name, defaults)
+                continue
+            target = merged.setdefault(plugin_name, {})
+            if isinstance(target, dict):
+                for k, v in defaults.items():
+                    target.setdefault(k, v)
+
+    if isinstance(saved_conf, dict):
+        for plugin_name, conf in saved_conf.items():
+            if isinstance(conf, dict) and isinstance(merged.get(plugin_name), dict):
+                merged[plugin_name] = {**merged[plugin_name], **conf}
+            elif isinstance(conf, dict):
+                merged[plugin_name] = dict(conf)
+            else:
+                merged[plugin_name] = conf
+
+    return merged
+
+
 class ConfigMeta(type):
     def __getattr__(cls, name):
         if name in DYNAMIC_PROPERTIES:
             db_key = DYNAMIC_KEYS_MAP.get(name, name.lower())
             default_val = getattr(cls, "_" + name, None)
-            return get_system_config_value(db_key, default_val)
+            val = get_system_config_value(db_key, default_val)
+            if name == "QUERY_PLUGIN_CONFIG":
+                return merge_query_plugin_config(val, default_val)
+            return val
         raise AttributeError(f"type object 'Config' has no attribute '{name}'")
 
 

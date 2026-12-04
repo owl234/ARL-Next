@@ -87,6 +87,15 @@ class DNSQueryBase(object):
         return subdomains
 
 
+def _is_plugin_option_configured(val) -> bool:
+    """判断插件配置项是否有效：布尔开关允许显式为 False，其余凭据/数值项须非空。"""
+    if isinstance(val, bool):
+        return True
+    if isinstance(val, str):
+        return bool(val.strip())
+    return bool(val)
+
+
 def run_plugin(p, target) -> (str, list):
     """
     运行单个插件
@@ -111,7 +120,7 @@ def run_plugin(p, target) -> (str, list):
                 return source_name, []
 
             if source_kwargs:
-                if all(source_kwargs.values()):
+                if all(_is_plugin_option_configured(v) for v in source_kwargs.values()):
                     p.init_key(**source_kwargs)
                 else:
                     logger.debug(f"skip {source_name}, config is not set")

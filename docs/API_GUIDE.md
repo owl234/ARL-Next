@@ -588,3 +588,15 @@ Worker 不可达、控制指令没有完整确认或停止超时，均中止恢�
   - 社区模板通道保持 `-tags cve,http`、策略 `severity` 与全局黑名单 `-eid` 约束；自建模板通道不受社区 `-tags`、`severity` 与全局黑名单限制（含 `info`/`unknown` 级别均执行），并按协议自动分流投喂 ASM 资产：`http`/`websocket` 扫描存活 Web 站点（含 WIH 衍生站点），`tcp`/`network`/`ssl`/`javascript` 额外投喂开放端口 `ip:port`，`dns`/`whois` 额外投喂发现的子域名；`code`/`headless`/`file`/`workflows` 协议出于安全边界考量，在在线单目标调试中禁止执行，在自动化 ASM 任务执行前亦会自动跳过并记录告警日志。
   - 双通道与分桶执行相互隔离：单通道异常不会丢弃其余已成功通道的命中结果；无可执行模板或无匹配目标时安全跳过。
   - 命中结果写入 `template_source`（`custom` / `community`），`GET /api/nuclei_result/` 与 `GET /api/asset_nuclei_result/` 均支持按 `template_source` 筛选；`POST /api/task/policy/` 支持可选字段 `related_scope_id`，用于资产组风险巡航任务完成后将命中结果同步回 `asset_nuclei_result` / `asset_vuln`。
+
+## 12. 零零信安（0.zone）被动子域名信息收集插件与连通性探活
+
+被动子域名信息收集插件配置统一通过 `GET` / `POST /api/system_config/general` 读写 `query_plugin_config`（需携带管理员 `Token` 请求头），其中内置零零信安（`zerozone`）插件字段与连通性探活接口规范如下：
+
+| 端点 / 配置路径 | 方法 | 说明 |
+| :--- | :--- | :--- |
+| `query_plugin_config.zerozone`（`GET` / `POST /api/system_config/general`） | `GET` / `POST` | 配置字段：`api_key`（0.zone API Key）、`page_size`（`1–100`，默认 `100`）、`max_page`（`1–100`，默认 `3`）、`enable_site`（布尔值，默认 `true`，开启后额外融合 `site` 站点模块与 TLS 证书 SAN）、`enable`（布尔值，默认 `false`） |
+| `/api/system_config/test_zerozone` | `POST` | 轻量探测零零信安 API Key 连通性并返回今日配额概况；请求体可选传入 `{"api_key": "<key>"}`，留空时自动回退使用已保存的 `query_plugin_config.zerozone.api_key` |
+
+- **请求路由与配额消耗**：`POST /api/system_config/test_zerozone` 经 `intel` 代理域向 `https://0.zone/api/data/` 发起 `pagesize=1` 的轻量探测（仅消耗 1 次 `domain` 查询额度）；成功返回 `code: 200` 及 `data`（含 `ok: true`、`quota.domain`、`quota.site`、`today_api_search_count`），鉴权失败或上游异常返回 `code: 400` 并在错误文案中对 API Key 做脱敏处理。
+- **采集口径与平滑演进**：插件运行期通过 `domain` 模块（`url=$.<target>`）与可选 `site` 模块（`url==<target>`，提取 `url`、`redirect_url`、`hostname`、`ssl_hostname` 及证书 CN/SAN）双源融合并严格按点分边界过滤目标子域名；存量环境升级时由 `arlupdate.py` 一次性幂等补齐 `query_plugin_config.zerozone` 默认结构且不覆盖既有插件配置。

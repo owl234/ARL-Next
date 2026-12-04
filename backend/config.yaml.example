@@ -73,6 +73,12 @@ QUERY_PLUGIN:
   chaos:
     api_key: ""
     enable: false
+  zerozone: # 零零信安 https://0.zone/
+    api_key: ""
+    page_size: 100
+    max_page: 3
+    enable_site: true
+    enable: false
 
 
 #*** 监控任务消息推送配置 ****
