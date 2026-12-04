@@ -211,7 +211,8 @@ def test_plan_release_stable_prerelease_dispatch_and_validation():
     })
     assert stable["enable_acr"] == "true"
     assert stable["enable_dockerhub"] == "true"
-    assert stable["enable_official"] == "true"
+    # Tag pushes never re-mirror official base images, keeping their ACR digests stable
+    assert stable["enable_official"] == "false"
     assert stable["is_prerelease"] == "false"
     assert stable["tags_csv"] == "v1.4.6,latest"
     assert stable["dockerhub_prefix"] == "docker.io/owl234"
@@ -263,6 +264,34 @@ def test_plan_release_stable_prerelease_dispatch_and_validation():
     assert manual["build_web_worker"] == "false"
     assert manual["build_puppeteer"] == "false"
     assert manual["tags_csv"] == "test-smoke"
+    assert manual["enable_official"] == "false"
+
+    # 4b. Official base images are mirrored only when explicitly requested with ACR enabled
+    mirror_env = {
+        **base_env,
+        "GITHUB_EVENT_NAME": "workflow_dispatch",
+        "GITHUB_REF": "refs/heads/main",
+        "GITHUB_REF_NAME": "main",
+        "INPUT_PUSH_DOCKERHUB": "false",
+    }
+    mirror_requested = plan_mod.compute_plan({
+        **mirror_env,
+        "INPUT_PUSH_ACR": "true",
+        "INPUT_PUSH_OFFICIAL_IMAGES": "true",
+    })
+    assert mirror_requested["enable_official"] == "true"
+    mirror_not_requested = plan_mod.compute_plan({
+        **mirror_env,
+        "INPUT_PUSH_ACR": "true",
+        "INPUT_PUSH_OFFICIAL_IMAGES": "false",
+    })
+    assert mirror_not_requested["enable_official"] == "false"
+    mirror_without_acr = plan_mod.compute_plan({
+        **mirror_env,
+        "INPUT_PUSH_ACR": "false",
+        "INPUT_PUSH_OFFICIAL_IMAGES": "true",
+    })
+    assert mirror_without_acr["enable_official"] == "false"
 
     # 5. Missing secret for enabled registry fails fast
     with pytest.raises(ValueError, match="DOCKERHUB_USERNAME"):

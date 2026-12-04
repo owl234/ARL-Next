@@ -131,7 +131,11 @@ def compute_plan(env: dict[str, str]) -> dict[str, str]:
         enable_acr = _as_bool(env.get("VAR_ENABLE_ACR_BUILD"))
         enable_dockerhub = _as_bool(env.get("VAR_ENABLE_DOCKERHUB_BUILD"))
         enable_any = enable_acr or enable_dockerhub
-        enable_official = enable_acr
+        # Official base images (mongo/rabbitmq/autoheal) are mirrored only on a manual
+        # workflow_dispatch with push_official_images=true. They use floating upstream tags,
+        # so re-mirroring on every release changes their ACR digest and makes Compose
+        # recreate the MongoDB/RabbitMQ/autoheal containers on the next one-click update.
+        enable_official = False
         selected_services = set(ALL_SERVICES) if enable_any else set()
 
         if STABLE_SEMVER_RE.match(ref_name):
