@@ -439,6 +439,42 @@ def build_task_options_summary(task_options):
     return summary
 
 
+# 允许在任务结束后针对同一任务记录追加执行的后续操作（如同步资产、更新资产）。
+# 这类消息与任务记录上保存的扫描 celery_id 本来就不同，不参与过期投递校验。
+ALLOW_AFTER_DONE_ACTIONS = (
+    CeleryAction.DOMAIN_TASK_SYNC_TASK,
+    CeleryAction.ASSET_SITE_UPDATE,
+    CeleryAction.ASSET_WIH_UPDATE,
+    CeleryAction.ADD_ASSET_SITE_TASK,
+)
+
+# 不对应真实 Celery 消息的 celery_id 占位值
+PLACEHOLDER_CELERY_IDS = ("celery_id_placeholder", "fake_celery_id")
+
+
+def _current_celery_request_id():
+    try:
+        if not current_task:
+            return ""
+        return str(current_task.request.id or "")
+    except Exception:
+        return ""
+
+
+def is_superseded_delivery(item, action, current_celery_id):
+    """
+    判断当前消息是否为同一任务记录的过期投递。
+    派发方写库后才回写 celery_id，Worker 可能先于回写开始执行，因此记录上没有 celery_id 时放行；
+    Worker 重启后 RabbitMQ 重新投递的是同一条消息，celery_id 相同，也会放行。
+    """
+    if action in ALLOW_AFTER_DONE_ACTIONS or not current_celery_id:
+        return False
+    recorded = str(item.get("celery_id") or "")
+    if not recorded or recorded in PLACEHOLDER_CELERY_IDS:
+        return False
+    return recorded != current_celery_id
+
+
 def _run_task_with_managed_signal(options):
     action = options.get("celery_action")
     data = options.get("data")
@@ -480,16 +516,17 @@ def _run_task_with_managed_signal(options):
                 item = utils.conn_db('github_task').find_one({"_id": ObjectId(task_id)})
                 
             if item and item.get("status") in [TaskStatus.STOP, TaskStatus.ERROR, TaskStatus.DONE]:
-                # 允许在任务完成后执行的后续操作（如同步资产、更新资产）
-                allow_after_done = [
-                    CeleryAction.DOMAIN_TASK_SYNC_TASK,
-                    CeleryAction.ASSET_SITE_UPDATE,
-                    CeleryAction.ASSET_WIH_UPDATE,
-                    CeleryAction.ADD_ASSET_SITE_TASK
-                ]
-                if action not in allow_after_done:
+                if action not in ALLOW_AFTER_DONE_ACTIONS:
                     logger.info(f"Task {task_id} has been stopped or ended manually, skip execution")
                     return
+            # 任务记录已绑定其他 celery_id 时，当前消息是被替换的旧投递，跳过以免同一任务重复扫描
+            current_celery_id = _current_celery_request_id()
+            if item and is_superseded_delivery(item, action, current_celery_id):
+                logger.warning(
+                    f"Task {task_id} is bound to celery_id {item.get('celery_id')}, "
+                    f"skip superseded delivery {current_celery_id}"
+                )
+                return
             # 如果任务被系统中断后重试，清除上次产生的残余数据
             if action in [CeleryAction.DOMAIN_TASK, CeleryAction.IP_TASK, CeleryAction.RUN_RISK_CRUISING, CeleryAction.FOFA_TASK]:
                 utils.clean_task_data(task_id)

@@ -178,6 +178,9 @@ services:
     <<: *default-logging
     image: ${ARL_RABBITMQ_IMAGE:-crpi-laul1izptqrf0tkf.cn-beijing.personal.cr.aliyuncs.com/owl234-arl-prod/rabbitmq:3-alpine}
     container_name: arl-rabbitmq-prod
+    # RabbitMQ 按节点名（rabbit@主机名）存放持久化数据。不固定主机名时默认取容器 ID，
+    # 容器一旦因镜像或配置变化被重建，就会换成新的空节点，此前排队的消息全部丢失。
+    hostname: arl-rabbitmq
     restart: always
     mem_reservation: 128m
     oom_score_adj: -500

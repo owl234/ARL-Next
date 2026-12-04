@@ -211,6 +211,7 @@ Open "Task Management" → click "Asset Recon Tasks" to switch views → "New re
 
 - Prefer idle windows: triggering an update from "System Settings → System Ops → Updates & Version" (button labeled "One-Click System Update") restarts background Workers and interrupts running scan tasks.
 - Data compatibility: upgrades run incremental migrations and backfill missing fields without overwriting saved config; persistent volume names stay unchanged.
+- Queued tasks and the RabbitMQ node name: `docker-compose.prod.yml` now pins the RabbitMQ hostname to `arl-rabbitmq`, so queued messages survive when the container is recreated after an image or config change. On an existing deployment, the first upgrade to a version with this setting still changes the RabbitMQ node name once, and messages of tasks that are still queued at that moment are lost; let queued tasks finish or stop them before upgrading. The scheduler periodically reconciles queued tasks: a task whose message no longer exists is marked as "Failed" with the reason "queued message lost" (排队消息丢失), usually about 10 minutes after the Worker starts. Re-run it from the task list; such tasks never started, so nothing is scanned twice.
 
 ---
 

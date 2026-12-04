@@ -695,7 +695,262 @@ def cleanup_zombie_tasks(window_seconds=1800):
         logger.info(f"Successfully converged {converged_count} zombie tasks to ERROR.")
 
     return converged_count
-        
+
+
+# 排队任务对账：回收 RabbitMQ 中已没有对应消息的 waiting 任务。
+# 创建或最近心跳不足该时长的排队任务不参与判定，避开刚写库、消息还在投递中的任务。
+ORPHAN_WAITING_GRACE_SECONDS = 600
+# 同一任务需在间隔至少该时长的两轮巡检中都被判定为孤儿才收敛，过滤 Worker 重启等瞬时状态。
+ORPHAN_WAITING_CONFIRM_SECONDS = 300
+ORPHAN_WAITING_INTERVAL_SECONDS = 300
+ORPHAN_WAITING_SCAN_LIMIT = 500
+ORPHAN_WAITING_END_REASON = "排队消息丢失"
+ORPHAN_WAITING_ERROR_MSG = (
+    "消息队列中已没有该任务的排队消息（常见于 RabbitMQ 容器重建后节点数据重置），"
+    "任务从未开始执行，已由看门狗标记为异常失败，请在任务列表中重新运行"
+)
+
+# 各任务集合对应的 Celery 队列：只有这些队列都没有待投递消息、且所有消费者都响应了巡检时，
+# 才能确认某条 waiting 任务的消息已不存在。
+ORPHAN_WAITING_TARGETS = (
+    ("task", (CeleryRoutingKey.ASSET_TASK, CeleryRoutingKey.ASSET_TASK_HEAVY, CeleryRoutingKey.ASSET_TASK_LIGHT)),
+    ("github_task", (CeleryRoutingKey.GITHUB_TASK,)),
+)
+
+# (集合名, 任务 ID) -> 首次被判定为孤儿的时间戳，仅保存在调度器进程内存中
+_orphan_waiting_suspects = {}
+
+
+def _is_amqp_not_found(exc):
+    return (
+        getattr(exc, "reply_code", None) == 404
+        or getattr(exc, "code", None) == 404
+        or exc.__class__.__name__ == "NotFound"
+    )
+
+
+def _probe_queue_depths(celery_app, queues):
+    """
+    被动声明队列，返回 {队列名: (待投递消息数, 消费者数)}。
+    队列不存在时视为 (0, 0)；其余任何失败返回 None，表示本轮无法判定。
+    """
+    depths = {}
+    try:
+        with celery_app.connection_or_acquire() as broker_conn:
+            for queue in queues:
+                # 被动声明不存在的队列会关闭所在 channel，因此每个队列单独开 channel
+                channel = broker_conn.channel()
+                try:
+                    _, ready, consumers = channel.queue_declare(queue=queue, passive=True)
+                    depths[queue] = (int(ready or 0), int(consumers or 0))
+                except Exception as exc:
+                    if not _is_amqp_not_found(exc):
+                        raise
+                    depths[queue] = (0, 0)
+                finally:
+                    try:
+                        channel.close()
+                    except Exception:
+                        pass
+    except Exception as e:
+        logger.warning(f"Orphan waiting reconcile: failed to probe broker queues: {e}")
+        return None
+    return depths
+
+
+def _collect_request_refs(entry, held_ids, held_texts):
+    """从 inspect 返回的请求信息中提取 celery_id 与业务任务 ID。"""
+    if not isinstance(entry, dict):
+        return
+    request = entry.get("request") if isinstance(entry.get("request"), dict) else entry
+    if request.get("id"):
+        held_ids.add(str(request["id"]))
+    kwargs = request.get("kwargs")
+    if isinstance(kwargs, dict):
+        options = kwargs.get("options")
+        data = options.get("data") if isinstance(options, dict) else None
+        if isinstance(data, dict) and data.get("task_id"):
+            held_ids.add(str(data["task_id"]))
+    elif kwargs:
+        # 以 safe 模式返回时 kwargs 是字符串表示，退化为文本包含匹配
+        held_texts.append(str(kwargs))
+
+
+def _inspect_held_requests(celery_app):
+    """
+    汇总所有响应巡检的 Worker 当前持有的任务（执行中、已预取、ETA 等待）及其消费的队列。
+    任一巡检没有收到任何 Worker 响应时返回 None。
+    """
+    try:
+        inspector = celery_app.control.inspect(timeout=5.0)
+        replies = [inspector.active(), inspector.reserved(), inspector.scheduled()]
+        queue_map = inspector.active_queues()
+    except Exception as e:
+        logger.warning(f"Orphan waiting reconcile: celery inspect failed: {e}")
+        return None
+    if not all(isinstance(r, dict) and r for r in replies + [queue_map]):
+        return None
+
+    held_ids = set()
+    held_texts = []
+    for reply in replies:
+        for entries in reply.values():
+            if isinstance(entries, list):
+                for entry in entries:
+                    _collect_request_refs(entry, held_ids, held_texts)
+
+    queue_consumers = {}
+    for queues in queue_map.values():
+        if not isinstance(queues, list):
+            continue
+        for q in queues:
+            name = q.get("name") if isinstance(q, dict) else None
+            if name:
+                queue_consumers[name] = queue_consumers.get(name, 0) + 1
+
+    return {"ids": held_ids, "texts": held_texts, "queue_consumers": queue_consumers}
+
+
+def _is_request_held(doc, held):
+    task_id = str(doc.get("_id"))
+    celery_id = str(doc.get("celery_id") or "")
+    if task_id in held["ids"] or (celery_id and celery_id in held["ids"]):
+        return True
+    return any(task_id in text for text in held["texts"])
+
+
+def _converge_orphan_waiting_task(col_name, doc):
+    """把确认的孤儿排队任务置为异常失败；任务在判定期间被领取或重新派发时放弃收敛。"""
+    task_id = str(doc["_id"])
+    curr_date = utils.curr_date()
+    res = conn(col_name).update_one(
+        {
+            "_id": doc["_id"],
+            "status": TaskStatus.WAITING,
+            "celery_id": doc.get("celery_id"),
+            "worker_boot_id": doc.get("worker_boot_id"),
+        },
+        {"$set": {
+            "status": TaskStatus.ERROR,
+            "end_time": curr_date,
+            "end_reason": ORPHAN_WAITING_END_REASON,
+            "error_msg": ORPHAN_WAITING_ERROR_MSG,
+        }}
+    )
+    if getattr(res, "modified_count", 0) != 1:
+        return False
+
+    logger.warning(
+        f"Converged orphan waiting task in {col_name}: {task_id}, celery_id: {doc.get('celery_id')}"
+    )
+    try:
+        conn('syslog').insert_one({
+            "task_id": task_id,
+            "message": f"【⚠️ 排队消息丢失】{ORPHAN_WAITING_ERROR_MSG}。",
+            "level": "ERROR",
+            "time": curr_date,
+            "timestamp": int(time.time())
+        })
+    except Exception as log_ex:
+        logger.warning(f"Failed to write orphan waiting syslog for task {task_id}: {log_ex}")
+
+    # 与僵尸任务收敛一致：监控任务收敛后让所属调度在 60 秒后重新派发，不必等满一个周期
+    scheduler_id = (doc.get("options") or {}).get("scheduler_id") if col_name == "task" else None
+    if doc.get("task_tag") == TaskTag.MONITOR and scheduler_id and ObjectId.is_valid(str(scheduler_id)):
+        try:
+            conn('scheduler').update_one(
+                {"_id": ObjectId(str(scheduler_id)), "status": SchedulerStatus.RUNNING},
+                {"$set": {"next_run_time": int(time.time()) + 60}}
+            )
+        except Exception as e:
+            logger.error(f"Failed to reschedule monitor job {scheduler_id}: {e}")
+    return True
+
+
+def reconcile_orphan_waiting_tasks(now=None, celery_app=None):
+    """
+    🛡️【排队任务对账】回收 RabbitMQ 中已没有对应消息的 waiting 任务（task、github_task）。
+
+    RabbitMQ 容器重建后节点数据会重置，此前排队的消息随之丢失，而任务记录仍停在 waiting，
+    僵尸任务收敛不处理 waiting，监控防重叠检查也会一直把它当作进行中。判定条件全部满足才收敛：
+    1. 任务创建（或最近一次心跳）距今超过 ORPHAN_WAITING_GRACE_SECONDS；
+    2. 该集合对应的队列都没有待投递消息，且队列消费者数与响应巡检的 Worker 数一致
+       （没有 Worker 响应巡检时，要求这些队列没有任何消费者）；
+    3. 没有任何 Worker 持有该任务（执行中、已预取或 ETA 等待）；
+    4. 以上条件在间隔至少 ORPHAN_WAITING_CONFIRM_SECONDS 的两轮巡检中都成立。
+    收敛方式为置为异常失败并写明原因，由用户重新运行，不自动重新投递，避免重复扫描。
+    """
+    now = time.time() if now is None else now
+
+    candidates = []
+    for col_name, queues in ORPHAN_WAITING_TARGETS:
+        docs = []
+        try:
+            cursor = conn(col_name).find({"status": TaskStatus.WAITING}).sort("_id", 1).limit(ORPHAN_WAITING_SCAN_LIMIT)
+            for doc in cursor:
+                latest_act = _get_task_latest_activity(doc)
+                if latest_act is not None and now - latest_act >= ORPHAN_WAITING_GRACE_SECONDS:
+                    docs.append(doc)
+        except Exception as e:
+            logger.warning(f"Orphan waiting reconcile: failed to query {col_name}: {e}")
+        if docs:
+            candidates.append((col_name, queues, docs))
+
+    if not candidates:
+        _orphan_waiting_suspects.clear()
+        return 0
+
+    if celery_app is None:
+        from app.celerytask import celery as celery_app
+
+    all_queues = sorted({q for _, queues, _ in candidates for q in queues})
+    depths = _probe_queue_depths(celery_app, all_queues)
+    held = None
+    if depths is not None and any(
+        all(depths[q][0] == 0 for q in queues) for _, queues, _ in candidates
+    ):
+        held = _inspect_held_requests(celery_app)
+
+    still_suspected = set()
+    converged = 0
+    for col_name, queues, docs in candidates:
+        if depths is None:
+            continue
+        if any(depths[q][0] > 0 for q in queues):
+            continue
+        # 没有 Worker 响应巡检时按空集处理，下面的消费者数核对会要求这些队列没有任何消费者
+        col_held = held or {"ids": set(), "texts": [], "queue_consumers": {}}
+        if any(depths[q][1] != col_held["queue_consumers"].get(q, 0) for q in queues):
+            logger.info(f"Orphan waiting reconcile: not every consumer of {col_name} queues answered inspect, skip")
+            continue
+
+        for doc in docs:
+            key = (col_name, str(doc["_id"]))
+            if _is_request_held(doc, col_held):
+                continue
+            first_seen = _orphan_waiting_suspects.get(key)
+            if first_seen is None:
+                _orphan_waiting_suspects[key] = now
+                still_suspected.add(key)
+                continue
+            if now - first_seen < ORPHAN_WAITING_CONFIRM_SECONDS:
+                still_suspected.add(key)
+                continue
+            try:
+                if _converge_orphan_waiting_task(col_name, doc):
+                    converged += 1
+            except Exception as e:
+                logger.error(f"Failed to converge orphan waiting task {key}: {e}")
+
+    for key in list(_orphan_waiting_suspects):
+        if key not in still_suspected:
+            _orphan_waiting_suspects.pop(key, None)
+
+    if converged:
+        logger.info(f"Converged {converged} orphan waiting tasks to ERROR.")
+    return converged
+
+
 def reconcile_worker_concurrency():
     """
     巡检并自动对齐 Celery Worker 运行时进程池与数据库中保存的目标并发配置：
@@ -826,9 +1081,15 @@ def run_forever():
     cleanup_zombie_tasks()
     # 启动时清理孤儿临时文件
     cleanup_orphan_tmp_files()
+    # 启动时做一轮排队任务对账（首轮只记录疑似孤儿，下一轮确认后才收敛）
+    try:
+        reconcile_orphan_waiting_tasks()
+    except Exception as rec_err:
+        logger.warning(f"reconcile_orphan_waiting_tasks startup error: {rec_err}")
     
     last_tmp_clean = time.time()
     last_zombie_clean = time.time()
+    last_orphan_waiting_reconcile = time.time()
 
     while True:
         # Threat Intelligence (CVE/Tools/Hackers) 异步解耦任务调度
@@ -862,6 +1123,14 @@ def run_forever():
         if curr_time - last_zombie_clean > 600:
             cleanup_zombie_tasks(window_seconds=1800)
             last_zombie_clean = curr_time
+
+        # 每 5 分钟对账一次排队任务，回收消息已丢失的 waiting 任务
+        if curr_time - last_orphan_waiting_reconcile > ORPHAN_WAITING_INTERVAL_SECONDS:
+            try:
+                reconcile_orphan_waiting_tasks()
+            except Exception as rec_err:
+                logger.warning(f"reconcile_orphan_waiting_tasks tick error: {rec_err}")
+            last_orphan_waiting_reconcile = curr_time
 
         # logger.debug(time.time())
         # sleep 时间不能超过60S，Github 里的任务可能运行不了。
