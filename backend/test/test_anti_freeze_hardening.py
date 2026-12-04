@@ -1,8 +1,12 @@
 import os
+import pty
 import re
+import select
 import shutil
+import signal
 import stat
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -347,3 +351,318 @@ exit 0
     )
     assert proc_miss.returncode == 0, proc_miss.stdout + proc_miss.stderr
     assert "优雅跳过" in proc_miss.stdout
+
+
+def test_run_cmd_with_timeout_foreground_probing_and_no_sigttou_in_pty(tmp_path):
+    """验证 run_cmd_with_timeout 的参数能力探测、</dev/null 切断 stdin 以及真实 PTY 下规避 SIGTTOU 死锁。"""
+    # 场景 1：支持 --foreground 与 -k 的 timeout（GNU coreutils / Ubuntu 26.04 rust-coreutils）
+    bin_modern = tmp_path / "bin_modern"
+    bin_modern.mkdir()
+    modern_log = tmp_path / "modern_timeout.log"
+    _write_exec(
+        bin_modern / "timeout",
+        f"""#!/bin/bash
+printf '%s\\n' "$*" >> {str(modern_log)!r}
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --foreground) shift ;;
+        -k) shift 2 ;;
+        *) break ;;
+    esac
+done
+shift # duration
+exec "$@"
+""",
+    )
+    proc_modern = _run_start_prod_funcs(
+        tmp_path,
+        ["run_cmd_with_timeout"],
+        """
+run_cmd_with_timeout 12 sh -c 'if [ -t 0 ]; then echo STDIN_IS_TTY; exit 2; fi; echo OK_MODERN'
+""",
+        bin_dir=bin_modern,
+    )
+    assert proc_modern.returncode == 0, proc_modern.stdout + proc_modern.stderr
+    assert "OK_MODERN" in proc_modern.stdout
+    modern_calls = modern_log.read_text(encoding="utf-8").splitlines()
+    assert any(line.startswith("--foreground -k 5 12 sh -c") for line in modern_calls), modern_calls
+
+    # 场景 2：极简 BusyBox timeout（不支持 --foreground 与 -k），自动降级不触发 set -e
+    bin_busybox = tmp_path / "bin_busybox"
+    bin_busybox.mkdir()
+    busybox_log = tmp_path / "busybox_timeout.log"
+    _write_exec(
+        bin_busybox / "timeout",
+        f"""#!/bin/bash
+printf '%s\\n' "$*" >> {str(busybox_log)!r}
+case "$1" in
+    --foreground|-k) exit 125 ;;
+esac
+shift # duration
+exec "$@"
+""",
+    )
+    proc_bb = _run_start_prod_funcs(
+        tmp_path,
+        ["run_cmd_with_timeout"],
+        "run_cmd_with_timeout 9 sh -c 'echo OK_BUSYBOX'",
+        bin_dir=bin_busybox,
+    )
+    assert proc_bb.returncode == 0, proc_bb.stdout + proc_bb.stderr
+    assert "OK_BUSYBOX" in proc_bb.stdout
+    bb_calls = busybox_log.read_text(encoding="utf-8").splitlines()
+    assert any(line == "9 sh -c echo OK_BUSYBOX" for line in bb_calls), bb_calls
+
+    # 场景 3：真实 PTY 回归——模拟 Ubuntu 26.04 rust-coreutils timeout 行为
+    # 若未传 --foreground，则调用 setpgid(0,0) 且不忽略 SIGTTOU，子进程操作 /dev/tty 将触发 SIGTTOU 挂起；
+    # 传入 --foreground 后留在前台进程组，子进程操作 /dev/tty 必须立即完成。
+    bin_uutils = tmp_path / "bin_uutils"
+    bin_uutils.mkdir()
+    _write_exec(
+        bin_uutils / "timeout",
+        """#!/usr/bin/env python3
+import os, sys
+args = sys.argv[1:]
+fg = False
+while args:
+    if args[0] == "--foreground":
+        fg = True
+        args.pop(0)
+    elif args[0] == "-k":
+        args = args[2:]
+    else:
+        break
+_dur = args.pop(0)
+if not fg:
+    os.setpgid(0, 0)
+os.execvp(args[0], args)
+""",
+    )
+    extracted = _extract_bash_functions(START_PROD.read_text(encoding="utf-8"), ["run_cmd_with_timeout"])
+    tty_script = f"""#!/bin/bash
+set -e
+{extracted}
+run_cmd_with_timeout 5 python3 -c "import os, termios; fd=os.open('/dev/tty', os.O_RDWR); termios.tcsetattr(fd, termios.TCSANOW, termios.tcgetattr(fd)); os.close(fd); print('PTY_NO_SIGTTOU_OK')"
+"""
+    env = os.environ.copy()
+    env["PATH"] = f"{bin_uutils}:{env.get('PATH', '/usr/bin:/bin')}"
+
+    master, slave = pty.openpty()
+    proc_pty = subprocess.Popen(
+        ["bash", "-c", tty_script],
+        stdin=slave,
+        stdout=slave,
+        stderr=slave,
+        env=env,
+        preexec_fn=os.setsid,
+        close_fds=True,
+    )
+    os.close(slave)
+    output = b""
+    deadline = time.monotonic() + 8.0
+    try:
+        while time.monotonic() < deadline:
+            r, _, _ = select.select([master], [], [], 0.1)
+            if r:
+                try:
+                    chunk = os.read(master, 4096)
+                    if chunk:
+                        output += chunk
+                except OSError:
+                    break
+            if proc_pty.poll() is not None:
+                break
+        rc = proc_pty.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc_pty.pid, signal.SIGKILL)
+        proc_pty.wait(timeout=2)
+        pytest.fail(f"run_cmd_with_timeout 在真实 PTY 中发生 SIGTTOU 挂起，输出: {output!r}")
+    finally:
+        os.close(master)
+
+    assert rc == 0, output.decode("utf-8", errors="replace")
+    assert b"PTY_NO_SIGTTOU_OK" in output
+
+
+def test_configure_earlyoom_guard_apt_noninteractive_and_needrestart_suspended(tmp_path):
+    """验证 apt-get 安装 earlyoom 时严格传入非交互与 needrestart 暂停变量，且切断 TTY stdin。"""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    apt_log = tmp_path / "apt.log"
+    earlyoom_bin = bin_dir / "earlyoom"
+
+    _write_exec(bin_dir / "systemctl", "#!/bin/bash\nexit 0\n")
+    _write_exec(
+        bin_dir / "apt-get",
+        f"""#!/bin/bash
+printf 'ARGS=%s | DF=%s | NRS=%s | NRM=%s | TTY=%s\\n' \
+    "$*" "${{DEBIAN_FRONTEND:-}}" "${{NEEDRESTART_SUSPEND:-}}" "${{NEEDRESTART_MODE:-}}" \
+    "$([ -t 0 ] && echo yes || echo no)" >> {str(apt_log)!r}
+case "$*" in
+    *" install "*)
+        printf '#!/bin/bash\\nexit 0\\n' > {str(earlyoom_bin)!r}
+        chmod +x {str(earlyoom_bin)!r}
+        ;;
+esac
+exit 0
+""",
+    )
+    default_dir = tmp_path / "etc_default"
+    default_dir.mkdir()
+    run_systemd = tmp_path / "run_systemd"
+    run_systemd.mkdir()
+
+    proc = _run_start_prod_funcs(
+        tmp_path,
+        ["run_cmd_with_timeout", "detect_os_and_pkg_manager", "configure_earlyoom_guard"],
+        "configure_earlyoom_guard",
+        bin_dir=bin_dir,
+        isolated_path=True,
+        env_extra={
+            "ARL_SYSTEMD_RUN_DIR": str(run_systemd),
+            "ARL_EARLYOOM_DEFAULT_DIR": str(default_dir),
+            "ARL_EARLYOOM_SYSCONFIG_DIR": str(tmp_path / "no_sysconfig"),
+        },
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert (default_dir / "earlyoom").is_file()
+    records = apt_log.read_text(encoding="utf-8").splitlines()
+    install_lines = [line for line in records if " install " in line]
+    assert len(install_lines) == 1, records
+    line = install_lines[0]
+    assert "DPkg::Lock::Timeout=30" in line
+    assert "DF=noninteractive" in line
+    assert "NRS=1" in line
+    assert "NRM=l" in line
+    assert "TTY=no" in line
+    assert "--force-confdef" in line and "--force-confold" in line
+
+
+def test_check_and_install_compose_ubuntu_v2_and_binary_fallback(tmp_path):
+    """验证 Ubuntu 默认源 docker-compose-v2 自动选择与无包时独立二进制兜底，均不因 set -e 中断。"""
+    # 场景 1：Ubuntu 默认源仅有 docker-compose-v2，无 docker-compose-plugin
+    bin_v2 = tmp_path / "bin_v2"
+    bin_v2.mkdir()
+    apt_log = tmp_path / "apt_compose.log"
+    compose_ready = tmp_path / "compose_v2_installed"
+    _write_exec(bin_v2 / "sleep", "#!/bin/bash\nexit 0\n")
+    _write_exec(
+        bin_v2 / "docker",
+        f"""#!/bin/bash
+if [ "$1" = "compose" ] && [ "$2" = "version" ]; then
+    if [ -f {str(compose_ready)!r} ]; then
+        echo "Docker Compose version 2.40.3"
+        exit 0
+    fi
+    exit 1
+fi
+exit 0
+""",
+    )
+    _write_exec(
+        bin_v2 / "apt-cache",
+        """#!/bin/bash
+if [ "$1" = "policy" ] && [ "$2" = "docker-compose-v2" ]; then
+    echo "docker-compose-v2:"
+    echo "  Installed: (none)"
+    echo "  Candidate: 2.40.3+ds1-0ubuntu1"
+    exit 0
+fi
+exit 0
+""",
+    )
+    _write_exec(
+        bin_v2 / "apt-get",
+        f"""#!/bin/bash
+printf 'ARGS=%s | DF=%s | NRS=%s | NRM=%s\\n' \
+    "$*" "${{DEBIAN_FRONTEND:-}}" "${{NEEDRESTART_SUSPEND:-}}" "${{NEEDRESTART_MODE:-}}" >> {str(apt_log)!r}
+case "$*" in
+    *docker-compose-v2*)
+        touch {str(compose_ready)!r}
+        exit 0
+        ;;
+esac
+exit 100
+""",
+    )
+
+    step_log = Path("/tmp/arl_deploy_step.log")
+    existed_before = step_log.exists()
+    try:
+        proc_v2 = _run_start_prod_funcs(
+            tmp_path,
+            ["run_with_spinner", "detect_os_and_pkg_manager", "check_and_install_compose"],
+            "check_and_install_compose",
+            bin_dir=bin_v2,
+        )
+    finally:
+        if not existed_before and step_log.exists():
+            step_log.unlink()
+
+    assert proc_v2.returncode == 0, proc_v2.stdout + proc_v2.stderr
+    assert "Docker Compose 插件安装成功" in proc_v2.stdout
+    apt_lines = apt_log.read_text(encoding="utf-8").splitlines()
+    assert len(apt_lines) == 1, apt_lines
+    assert "docker-compose-v2" in apt_lines[0]
+    assert "DPkg::Lock::Timeout=60" in apt_lines[0]
+    assert "DF=noninteractive" in apt_lines[0]
+    assert "NRS=1" in apt_lines[0]
+    assert "NRM=l" in apt_lines[0]
+
+    # 场景 2：apt 源缺失两个包时自动穿透至独立二进制下载兜底，不在 set -e 下提前中断
+    bin_fb = tmp_path / "bin_fb"
+    bin_fb.mkdir()
+    plugin_dir = tmp_path / "cli-plugins"
+    bin_link_dir = tmp_path / "local-bin"
+    bin_link_dir.mkdir()
+    _write_exec(bin_fb / "sleep", "#!/bin/bash\nexit 0\n")
+    _write_exec(
+        bin_fb / "docker",
+        f"""#!/bin/bash
+if [ "$1" = "compose" ] && [ "$2" = "version" ]; then
+    if [ -x {str(plugin_dir / "docker-compose")!r} ]; then
+        echo "Docker Compose version v2.20.2"
+        exit 0
+    fi
+    exit 1
+fi
+exit 0
+""",
+    )
+    _write_exec(bin_fb / "apt-cache", "#!/bin/bash\nexit 0\n")
+    _write_exec(bin_fb / "apt-get", "#!/bin/bash\nexit 100\n")
+    _write_exec(
+        bin_fb / "curl",
+        """#!/bin/bash
+out=""
+while [ $# -gt 0 ]; do
+    if [ "$1" = "-o" ]; then
+        out="$2"
+        shift 2
+    else
+        shift
+    fi
+done
+printf '#!/bin/bash\\necho v2.20.2\\n' > "$out"
+exit 0
+""",
+    )
+    try:
+        proc_fb = _run_start_prod_funcs(
+            tmp_path,
+            ["run_with_spinner", "detect_os_and_pkg_manager", "check_and_install_compose"],
+            "check_and_install_compose",
+            bin_dir=bin_fb,
+            env_extra={
+                "ARL_DOCKER_CLI_PLUGINS_DIR": str(plugin_dir),
+                "ARL_COMPOSE_BIN_DIR": str(bin_link_dir),
+            },
+        )
+    finally:
+        if not existed_before and step_log.exists():
+            step_log.unlink()
+
+    assert proc_fb.returncode == 0, proc_fb.stdout + proc_fb.stderr
+    assert "Docker Compose 插件安装成功" in proc_fb.stdout
+    assert (plugin_dir / "docker-compose").is_file()
+    assert (bin_link_dir / "docker-compose").is_symlink()

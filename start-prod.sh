@@ -92,8 +92,8 @@ trap 'exit 130' INT TERM
 run_with_spinner() {
     local msg="$1"
     shift
-    # 执行命令并在后台静默运行
-    "$@" > /tmp/arl_deploy_step.log 2>&1 &
+    # 执行命令并在后台静默运行（强制 </dev/null 切断交互式 stdin，防止 apt/dpkg/needrestart 触碰终端）
+    "$@" </dev/null > /tmp/arl_deploy_step.log 2>&1 &
     local pid=$!
     
     local spin='-\|/'
@@ -106,8 +106,8 @@ run_with_spinner() {
         sleep 0.1
     done
     
-    wait $pid
-    local status=$?
+    local status=0
+    wait "$pid" || status=$?
     if [ $status -eq 0 ]; then
         printf "\r  ✅ %-60s [完成]\n" "$msg"
     else
@@ -120,13 +120,37 @@ run_with_spinner() {
 }
 
 # ==================== 通用超时执行适配器 ====================
+# 兼容 GNU coreutils (CentOS 7+)、rust-coreutils/uutils (Ubuntu 26.04+) 与 BusyBox：
+# 1. 强制 </dev/null 切断交互式 stdin，避免 apt-get 等命令探测或修改控制终端；
+# 2. 优先使用 --foreground 与 -k 5：保持子进程位于前台进程组，规避 Ubuntu 26.04
+#    rust-coreutils timeout 未忽略 SIGTTOU 导致 apt-get 与 timeout 整组挂起 (T) 死锁，
+#    同时确保 Ctrl+C 可直达子进程释放 dpkg 锁。
 run_cmd_with_timeout() {
     local sec="$1"
     shift
-    if command -v timeout &>/dev/null; then
-        timeout "$sec" "$@"
+    local timeout_bin=""
+    timeout_bin=$(command -v timeout 2>/dev/null || true)
+    if [ -n "$timeout_bin" ]; then
+        if [ "${_ARL_TIMEOUT_BIN_CACHED:-}" != "$timeout_bin" ]; then
+            _ARL_TIMEOUT_BIN_CACHED="$timeout_bin"
+            if "$timeout_bin" --foreground -k 1 1 sh -c ':' </dev/null &>/dev/null; then
+                _ARL_TIMEOUT_MODE="fg_k"
+            elif "$timeout_bin" --foreground 1 sh -c ':' </dev/null &>/dev/null; then
+                _ARL_TIMEOUT_MODE="fg"
+            elif "$timeout_bin" -k 1 1 sh -c ':' </dev/null &>/dev/null; then
+                _ARL_TIMEOUT_MODE="k"
+            else
+                _ARL_TIMEOUT_MODE="basic"
+            fi
+        fi
+        case "${_ARL_TIMEOUT_MODE:-basic}" in
+            fg_k)  "$timeout_bin" --foreground -k 5 "$sec" "$@" </dev/null ;;
+            fg)    "$timeout_bin" --foreground "$sec" "$@" </dev/null ;;
+            k)     "$timeout_bin" -k 5 "$sec" "$@" </dev/null ;;
+            *)     "$timeout_bin" "$sec" "$@" </dev/null ;;
+        esac
     else
-        "$@"
+        "$@" </dev/null
     fi
 }
 
@@ -145,8 +169,8 @@ detect_os_and_pkg_manager() {
 
     if command -v apt-get &>/dev/null; then
         PKG_MANAGER="apt-get"
-        UPDATE_CMD="apt-get update -y"
-        INSTALL_CMD="apt-get install -y"
+        UPDATE_CMD="apt-get -o DPkg::Lock::Timeout=60 update -y"
+        INSTALL_CMD="apt-get -o DPkg::Lock::Timeout=60 install -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
     elif command -v yum &>/dev/null; then
         PKG_MANAGER="yum"
         UPDATE_CMD="yum makecache"
@@ -176,8 +200,8 @@ check_and_install_python3() {
     fi
 
     echo "📦 正在使用 $PKG_MANAGER 安装 python3..."
-    run_with_spinner "更新系统软件包列表" $UPDATE_CMD
-    run_with_spinner "自动安装 Python 3" $INSTALL_CMD python3
+    ( export DEBIAN_FRONTEND=noninteractive; run_with_spinner "更新系统软件包列表" $UPDATE_CMD )
+    ( export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l; run_with_spinner "自动安装 Python 3" $INSTALL_CMD python3 )
 
     if command -v python3 &>/dev/null; then
         echo "✅ Python 3 安装成功！"
@@ -223,9 +247,9 @@ check_and_install_docker() {
             docker_install_args="docker"
         fi
         if command -v curl &>/dev/null; then
-            run_with_spinner "下载并运行 Docker 安装脚本" bash -c "curl -fsSL https://get.docker.com | bash -s ${docker_install_args}" || true
+            ( export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l; run_with_spinner "下载并运行 Docker 安装脚本" bash -c "curl -fsSL https://get.docker.com | bash -s ${docker_install_args}" ) || true
         else
-            run_with_spinner "下载并运行 Docker 安装脚本" bash -c "wget -qO- https://get.docker.com | bash -s ${docker_install_args}" || true
+            ( export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l; run_with_spinner "下载并运行 Docker 安装脚本" bash -c "wget -qO- https://get.docker.com | bash -s ${docker_install_args}" ) || true
         fi
         
         # 启动并使能 Docker 服务（兼容 systemd 219：未引入 enable --now，拆分为 enable + start）
@@ -242,8 +266,8 @@ check_and_install_docker() {
         
         echo "📦 正在通过 $PKG_MANAGER 尝试安装 docker..."
         if [ "$PKG_MANAGER" = "apt-get" ]; then
-            run_with_spinner "更新系统软件包列表" $UPDATE_CMD
-            run_with_spinner "安装 Docker" $INSTALL_CMD docker.io
+            ( export DEBIAN_FRONTEND=noninteractive; run_with_spinner "更新系统软件包列表" $UPDATE_CMD )
+            ( export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l; run_with_spinner "安装 Docker" $INSTALL_CMD docker.io )
         else
             run_with_spinner "更新系统软件包列表" $UPDATE_CMD
             run_with_spinner "安装 Docker" $INSTALL_CMD docker
@@ -270,30 +294,70 @@ check_and_install_compose() {
     detect_os_and_pkg_manager
 
     if [ "$PKG_MANAGER" = "apt-get" ]; then
-        run_with_spinner "通过 apt-get 安装 docker-compose-plugin" $INSTALL_CMD docker-compose-plugin
+        local has_plugin=0
+        local has_v2=0
+        if command -v apt-cache &>/dev/null; then
+            local cand=""
+            cand=$(LC_ALL=C apt-cache policy docker-compose-plugin 2>/dev/null | awk '/Candidate:/ {print $2; exit}' || true)
+            [ -n "$cand" ] && [ "$cand" != "(none)" ] && has_plugin=1 || true
+            cand=$(LC_ALL=C apt-cache policy docker-compose-v2 2>/dev/null | awk '/Candidate:/ {print $2; exit}' || true)
+            [ -n "$cand" ] && [ "$cand" != "(none)" ] && has_v2=1 || true
+            if [ "$has_plugin" -eq 0 ] && [ "$has_v2" -eq 0 ]; then
+                ( export DEBIAN_FRONTEND=noninteractive; run_with_spinner "更新系统软件包列表" $UPDATE_CMD ) || true
+                cand=$(LC_ALL=C apt-cache policy docker-compose-plugin 2>/dev/null | awk '/Candidate:/ {print $2; exit}' || true)
+                [ -n "$cand" ] && [ "$cand" != "(none)" ] && has_plugin=1 || true
+                cand=$(LC_ALL=C apt-cache policy docker-compose-v2 2>/dev/null | awk '/Candidate:/ {print $2; exit}' || true)
+                [ -n "$cand" ] && [ "$cand" != "(none)" ] && has_v2=1 || true
+            fi
+        fi
+
+        if [ "$has_plugin" -eq 1 ]; then
+            ( export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l; run_with_spinner "通过 apt-get 安装 docker-compose-plugin" $INSTALL_CMD docker-compose-plugin ) || true
+        fi
+        if ! docker compose version &>/dev/null && [ "$has_v2" -eq 1 ]; then
+            ( export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l; run_with_spinner "通过 apt-get 安装 docker-compose-v2" $INSTALL_CMD docker-compose-v2 ) || true
+        fi
+        if ! docker compose version &>/dev/null && [ "$has_plugin" -eq 0 ] && [ "$has_v2" -eq 0 ]; then
+            ( export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l; run_with_spinner "通过 apt-get 安装 docker-compose-plugin" $INSTALL_CMD docker-compose-plugin ) || true
+            if ! docker compose version &>/dev/null; then
+                ( export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l; run_with_spinner "通过 apt-get 安装 docker-compose-v2" $INSTALL_CMD docker-compose-v2 ) || true
+            fi
+        fi
     elif [ "$PKG_MANAGER" = "yum" ] || [ "$PKG_MANAGER" = "dnf" ]; then
-        run_with_spinner "通过 $PKG_MANAGER 安装 docker-compose-plugin" $INSTALL_CMD docker-compose-plugin
-    else
-        # 兜底：如果无法通过包管理器安装，尝试从 GitHub 下载二进制包到 Docker 插件目录
-        echo "🌐 尝试从 GitHub 下载 docker-compose 独立二进制包..."
-        ARCH=$(uname -m)
-        OS=$(uname -s | tr '[:upper:]' '[:lower:]')
+        run_with_spinner "通过 $PKG_MANAGER 安装 docker-compose-plugin" $INSTALL_CMD docker-compose-plugin || true
+    fi
+
+    # 统一兜底：若包管理器未能完成安装（例如未配置 Docker CE 官方源或离线环境），尝试下载独立二进制插件
+    if ! docker compose version &>/dev/null; then
+        echo "🌐 包管理器未能安装 Compose 插件，尝试下载 docker-compose 独立二进制包..."
+        local arch os compose_url compose_tmp
+        arch=$(uname -m)
+        os=$(uname -s | tr '[:upper:]' '[:lower:]')
         if [ "${ARL_REGISTRY_SOURCE:-aliyun}" = "dockerhub" ]; then
-            COMPOSE_URL="https://github.com/docker/compose/releases/download/v2.20.2/docker-compose-${OS}-${ARCH}"
+            compose_url="https://github.com/docker/compose/releases/download/v2.20.2/docker-compose-${os}-${arch}"
         else
-            COMPOSE_URL="https://ghproxy.cn/https://github.com/docker/compose/releases/download/v2.20.2/docker-compose-${OS}-${ARCH}"
+            compose_url="https://ghproxy.cn/https://github.com/docker/compose/releases/download/v2.20.2/docker-compose-${os}-${arch}"
         fi
-        
-        mkdir -p /usr/local/lib/docker/cli-plugins
+
+        local plugin_dir="${ARL_DOCKER_CLI_PLUGINS_DIR:-/usr/local/lib/docker/cli-plugins}"
+        local bin_link_dir="${ARL_COMPOSE_BIN_DIR:-/usr/local/bin}"
+        mkdir -p "$plugin_dir"
+        compose_tmp="${plugin_dir}/docker-compose.tmp"
+        rm -f "$compose_tmp"
         if command -v curl &>/dev/null; then
-            run_with_spinner "下载 docker-compose 二进制包" curl -SL "$COMPOSE_URL" -o /usr/local/lib/docker/cli-plugins/docker-compose
+            run_with_spinner "下载 docker-compose 二进制包" curl -fsSL --connect-timeout 15 --max-time 120 "$compose_url" -o "$compose_tmp" || true
         elif command -v wget &>/dev/null; then
-            run_with_spinner "下载 docker-compose 二进制包" wget -O /usr/local/lib/docker/cli-plugins/docker-compose "$COMPOSE_URL"
+            run_with_spinner "下载 docker-compose 二进制包" wget --timeout=15 -qO "$compose_tmp" "$compose_url" || true
         fi
-        chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
-        
-        # 软链接
-        ln -sf /usr/local/lib/docker/cli-plugins/docker-compose /usr/local/bin/docker-compose
+        if [ -s "$compose_tmp" ]; then
+            chmod +x "$compose_tmp"
+            mv -f "$compose_tmp" "${plugin_dir}/docker-compose"
+            if [ -d "$bin_link_dir" ]; then
+                ln -sf "${plugin_dir}/docker-compose" "${bin_link_dir}/docker-compose" 2>/dev/null || true
+            fi
+        else
+            rm -f "$compose_tmp"
+        fi
     fi
 
     # 验证安装
@@ -661,8 +725,8 @@ configure_earlyoom_guard() {
         detect_os_and_pkg_manager
         if [ "$PKG_MANAGER" = "apt-get" ]; then
             echo "📦 正在尝试通过 apt-get 安装 earlyoom..."
-            run_cmd_with_timeout 60 apt-get update -qq &>/dev/null || true
-            run_cmd_with_timeout 120 env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq earlyoom &>/dev/null || true
+            ( export DEBIAN_FRONTEND=noninteractive; run_cmd_with_timeout 60 apt-get -o DPkg::Lock::Timeout=30 update -qq &>/dev/null ) || true
+            ( export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l; run_cmd_with_timeout 120 apt-get -o DPkg::Lock::Timeout=30 install -y -qq -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold earlyoom &>/dev/null ) || true
         elif [ "$PKG_MANAGER" = "dnf" ] || [ "$PKG_MANAGER" = "yum" ]; then
             echo "📦 正在尝试通过 ${PKG_MANAGER} 安装 earlyoom..."
             run_cmd_with_timeout 120 "$PKG_MANAGER" install -y -q earlyoom &>/dev/null || true
