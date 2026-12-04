@@ -62,6 +62,7 @@ IFS=',' read -r -a RETRY_DELAYS <<< "$RETRY_DELAYS_CSV"
 
 AUTHFILE="$(mktemp)"
 chmod 600 "$AUTHFILE"
+printf '{"auths":{}}\n' > "$AUTHFILE"
 DIGEST_TMP="$(mktemp)"
 SUMMARY_ROWS="$(mktemp)"
 trap 'rm -f "$AUTHFILE" "$DIGEST_TMP" "$SUMMARY_ROWS"' EXIT
@@ -122,6 +123,17 @@ push_registry() {
     local prefix="$3"
     local username="$4"
     local password="$5"
+
+    if [ -z "$registry_host" ] || [ -z "$prefix" ]; then
+        echo "::error::[${label}] Missing registry host or image prefix." >&2
+        for repo in "${REPOS[@]}"; do
+            for tag in "${TAGS[@]}"; do
+                printf '| %s | `%s/%s:%s` | FAILED (missing prefix) | - |\n' \
+                    "$label" "${prefix:-<empty>}" "$repo" "$tag" >> "$SUMMARY_ROWS"
+            done
+        done
+        return 1
+    fi
 
     if [ -z "$username" ] || [ -z "$password" ]; then
         echo "::error::[${label}] Missing credentials for ${registry_host}." >&2

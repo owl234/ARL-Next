@@ -146,6 +146,17 @@ def test_workflow_structure_hardening_and_rename():
             )
 
     assert "has_dockerhub_creds" in jobs["plan"]["outputs"]
+    # Never route public namespaces/prefixes via plan.outputs because GitHub Actions scrubs
+    # job outputs containing a secret substring (e.g. DOCKERHUB_USERNAME matching namespace).
+    for scrubbed_key in ("aliyun_namespace", "aliyun_prefix", "dockerhub_namespace", "dockerhub_prefix"):
+        assert scrubbed_key not in jobs["plan"]["outputs"], scrubbed_key
+
+    # push-official-images must initialize its mktemp authfile with valid JSON before skopeo login.
+    mirror_step = next(
+        s for s in jobs["push-official-images"]["steps"]
+        if "mirror official infra images" in s.get("name", "").lower()
+    )
+    assert '{"auths":{}}' in mirror_step["run"]
 
     # Verify isolated GHA build cache scopes across all 4 build jobs.
     scopes = set()
@@ -318,6 +329,18 @@ cmd="$1"
 shift
 if [ "$cmd" = "login" ]; then
     cat >/dev/null
+    auth_path=""
+    prev=""
+    for arg in "$@"; do
+        if [ "$prev" = "--authfile" ]; then
+            auth_path="$arg"
+            break
+        fi
+        prev="$arg"
+    done
+    if [ -n "$auth_path" ]; then
+        python3 -c 'import json, sys; json.load(open(sys.argv[1], encoding="utf-8"))' "$auth_path"
+    fi
     if [ "${{FAIL_LOGIN_TARGET:-}}" != "" ] && [[ "$*" == *"${{FAIL_LOGIN_TARGET}}"* ]]; then
         exit 1
     fi

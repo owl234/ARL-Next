@@ -57,11 +57,6 @@ jobs:
       is_prerelease: ${{ steps.compute.outputs.is_prerelease }}
       push_latest: ${{ steps.compute.outputs.push_latest }}
       tags_csv: ${{ steps.compute.outputs.tags_csv }}
-      aliyun_registry: ${{ steps.compute.outputs.aliyun_registry }}
-      aliyun_namespace: ${{ steps.compute.outputs.aliyun_namespace }}
-      aliyun_prefix: ${{ steps.compute.outputs.aliyun_prefix }}
-      dockerhub_namespace: ${{ steps.compute.outputs.dockerhub_namespace }}
-      dockerhub_prefix: ${{ steps.compute.outputs.dockerhub_prefix }}
       build_time: ${{ steps.compute.outputs.build_time }}
     steps:
       - name: Checkout code
@@ -96,16 +91,22 @@ jobs:
         run: bash .github/scripts/install_skopeo.sh
       - name: Mirror official infra images to Aliyun ACR
         env:
-          ALIYUN_REGISTRY: ${{ needs.plan.outputs.aliyun_registry }}
-          ALIYUN_PREFIX: ${{ needs.plan.outputs.aliyun_prefix }}
+          ALIYUN_REGISTRY: ${{ vars.ALIYUN_REGISTRY || 'crpi-laul1izptqrf0tkf.cn-beijing.personal.cr.aliyuncs.com' }}
+          ALIYUN_NAMESPACE: ${{ vars.ALIYUN_NAMESPACE || 'owl234-arl-prod' }}
           ALIYUN_REGISTRY_USER: ${{ secrets.ALIYUN_REGISTRY_USER }}
           ALIYUN_REGISTRY_PASSWORD: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
           set -euo pipefail
+          ALIYUN_REGISTRY="${ALIYUN_REGISTRY%/}"
+          ALIYUN_NAMESPACE="${ALIYUN_NAMESPACE#/}"
+          ALIYUN_NAMESPACE="${ALIYUN_NAMESPACE%/}"
+          ALIYUN_PREFIX="${ALIYUN_REGISTRY}/${ALIYUN_NAMESPACE}"
+
           AUTHFILE="$(mktemp)"
           chmod 600 "$AUTHFILE"
+          printf '{"auths":{}}\n' > "$AUTHFILE"
           trap 'rm -f "$AUTHFILE"' EXIT
 
           # Authenticate to Docker Hub if credentials exist to avoid shared-IP 429 pull limits
@@ -200,20 +201,28 @@ jobs:
           bash .github/scripts/install_skopeo.sh
       - name: Fan-out push Frontend to enabled registries
         env:
+          ALIYUN_REGISTRY: ${{ vars.ALIYUN_REGISTRY || 'crpi-laul1izptqrf0tkf.cn-beijing.personal.cr.aliyuncs.com' }}
+          ALIYUN_NAMESPACE: ${{ vars.ALIYUN_NAMESPACE || 'owl234-arl-prod' }}
+          DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE || 'owl234' }}
           ALIYUN_REGISTRY_USER: ${{ secrets.ALIYUN_REGISTRY_USER }}
           ALIYUN_REGISTRY_PASSWORD: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
+          ALIYUN_REGISTRY="${ALIYUN_REGISTRY%/}"
+          ALIYUN_NAMESPACE="${ALIYUN_NAMESPACE#/}"
+          ALIYUN_NAMESPACE="${ALIYUN_NAMESPACE%/}"
+          DOCKERHUB_NAMESPACE="${DOCKERHUB_NAMESPACE#/}"
+          DOCKERHUB_NAMESPACE="${DOCKERHUB_NAMESPACE%/}"
           bash .github/scripts/push_oci_fanout.sh \
             --oci-dir /tmp/oci-dir \
             --repos "arl-frontend" \
             --tags "${{ needs.plan.outputs.tags_csv }}" \
             --enable-acr "${{ needs.plan.outputs.enable_acr }}" \
-            --acr-registry "${{ needs.plan.outputs.aliyun_registry }}" \
-            --acr-prefix "${{ needs.plan.outputs.aliyun_prefix }}" \
+            --acr-registry "${ALIYUN_REGISTRY}" \
+            --acr-prefix "${ALIYUN_REGISTRY}/${ALIYUN_NAMESPACE}" \
             --enable-dockerhub "${{ needs.plan.outputs.enable_dockerhub }}" \
-            --dockerhub-prefix "${{ needs.plan.outputs.dockerhub_prefix }}" \
+            --dockerhub-prefix "docker.io/${DOCKERHUB_NAMESPACE}" \
             --arch amd64
 
   build-web-worker:
@@ -296,20 +305,28 @@ jobs:
           '
       - name: Fan-out push Web and Worker to enabled registries
         env:
+          ALIYUN_REGISTRY: ${{ vars.ALIYUN_REGISTRY || 'crpi-laul1izptqrf0tkf.cn-beijing.personal.cr.aliyuncs.com' }}
+          ALIYUN_NAMESPACE: ${{ vars.ALIYUN_NAMESPACE || 'owl234-arl-prod' }}
+          DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE || 'owl234' }}
           ALIYUN_REGISTRY_USER: ${{ secrets.ALIYUN_REGISTRY_USER }}
           ALIYUN_REGISTRY_PASSWORD: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
+          ALIYUN_REGISTRY="${ALIYUN_REGISTRY%/}"
+          ALIYUN_NAMESPACE="${ALIYUN_NAMESPACE#/}"
+          ALIYUN_NAMESPACE="${ALIYUN_NAMESPACE%/}"
+          DOCKERHUB_NAMESPACE="${DOCKERHUB_NAMESPACE#/}"
+          DOCKERHUB_NAMESPACE="${DOCKERHUB_NAMESPACE%/}"
           bash .github/scripts/push_oci_fanout.sh \
             --oci-dir /tmp/oci-dir \
             --repos "arl-web,arl-worker" \
             --tags "${{ needs.plan.outputs.tags_csv }}" \
             --enable-acr "${{ needs.plan.outputs.enable_acr }}" \
-            --acr-registry "${{ needs.plan.outputs.aliyun_registry }}" \
-            --acr-prefix "${{ needs.plan.outputs.aliyun_prefix }}" \
+            --acr-registry "${ALIYUN_REGISTRY}" \
+            --acr-prefix "${ALIYUN_REGISTRY}/${ALIYUN_NAMESPACE}" \
             --enable-dockerhub "${{ needs.plan.outputs.enable_dockerhub }}" \
-            --dockerhub-prefix "${{ needs.plan.outputs.dockerhub_prefix }}" \
+            --dockerhub-prefix "docker.io/${DOCKERHUB_NAMESPACE}" \
             --arch amd64
 
   build-puppeteer:
@@ -356,20 +373,28 @@ jobs:
           bash .github/scripts/install_skopeo.sh
       - name: Fan-out push Puppeteer Service to enabled registries
         env:
+          ALIYUN_REGISTRY: ${{ vars.ALIYUN_REGISTRY || 'crpi-laul1izptqrf0tkf.cn-beijing.personal.cr.aliyuncs.com' }}
+          ALIYUN_NAMESPACE: ${{ vars.ALIYUN_NAMESPACE || 'owl234-arl-prod' }}
+          DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE || 'owl234' }}
           ALIYUN_REGISTRY_USER: ${{ secrets.ALIYUN_REGISTRY_USER }}
           ALIYUN_REGISTRY_PASSWORD: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
+          ALIYUN_REGISTRY="${ALIYUN_REGISTRY%/}"
+          ALIYUN_NAMESPACE="${ALIYUN_NAMESPACE#/}"
+          ALIYUN_NAMESPACE="${ALIYUN_NAMESPACE%/}"
+          DOCKERHUB_NAMESPACE="${DOCKERHUB_NAMESPACE#/}"
+          DOCKERHUB_NAMESPACE="${DOCKERHUB_NAMESPACE%/}"
           bash .github/scripts/push_oci_fanout.sh \
             --oci-dir /tmp/oci-dir \
             --repos "arl-puppeteer" \
             --tags "${{ needs.plan.outputs.tags_csv }}" \
             --enable-acr "${{ needs.plan.outputs.enable_acr }}" \
-            --acr-registry "${{ needs.plan.outputs.aliyun_registry }}" \
-            --acr-prefix "${{ needs.plan.outputs.aliyun_prefix }}" \
+            --acr-registry "${ALIYUN_REGISTRY}" \
+            --acr-prefix "${ALIYUN_REGISTRY}/${ALIYUN_NAMESPACE}" \
             --enable-dockerhub "${{ needs.plan.outputs.enable_dockerhub }}" \
-            --dockerhub-prefix "${{ needs.plan.outputs.dockerhub_prefix }}" \
+            --dockerhub-prefix "docker.io/${DOCKERHUB_NAMESPACE}" \
             --arch amd64
 
   build-osint:
@@ -415,20 +440,28 @@ jobs:
           bash .github/scripts/install_skopeo.sh
       - name: Fan-out push OSINT Service to enabled registries
         env:
+          ALIYUN_REGISTRY: ${{ vars.ALIYUN_REGISTRY || 'crpi-laul1izptqrf0tkf.cn-beijing.personal.cr.aliyuncs.com' }}
+          ALIYUN_NAMESPACE: ${{ vars.ALIYUN_NAMESPACE || 'owl234-arl-prod' }}
+          DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE || 'owl234' }}
           ALIYUN_REGISTRY_USER: ${{ secrets.ALIYUN_REGISTRY_USER }}
           ALIYUN_REGISTRY_PASSWORD: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
+          ALIYUN_REGISTRY="${ALIYUN_REGISTRY%/}"
+          ALIYUN_NAMESPACE="${ALIYUN_NAMESPACE#/}"
+          ALIYUN_NAMESPACE="${ALIYUN_NAMESPACE%/}"
+          DOCKERHUB_NAMESPACE="${DOCKERHUB_NAMESPACE#/}"
+          DOCKERHUB_NAMESPACE="${DOCKERHUB_NAMESPACE%/}"
           bash .github/scripts/push_oci_fanout.sh \
             --oci-dir /tmp/oci-dir \
             --repos "osint-service" \
             --tags "${{ needs.plan.outputs.tags_csv }}" \
             --enable-acr "${{ needs.plan.outputs.enable_acr }}" \
-            --acr-registry "${{ needs.plan.outputs.aliyun_registry }}" \
-            --acr-prefix "${{ needs.plan.outputs.aliyun_prefix }}" \
+            --acr-registry "${ALIYUN_REGISTRY}" \
+            --acr-prefix "${ALIYUN_REGISTRY}/${ALIYUN_NAMESPACE}" \
             --enable-dockerhub "${{ needs.plan.outputs.enable_dockerhub }}" \
-            --dockerhub-prefix "${{ needs.plan.outputs.dockerhub_prefix }}" \
+            --dockerhub-prefix "docker.io/${DOCKERHUB_NAMESPACE}" \
             --arch amd64
 
   create-github-release:
