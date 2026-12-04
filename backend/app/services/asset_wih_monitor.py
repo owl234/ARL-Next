@@ -20,15 +20,36 @@ class AssetWihMonitor(object):
             raise Exception("没有找到资产组 {}".format(self.scope_id))
 
         self.scope_name = scope_data.get("name", "")
-        # 直接使用 domain_array，兼容历史数据则回退至 scope_array
-        if "domain_array" in scope_data:
-            self.scope_domains = scope_data.get("domain_array", [])
-        else:
-            scope_type = scope_data.get("scope_type", "")
-            if scope_type == "domain":
-                self.scope_domains = scope_data.get("scope_array", [])
+        self.scope_domains = self._scope_domain_array(scope_data)
 
         self.sites = asset_site.find_site_by_scope_id(self.scope_id)
+
+    @staticmethod
+    def _scope_domain_array(scope_data) -> list:
+        # 直接使用 domain_array，兼容历史数据则回退至 scope_array
+        if "domain_array" in scope_data:
+            return scope_data.get("domain_array") or []
+        if scope_data.get("scope_type", "") == "domain":
+            return scope_data.get("scope_array") or []
+        return []
+
+    def _need_domain_target_check(self) -> bool:
+        """
+        判断新增的 WIH 域名记录是否需要按资产组最新范围做目标级校验。
+        任务开始时或当前资产组有域名范围时需要校验，任务进行中被移除的根域名因此仍会被拦截；
+        两者都为空说明是 IP 类型资产组，WIH 发现的域名作为关联情报保存，与 if self.scope_domains 的原有逻辑一致。
+        """
+        if self.scope_domains:
+            return True
+        try:
+            scope_data = get_scope_by_scope_id(self.scope_id)
+        except Exception as e:
+            logger.warning("AssetWihMonitor read scope {} failed: {}".format(self.scope_id, e))
+            return True
+        if not scope_data:
+            # 资产组已被删除，交给存活校验拦截
+            return True
+        return bool(self._scope_domain_array(scope_data))
 
 
     def _batch_save_wih_results(self, wih_results) -> list:
@@ -49,6 +70,8 @@ class AssetWihMonitor(object):
 
             batch_items = wih_results[i:i + batch_size]
             bulk_operations = []
+            # 本批次遇到第一条新增域名记录时再读取资产组范围，每批最多读取一次
+            domain_target_check = None
 
             # 1. 抽取当前批次的查询条件
             or_conditions = []
@@ -82,7 +105,9 @@ class AssetWihMonitor(object):
                 else:
                     # 预过滤逻辑（黑名单、合规性检查与最新资产组范围存活校验）
                     if item.recordType == "domain":
-                        if not is_scope_target_alive(self.scope_id, item.content):
+                        if domain_target_check is None:
+                            domain_target_check = self._need_domain_target_check()
+                        if domain_target_check and not is_scope_target_alive(self.scope_id, item.content):
                             continue
                         if self.scope_domains:
                             if not domain_in_scope_domain(item.content, self.scope_domains):
