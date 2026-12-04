@@ -133,9 +133,19 @@ def test_workflow_structure_hardening_and_rename():
     }
     assert set(jobs.keys()) == expected_jobs
 
-    # Every job must have an explicit timeout guard.
+    # Every job must have an explicit timeout guard, and no job/step if: may reference secrets.*
+    # (GitHub Actions rejects the secrets context inside if: expressions at parse time).
     for name, job in jobs.items():
         assert isinstance(job.get("timeout-minutes"), int) and job["timeout-minutes"] > 0, name
+        job_if = str(job.get("if") or "")
+        assert "secrets." not in job_if, f"job {name} if: must not reference secrets.*"
+        for step in job.get("steps", []):
+            step_if = str(step.get("if") or "")
+            assert "secrets." not in step_if, (
+                f"step {step.get('name')!r} in {name} must not reference secrets.* in if:"
+            )
+
+    assert "has_dockerhub_creds" in jobs["plan"]["outputs"]
 
     # Verify isolated GHA build cache scopes across all 4 build jobs.
     scopes = set()
