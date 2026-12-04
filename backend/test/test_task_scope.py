@@ -114,7 +114,7 @@ class ScopeFixture(unittest.TestCase):
         self.ScopeValidationError = constants['ScopeValidationError']
         task_env = modules['app.helpers.task'].__dict__
         task_env.update(constants, utils=self.utils, bson=bson, re=re, logger=self.logger)
-        load_nodes('app/helpers/task.py', task_env, ['target2list', 'get_ip_domain_list', 'build_task_data', 'submit_task', 'submit_task_task', 'get_task_data', 'restart_task'])
+        load_nodes('app/helpers/task.py', task_env, ['target2list', 'URL_TARGET_SCHEMES', 'url_target_to_host', 'get_ip_domain_list', 'build_task_data', 'submit_task', 'submit_task_task', 'get_task_data', 'restart_task'])
         scope_env = modules['app.helpers.scope'].__dict__
         scope_env.update(constants, bson=bson, utils=self.utils, ip_in_scope=ip_env['ip_in_scope'], is_in_scopes=domain_env['is_in_scopes'])
         load_nodes('app/helpers/scope.py', scope_env, ['check_target_in_scope', 'validate_task_scope', 'get_scope_by_scope_id', 'update_scope_domain_status'])
@@ -172,6 +172,21 @@ class ScopeSubmissionTests(ScopeFixture):
             self.assertNotIn('synced_scope_id', stored)
         actions = {call['kwargs']['options']['celery_action'] for call in self.queue.calls}
         self.assertEqual(actions, {'domain_task', 'ip_task'})
+
+    def test_url_targets_create_tasks_for_hosts_and_pass_scope_check(self):
+        items = self.create('https://www.example.com:8443/login?next=/\nhttp://192.0.2.1:8080/x\nexample.com')
+        self.assertEqual(sorted((item['type'], item['target']) for item in items),
+                         [('domain', 'example.com'), ('domain', 'www.example.com'), ('ip', '192.0.2.1')])
+        self.assertEqual({self.stored(item)['target'] for item in items}, {'example.com', 'www.example.com', '192.0.2.1'})
+        self.assertEqual(len(self.queue.calls), 3)
+
+    def test_url_target_outside_group_is_rejected_by_host(self):
+        for target in ('https://www.other.org/', 'http://192.0.3.1:8080/'):
+            with self.subTest(target=target), self.assertRaises(self.ScopeValidationError) as ctx:
+                self.create('https://www.example.com/\n' + target)
+            self.assertEqual(ctx.exception.reason, 'out_of_scope')
+        self.assertEqual(self.db.task.count_documents({}), 0)
+        self.assertEqual(self.queue.calls, [])
 
     def test_batch_has_no_side_effect_when_any_target_is_outside_group(self):
         for target in ('www.example.com evil-example.com', '192.0.2.1 192.0.3.1', 'www.example.com 192.0.3.0/24'):
