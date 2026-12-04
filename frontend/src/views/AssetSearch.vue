@@ -612,13 +612,13 @@ import { ref, onMounted, onActivated, onDeactivated, reactive, watch, onUnmounte
 import { useSticky } from '../utils/useSticky';
 const actionBarRef = ref(null);
 const { stickyConfig, actionBarHeight } = useSticky(actionBarRef);
-import { useRoute } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import request from '../utils/request';
 import { isCustomNucleiResult, isHttpUrl, formatRiskPolicyLabel } from '../utils/nucleiHelpers';
 import AuthenticatedImage from '../components/AuthenticatedImage.vue';
 import AssetTimeCell from '../components/AssetTimeCell.vue';
 import HttpStatusFilter from '../components/HttpStatusFilter.vue';
-import { buildAssetFilterParams, buildAssetSortOrder, extractTableSortState, formatAssetFilterOperator } from '../utils/assetFilters';
+import { buildAssetFilterParams, buildAssetSortOrder, extractTableSortState, formatAssetFilterOperator, parseAssetSearchDeepLink } from '../utils/assetFilters';
 import { message, Modal } from 'ant-design-vue';
 import {
   SearchOutlined,
@@ -676,6 +676,7 @@ const tableScrollY = computed(() => {
 });
 
 const route = useRoute();
+const router = useRouter();
 const isHydrating = ref(true);
 const activeTab = ref(route.query.tab === 'npoc_service' ? 'service' : (route.query.tab || 'site'));
 const effectiveTab = computed(() => activeTab.value);
@@ -1395,12 +1396,79 @@ const handleExport = async () => {
   }
 };
 
-const onSearch = () => {
+let isFirstActivation = true;
+let isPageActive = true;
+let suppressTabWatchTarget = null;
+let lastAppliedDeepLinkSig = '';
+
+const getRouteDeepLinkSignature = () => {
+  const path = route.path || '/asset-search';
+  const queryStr = JSON.stringify(route.query || {});
+  return `${path}|${route.fullPath || ''}|${queryStr}`;
+};
+
+const clearRouteQuery = () => {
+  lastAppliedDeepLinkSig = '';
+  if ((!route.path || route.path === '/asset-search') && route.query && Object.keys(route.query).length > 0) {
+    const res = router?.replace?.({ path: '/asset-search', query: {} });
+    if (res && typeof res.catch === 'function') {
+      res.catch(() => {});
+    }
+  }
+};
+
+const applyDeepLinkFromRoute = () => {
+  if (route.path && route.path !== '/asset-search') return false;
+  const deepLink = parseAssetSearchDeepLink(route.query, tabConfig);
+  if (!deepLink) return false;
+
+  const sig = getRouteDeepLinkSignature();
+  if (lastAppliedDeepLinkSig && sig === lastAppliedDeepLinkSig) {
+    return true;
+  }
+
+  const targetTab = deepLink.tab;
+  const prevTab = activeTab.value;
+  if (prevTab !== targetTab) {
+    if (!isHydrating.value && prevTab && tabConfig[prevTab]) {
+      tabCache.saveCurrentTab(prevTab, searchForm.value, pagination.current, { ...sortState });
+    }
+    suppressTabWatchTarget = targetTab;
+    activeTab.value = targetTab;
+  }
+
+  clearSelection();
+  // 外部带参下钻时干净重置目标页签的历史筛选/操作符/排序与页码，确保结果数与来源卡片口径严格一致
+  tabCache.resetTabState(targetTab);
+  columns.value = tabConfig[targetTab].cols;
+  searchForm.value = { ...deepLink.filters };
+  sortState.field = '';
+  sortState.order = null;
   pagination.current = 1;
+  lastFetchedPage = 1;
+  if (deepLink.hasFilters) {
+    isAdvancedFilterOpen.value = true;
+  }
+
+  tabCache.saveCurrentTab(targetTab, searchForm.value, 1, { field: '', order: null });
+  lastAppliedDeepLinkSig = sig;
+  fetchData();
+  return true;
+};
+
+const onSearch = () => {
+  if (typeof clearRouteQuery === 'function') {
+    clearRouteQuery();
+  }
+  pagination.current = 1;
+  lastFetchedPage = 1;
   tabCache.saveCurrentTab(effectiveTab.value, searchForm.value, 1, typeof sortState !== 'undefined' ? { ...sortState } : undefined);
   fetchData();
 };
 const resetSearch = () => {
+  if (typeof clearRouteQuery === 'function') {
+    clearRouteQuery();
+  }
   searchForm.value = {};
   if (typeof sortState !== 'undefined') {
     sortState.field = '';
@@ -1408,6 +1476,7 @@ const resetSearch = () => {
   }
   tabCache.resetTabState(effectiveTab.value);
   pagination.current = 1;
+  lastFetchedPage = 1;
   fetchData();
 };
 const handleTableSortChange = (_pag, _filters, sorter) => {
@@ -1447,8 +1516,16 @@ const handleTableChange = (page, pageSize) => {
 };
 
 watch(activeTab, (newVal, oldVal) => {
+  if (suppressTabWatchTarget && newVal === suppressTabWatchTarget) {
+    suppressTabWatchTarget = null;
+    return;
+  }
+
   if (oldVal && tabConfig[oldVal] && !isHydrating.value) {
     tabCache.saveCurrentTab(oldVal, searchForm.value, pagination.current, { ...sortState });
+  }
+  if (!isHydrating.value) {
+    clearRouteQuery();
   }
   clearSelection();
 
@@ -1464,22 +1541,8 @@ watch(activeTab, (newVal, oldVal) => {
     sortState.order = savedSort.order;
     pagination.current = tabCache.getTabPage(currentTab);
 
-    // 检查 URL query 是否为当前 Tab 提供了下钻参数覆盖
-    let hasQueryOverrides = false;
-    if (route.query && (route.query.tab === currentTab || (!route.query.tab && currentTab === 'site'))) {
-      for (const key in route.query) {
-        if (key !== 'tab') {
-          searchForm.value[key] = route.query[key];
-          hasQueryOverrides = true;
-        }
-      }
-      if (hasQueryOverrides) {
-        tabCache.saveCurrentTab(currentTab, searchForm.value, pagination.current);
-      }
-    }
-
-    // 检查内存数据缓存（若有外部 query 下钻参数则强制穿透缓存，同时校验 pageSize）
-    const cached = !hasQueryOverrides ? tabCache.getMemoryCache(currentTab, pagination.pageSize) : null;
+    // 检查内存数据缓存（同时校验 pageSize）
+    const cached = tabCache.getMemoryCache(currentTab, pagination.pageSize);
     if (cached) {
       dataSource.value = cached.dataSource;
       pagination.total = cached.total;
@@ -1491,50 +1554,44 @@ watch(activeTab, (newVal, oldVal) => {
   }
 });
 
-onMounted(() => {
-  const restoredTab = tabCache.init();
-  let queryTab = route.query.tab;
-  if (queryTab === 'npoc_service') {
-    queryTab = 'service';
+watch(
+  () => getRouteDeepLinkSignature(),
+  () => {
+    if (!isPageActive || (route.path && route.path !== '/asset-search')) return;
+    applyDeepLinkFromRoute();
   }
+);
 
-  // 优先级：若 URL 带了 tab 参数则以 URL 为准，否则以 SessionStorage 恢复的为准
-  const targetTab = (queryTab && tabConfig[queryTab])
-    ? queryTab
-    : ((restoredTab && tabConfig[restoredTab]) ? (restoredTab === 'npoc_service' ? 'service' : restoredTab) : 'site');
-
+onMounted(() => {
+  isPageActive = true;
+  const restoredTab = tabCache.init();
   window.addEventListener('resize', onWindowResize);
 
-  if (activeTab.value !== targetTab) {
-    activeTab.value = targetTab;
-  } else {
-    const currentTab = effectiveTab.value;
-    columns.value = tabConfig[currentTab].cols;
-    searchForm.value = tabCache.getTabSearchForm(currentTab);
-    tabCache.applyTabOperators(currentTab);
-    const savedSort = tabCache.getTabSort(currentTab);
-    sortState.field = savedSort.field;
-    sortState.order = savedSort.order;
-    pagination.current = tabCache.getTabPage(currentTab);
+  if (!applyDeepLinkFromRoute()) {
+    const normalizedRestored = restoredTab === 'npoc_service' ? 'service' : restoredTab;
+    const targetTab = (normalizedRestored && tabConfig[normalizedRestored]) ? normalizedRestored : 'site';
 
-    // 若 URL query 有额外搜索参数，覆盖进 searchForm 并保存
-    let hasQueryOverrides = false;
-    for (const key in route.query) {
-      if (key !== 'tab') {
-        searchForm.value[key] = route.query[key];
-        hasQueryOverrides = true;
-      }
-    }
-    if (hasQueryOverrides) {
-      tabCache.saveCurrentTab(currentTab, searchForm.value, 1);
-    }
-
-    const cached = !hasQueryOverrides ? tabCache.getMemoryCache(currentTab) : null;
-    if (cached) {
-      dataSource.value = cached.dataSource;
-      pagination.total = cached.total;
+    if (activeTab.value !== targetTab) {
+      activeTab.value = targetTab;
     } else {
-      fetchData();
+      const currentTab = effectiveTab.value;
+      columns.value = tabConfig[currentTab].cols;
+      searchForm.value = tabCache.getTabSearchForm(currentTab);
+      tabCache.applyTabOperators(currentTab);
+      const savedSort = tabCache.getTabSort(currentTab);
+      sortState.field = savedSort.field;
+      sortState.order = savedSort.order;
+      pagination.current = tabCache.getTabPage(currentTab);
+
+      const cached = tabCache.getMemoryCache(currentTab, pagination.pageSize);
+      if (cached) {
+        dataSource.value = cached.dataSource;
+        pagination.total = cached.total;
+        lastFetchedPage = pagination.current;
+        lastFetchedSize = pagination.pageSize;
+      } else {
+        fetchData();
+      }
     }
   }
 
@@ -1547,16 +1604,27 @@ onMounted(() => {
 });
 
 onActivated(() => {
+  isPageActive = true;
   const mutated = assetMutationVersion.value !== lastObservedMutationVersion;
   if (mutated) {
     lastObservedMutationVersion = assetMutationVersion.value;
     tabCache.invalidateAllMemoryCaches();
     clearSelection();
-    fetchOverviewCounts();
+  }
+  if (isFirstActivation) {
+    isFirstActivation = false;
+    if (mutated) {
+      fetchOverviewCounts();
+      fetchData();
+    }
+    return;
+  }
+
+  // 页面被 keep-alive 复用时同步刷新徽标，并优先响应来自仪表盘/MCP 中心的外部深链参数
+  fetchOverviewCounts();
+  const deepLinkApplied = applyDeepLinkFromRoute();
+  if (!deepLinkApplied && mutated) {
     fetchData();
-  } else {
-    // 页面被 keep-alive 复用时刷新徽标，避免数量停留在离开前的旧值
-    fetchOverviewCounts();
   }
 });
 
@@ -1647,6 +1715,8 @@ const openCidrDetail = (record) => {
 };
 
 onDeactivated(() => {
+  isPageActive = false;
+  lastAppliedDeepLinkSig = '';
   cipDetailModalVisible.value = false;
   previewVisible.value = false;
   riskVisible.value = false;

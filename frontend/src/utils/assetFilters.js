@@ -72,3 +72,84 @@ export function extractTableSortState(sorter, fallbackField = 'save_date') {
   const field = active?.columnKey || active?.field || fallbackField;
   return { field: String(field), order };
 }
+
+function firstQueryScalar(value) {
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      if (item != null && String(item).trim() !== '') return String(item);
+    }
+    return '';
+  }
+  return value == null ? '' : String(value);
+}
+
+/**
+ * 解析跳转到「资产搜索」的外部深链 query。
+ * - 显式携带合法 tab（含旧别名 npoc_service -> service）或合法站点筛选字段时返回结构化目标；
+ * - 无 query（例如侧边栏直接点击「资产搜索」）或不包含合法参数时返回 null，交由组件保留既有缓存态。
+ */
+export function parseAssetSearchDeepLink(query, tabConfig = {}) {
+  if (!query || typeof query !== 'object') return null;
+  const keys = Object.keys(query);
+  if (keys.length === 0) return null;
+
+  let rawTab = firstQueryScalar(query.tab).trim();
+  if (rawTab === 'npoc_service') {
+    rawTab = 'service';
+  }
+
+  let targetTab = '';
+  if (rawTab && Object.prototype.hasOwnProperty.call(tabConfig, rawTab)) {
+    targetTab = rawTab;
+  } else if (!rawTab && Object.prototype.hasOwnProperty.call(tabConfig, 'site')) {
+    const siteFieldKeys = new Set((tabConfig.site?.searchFields || []).map(f => f?.key).filter(Boolean));
+    const hasSiteFilter = keys.some(k => k !== 'tab' && siteFieldKeys.has(k) && firstQueryScalar(query[k]).trim() !== '');
+    if (hasSiteFilter) {
+      targetTab = 'site';
+    }
+  }
+
+  if (!targetTab) return null;
+
+  const searchFields = tabConfig[targetTab]?.searchFields || [];
+  const fieldMap = new Map(searchFields.filter(f => f && f.key).map(f => [f.key, f]));
+  const filters = {};
+
+  for (const key of keys) {
+    if (key === 'tab' || !fieldMap.has(key)) continue;
+    const field = fieldMap.get(key);
+    const rawVal = query[key];
+    if (rawVal == null || rawVal === '') continue;
+
+    if (field.type === 'httpStatus') {
+      const codes = normalizeHttpStatuses(rawVal);
+      if (codes.length > 0) {
+        filters[key] = codes;
+      }
+      continue;
+    }
+
+    if (field.type === 'dateRange') {
+      continue;
+    }
+
+    const scalar = firstQueryScalar(rawVal).trim();
+    if (!scalar) continue;
+
+    if (field.type === 'select' && Array.isArray(field.options) && field.options.length > 0) {
+      const matched = field.options.find(opt => {
+        const optVal = String(opt?.value ?? '');
+        return optVal === scalar || optVal.toLowerCase() === scalar.toLowerCase();
+      });
+      filters[key] = matched ? matched.value : scalar;
+    } else {
+      filters[key] = scalar;
+    }
+  }
+
+  return {
+    tab: targetTab,
+    filters,
+    hasFilters: Object.keys(filters).length > 0,
+  };
+}

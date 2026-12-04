@@ -5,7 +5,7 @@
       <a-row :gutter="[14, 14]" class="stat-row">
         <!-- 卡片 1: 总资产暴露面 -->
         <a-col :xs="24" :sm="12" :md="12" :lg="6">
-          <a-card class="modern-stat-card posture-card clickable-card card-asset" :bordered="false" @click="router.push('/asset-search')">
+          <a-card class="modern-stat-card posture-card clickable-card card-asset" :bordered="false" @click="router.push({ path: '/asset-search', query: { tab: 'site' } })">
             <div class="card-ambient-glow primary"></div>
             <a-skeleton :loading="initialLoading" active :paragraph="{ rows: 2 }" :title="false">
               <div class="card-inner">
@@ -50,7 +50,7 @@
                     <div class="cell-lbl">{{ pageText('pages.newScanningTasks') }}</div>
                   </div>
                   <div class="metric-divider"></div>
-                  <div class="metric-cell clickable-cell" @click="router.push('/asset-search')">
+                  <div class="metric-cell clickable-cell" @click="router.push({ path: '/asset-search', query: { tab: 'site' } })">
                     <div class="cell-val primary-val">{{ stats.today_new_assets || 0 }}</div>
                     <div class="cell-lbl">{{ pageText('pages.newWebsitesDiscovered') }}</div>
                   </div>
@@ -1329,15 +1329,28 @@ const renderVulnChart = () => {
 
   myVulnChart.setOption(option, true);
 
-  // 绑定扇区点击跳转
-  myVulnChart.off('click');
-  myVulnChart.on('click', (params) => {
-    const item = dataList.find(d => d.name === params.name);
+  const navigateByVulnChartName = (name) => {
+    const item = dataList.find(d => d.name === name);
     if (!item) return;
     if (item.tabKey === 'arl') {
       router.push({ path: '/asset-search', query: { tab: 'vuln' } });
     } else {
       router.push({ path: '/asset-search', query: { tab: 'nuclei_result', vuln_severity: item.tabKey } });
+    }
+  };
+
+  // 绑定扇区点击跳转
+  myVulnChart.off('click');
+  myVulnChart.on('click', (params) => {
+    navigateByVulnChartName(params?.name);
+  });
+
+  // 绑定右侧图例点击跳转（保持扇区选中态，不隐藏切片）
+  myVulnChart.off('legendselectchanged');
+  myVulnChart.on('legendselectchanged', (params) => {
+    if (params?.selected && params.selected[params.name] === false) {
+      myVulnChart.dispatchAction?.({ type: 'legendSelect', name: params.name });
+      navigateByVulnChartName(params.name);
     }
   });
 };
