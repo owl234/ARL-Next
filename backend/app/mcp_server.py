@@ -25,6 +25,7 @@ try:
     from app import utils
     from app.config import Config
     from app.mcp_asset import (
+        MCP_SEARCH_DEFAULT_LIMIT,
         MCP_TOOL_DEFINITIONS,
         TOOL_CREATE_SCAN_TASK,
         TOOL_GET_ASSET_PROFILE,
@@ -34,6 +35,7 @@ try:
         TOOL_STOP_SCAN_TASK,
         build_asset_profile,
         build_enterprise_profile,
+        build_mcp_tool_definitions,
         create_mcp_scan_task,
         get_mcp_task_status,
         search_mcp_assets,
@@ -45,6 +47,7 @@ except ImportError:
     from app import utils
     from app.config import Config
     from app.mcp_asset import (
+        MCP_SEARCH_DEFAULT_LIMIT,
         MCP_TOOL_DEFINITIONS,
         TOOL_CREATE_SCAN_TASK,
         TOOL_GET_ASSET_PROFILE,
@@ -54,6 +57,7 @@ except ImportError:
         TOOL_STOP_SCAN_TASK,
         build_asset_profile,
         build_enterprise_profile,
+        build_mcp_tool_definitions,
         create_mcp_scan_task,
         get_mcp_task_status,
         search_mcp_assets,
@@ -125,7 +129,7 @@ class MCPServer:
         policy = load_mcp_policy(self._dispatch_enabled)
         user_info = user_info or {'scopes': ['asset:read', 'task:dispatch']}
         tools = []
-        for tool in MCP_TOOL_DEFINITIONS:
+        for tool in build_mcp_tool_definitions(policy['max_search_limit']):
             try:
                 authorize_tool(user_info, tool['name'], policy)
             except MCPRequestError:
@@ -209,7 +213,7 @@ class MCPServer:
                     search_mcp_assets,
                     args.get("query", ""),
                     args.get("asset_type", "site"),
-                    args.get("limit", 10),
+                    args.get("limit", MCP_SEARCH_DEFAULT_LIMIT),
                     max_search_limit,
                 )
                 return result, is_err

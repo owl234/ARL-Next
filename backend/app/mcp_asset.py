@@ -4,6 +4,7 @@
 供 REST API (/api/mcp/asset_profile) 与 原生异步 MCP SSE 服务 (app/mcp_server.py) 共同复用。
 """
 
+import copy
 import datetime
 import ipaddress
 import re
@@ -838,6 +839,11 @@ TOOL_GET_ENTERPRISE_PROFILE = {
     }
 }
 
+MCP_MAX_SEARCH_LIMIT_MIN = 1
+MCP_MAX_SEARCH_LIMIT_DEFAULT = 50
+MCP_MAX_SEARCH_LIMIT_MAX = 1000
+MCP_SEARCH_DEFAULT_LIMIT = 10
+
 TOOL_SEARCH_ASSETS = {
     "name": "search_assets",
     "description": "按条件检索 ARL 资产库中的站点、IP、域名或漏洞记录。",
@@ -855,7 +861,10 @@ TOOL_SEARCH_ASSETS = {
             },
             "limit": {
                 "type": "integer",
-                "description": "返回条目上限（1-50，默认 10）"
+                "minimum": MCP_MAX_SEARCH_LIMIT_MIN,
+                "maximum": MCP_MAX_SEARCH_LIMIT_DEFAULT,
+                "default": MCP_SEARCH_DEFAULT_LIMIT,
+                "description": f"返回条目上限（{MCP_MAX_SEARCH_LIMIT_MIN}-{MCP_MAX_SEARCH_LIMIT_DEFAULT}，默认 {MCP_SEARCH_DEFAULT_LIMIT}）"
             }
         },
         "required": ["query"]
@@ -925,7 +934,37 @@ MCP_TOOL_DEFINITIONS = (
 )
 
 
-def search_mcp_assets(query: str, asset_type: str = "site", limit: int = 10, max_search_limit: int = 50):
+def build_mcp_tool_definitions(max_search_limit: int = MCP_MAX_SEARCH_LIMIT_DEFAULT) -> list[dict]:
+    """按当前全局策略构建 MCP 工具定义列表，确保 search_assets.limit 上限与策略实时一致"""
+    try:
+        parsed_max = int(max_search_limit)
+    except (TypeError, ValueError):
+        parsed_max = MCP_MAX_SEARCH_LIMIT_DEFAULT
+    effective_max = min(MCP_MAX_SEARCH_LIMIT_MAX, max(MCP_MAX_SEARCH_LIMIT_MIN, parsed_max))
+    effective_default = min(MCP_SEARCH_DEFAULT_LIMIT, effective_max)
+    tools = []
+    for tool in MCP_TOOL_DEFINITIONS:
+        if tool.get("name") == "search_assets":
+            search_tool = copy.deepcopy(tool)
+            limit_prop = search_tool["inputSchema"]["properties"]["limit"]
+            limit_prop["minimum"] = MCP_MAX_SEARCH_LIMIT_MIN
+            limit_prop["maximum"] = effective_max
+            limit_prop["default"] = effective_default
+            limit_prop["description"] = (
+                f"返回条目上限（{MCP_MAX_SEARCH_LIMIT_MIN}-{effective_max}，默认 {effective_default}）"
+            )
+            tools.append(search_tool)
+        else:
+            tools.append(tool)
+    return tools
+
+
+def search_mcp_assets(
+    query: str,
+    asset_type: str = "site",
+    limit: int = MCP_SEARCH_DEFAULT_LIMIT,
+    max_search_limit: int = MCP_MAX_SEARCH_LIMIT_DEFAULT,
+):
     """按关键词跨资产集合受限检索，供 SSE 与 REST 通道共用"""
     raw_query = str(query or "").strip()
     if not raw_query:
@@ -935,14 +974,19 @@ def search_mcp_assets(query: str, asset_type: str = "site", limit: int = 10, max
     if coll_name not in ("site", "domain", "ip", "vuln"):
         coll_name = "site"
     try:
-        requested_limit = int(limit if limit is not None else 10)
+        requested_limit = int(limit if limit is not None else MCP_SEARCH_DEFAULT_LIMIT)
     except (TypeError, ValueError):
         return {"status": "error", "message": "Invalid integer parameter: limit"}, True
-    bounded_limit = min(max(requested_limit, 1), max(1, int(max_search_limit)))
+    try:
+        parsed_max = int(max_search_limit)
+    except (TypeError, ValueError):
+        parsed_max = MCP_MAX_SEARCH_LIMIT_DEFAULT
+    effective_max = min(MCP_MAX_SEARCH_LIMIT_MAX, max(MCP_MAX_SEARCH_LIMIT_MIN, parsed_max))
+    bounded_limit = min(max(requested_limit, MCP_MAX_SEARCH_LIMIT_MIN), effective_max)
 
     if coll_name == "site":
         filter_cond = {"$or": [{"site": {"$regex": escaped, "$options": "i"}}, {"title": {"$regex": escaped, "$options": "i"}}]}
-        proj = {"favicon.data": 0, "body": 0, "header": 0}
+        proj = {"favicon.data": 0, "body": 0, "header": 0, "headers": 0}
     elif coll_name == "domain":
         filter_cond = {"domain": {"$regex": escaped, "$options": "i"}}
         proj = None
@@ -953,12 +997,24 @@ def search_mcp_assets(query: str, asset_type: str = "site", limit: int = 10, max
         filter_cond = {"$or": [{"target": {"$regex": escaped, "$options": "i"}}, {"vul_name": {"$regex": escaped, "$options": "i"}}]}
         proj = None
 
-    cursor = utils.conn_db(coll_name).find(filter_cond, proj).sort("_id", -1).limit(bounded_limit)
-    items = list(cursor)
-    for it in items:
+    cursor = utils.conn_db(coll_name).find(filter_cond, proj).sort("_id", -1).limit(bounded_limit + 1)
+    rows = list(cursor)
+    truncated = len(rows) > bounded_limit
+    items = []
+    for it in rows[:bounded_limit]:
         if "_id" in it:
             it["_id"] = str(it["_id"])
-    return _clean_empty({"items": items, "total": len(items), "type": coll_name}), False
+        cleaned = _clean_empty(it)
+        if cleaned:
+            items.append(cleaned)
+    return {
+        "items": items,
+        "total": len(items),
+        "type": coll_name,
+        "limit": bounded_limit,
+        "max_search_limit": effective_max,
+        "truncated": truncated,
+    }, False
 
 
 def get_mcp_task_status(task_id: str):

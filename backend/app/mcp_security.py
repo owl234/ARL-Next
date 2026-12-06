@@ -14,6 +14,11 @@ from pymongo import ReturnDocument
 
 from app import utils
 from app.config import Config
+from app.mcp_asset import (
+    MCP_MAX_SEARCH_LIMIT_DEFAULT,
+    MCP_MAX_SEARCH_LIMIT_MAX,
+    MCP_MAX_SEARCH_LIMIT_MIN,
+)
 
 READ_TOOLS = frozenset(('get_asset_profile', 'get_enterprise_profile', 'search_assets', 'get_task_status'))
 WRITE_TOOLS = frozenset(('create_scan_task', 'stop_scan_task'))
@@ -83,7 +88,10 @@ def load_mcp_policy(dispatch_enabled=None):
                     raise ValueError('Invalid stored MCP switch')
                 switches[name] = enabled
         return {'tool_switches': switches,
-                'max_search_limit': min(200, max(1, int(cfg.get('max_search_limit', 50)))),
+                'max_search_limit': min(
+                    MCP_MAX_SEARCH_LIMIT_MAX,
+                    max(MCP_MAX_SEARCH_LIMIT_MIN, int(cfg.get('max_search_limit', MCP_MAX_SEARCH_LIMIT_DEFAULT))),
+                ),
                 'rate_limit_per_min': min(1000, max(10, int(cfg.get('rate_limit_per_min', 120))))}
     except Exception as exc:
         raise MCPRequestError('MCP policy is temporarily unavailable', 503) from exc
@@ -131,7 +139,7 @@ def record_mcp_audit(user, tool_name, target, args, result, is_error, duration_m
         summaries = {
             'get_asset_profile': f"状态: {result.get('status', 'ok')}",
             'get_enterprise_profile': f"企业: {result.get('enterprise_name') or target} (状态: {result.get('status', 'ok')})",
-            'search_assets': f"命中 {result.get('total', 0)} 条记录",
+            'search_assets': f"命中 {result.get('total', 0)} 条记录{'（已截断）' if result.get('truncated') else ''}",
             'get_task_status': f"任务状态: {result.get('status', 'unknown')}",
             'create_scan_task': f"新任务 ID: {result.get('task_id', '')}",
             'stop_scan_task': f"已请求停止任务: {result.get('task_id', '')}",

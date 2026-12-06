@@ -1628,6 +1628,7 @@ def ensure_mcp_governance_schema():
     """初始化并平滑补齐 MCP 服务治理默认配置与工具开关"""
     try:
         from datetime import datetime
+        from app.mcp_asset import MCP_MAX_SEARCH_LIMIT_DEFAULT
         cfg_col = conn_db('mcp_config')
         cfg_col.update_one(
             {"_id": "global"},
@@ -1640,7 +1641,7 @@ def ensure_mcp_governance_schema():
                     "create_scan_task": False,
                     "stop_scan_task": False
                 },
-                "max_search_limit": 50,
+                "max_search_limit": MCP_MAX_SEARCH_LIMIT_DEFAULT,
                 "rate_limit_per_min": 120,
                 "updated_at": datetime.now().strftime('%Y-%m-%d %H:%M:%S')
             }},

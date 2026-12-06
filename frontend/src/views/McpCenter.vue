@@ -526,21 +526,29 @@
                       </a-select>
                     </a-form-item>
                   </a-col>
-                  <a-col v-else-if="playgroundForm.tool === 'search_assets'" :xs="12" :sm="6">
-                    <a-form-item :label="pageText('pages.mcpPlaygroundAssetTypeLabel')" style="margin-bottom: 10px;">
-                      <a-select v-model:value="playgroundForm.asset_type">
-                        <a-select-option value="site">site</a-select-option>
-                        <a-select-option value="domain">domain</a-select-option>
-                        <a-select-option value="ip">ip</a-select-option>
-                        <a-select-option value="vuln">vuln</a-select-option>
-                      </a-select>
-                    </a-form-item>
-                  </a-col>
-                  <a-col v-else-if="playgroundForm.tool === 'search_assets'" :xs="12" :sm="6">
-                    <a-form-item :label="pageText('pages.mcpPlaygroundLimitLabel')" style="margin-bottom: 10px;">
-                      <a-input-number v-model:value="playgroundForm.limit" :min="1" :max="50" style="width: 100%;" />
-                    </a-form-item>
-                  </a-col>
+                  <template v-else-if="playgroundForm.tool === 'search_assets'">
+                    <a-col :xs="12" :sm="6">
+                      <a-form-item :label="pageText('pages.mcpPlaygroundAssetTypeLabel')" style="margin-bottom: 10px;">
+                        <a-select v-model:value="playgroundForm.asset_type">
+                          <a-select-option value="site">site</a-select-option>
+                          <a-select-option value="domain">domain</a-select-option>
+                          <a-select-option value="ip">ip</a-select-option>
+                          <a-select-option value="vuln">vuln</a-select-option>
+                        </a-select>
+                      </a-form-item>
+                    </a-col>
+                    <a-col :xs="12" :sm="6">
+                      <a-form-item :label="pageText('pages.mcpPlaygroundLimitLabel')" style="margin-bottom: 10px;">
+                        <a-input-number
+                          v-model:value="playgroundForm.limit"
+                          :min="1"
+                          :max="effectiveMaxSearchLimit"
+                          :precision="0"
+                          style="width: 100%;"
+                        />
+                      </a-form-item>
+                    </a-col>
+                  </template>
                   <a-col v-else-if="playgroundForm.tool === 'get_asset_profile'" :xs="24" :sm="12">
                     <a-form-item :label="pageText('pages.mcpPlaygroundTaskIdLabel')" style="margin-bottom: 10px;">
                       <a-input v-model:value="playgroundForm.task_id" allow-clear placeholder="24-hex" />
@@ -998,10 +1006,18 @@
                   <a-input-number
                     v-model:value="policyForm.max_search_limit"
                     :min="1"
-                    :max="200"
+                    :max="MCP_MAX_SEARCH_LIMIT_UPPER"
+                    :precision="0"
                     style="width: 100%; max-width: 240px;"
                   />
                   <div class="field-hint">{{ pageText('pages.mcpMaxSearchLimitHint') }}</div>
+                  <a-alert
+                    v-if="Number(policyForm.max_search_limit) > MCP_HIGH_SEARCH_LIMIT_THRESHOLD"
+                    type="warning"
+                    show-icon
+                    class="field-warning-alert"
+                    :message="pageText('pages.mcpMaxSearchLimitHighWarn')"
+                  />
                 </a-form-item>
 
                 <a-form-item :label="pageText('pages.mcpRateLimitPerMin')" style="margin-bottom: 4px;">
@@ -1460,6 +1476,8 @@ const logColumns = computed(() => [
 ]);
 
 // 5. 安全策略 (Tab: policy)
+const MCP_MAX_SEARCH_LIMIT_UPPER = 1000;
+const MCP_HIGH_SEARCH_LIMIT_THRESHOLD = 200;
 const isSavingPolicy = ref(false);
 const toolSwitches = reactive({
   get_asset_profile: true,
@@ -2049,7 +2067,8 @@ const runPlaygroundTest = async () => {
     endpoint = '/api/mcp/search_assets';
     query.set('query', targetVal);
     query.set('asset_type', playgroundForm.asset_type || 'site');
-    query.set('limit', String(playgroundForm.limit || 10));
+    const playgroundLimit = Math.min(effectiveMaxSearchLimit.value, Math.max(1, Math.trunc(Number(playgroundForm.limit) || 10)));
+    query.set('limit', String(playgroundLimit));
   } else if (playgroundForm.tool === 'get_task_status') {
     endpoint = '/api/mcp/task_status';
     query.set('task_id', targetVal);
@@ -2093,6 +2112,26 @@ const runPlaygroundTest = async () => {
 
 // 10. 工具安全策略脏状态感知与预设
 const savedPolicySnapshot = ref('');
+
+const effectiveMaxSearchLimit = computed(() => {
+  try {
+    if (savedPolicySnapshot.value) {
+      const saved = JSON.parse(savedPolicySnapshot.value);
+      if (saved && Number.isInteger(saved.max_search_limit) && saved.max_search_limit >= 1) {
+        return Math.min(MCP_MAX_SEARCH_LIMIT_UPPER, saved.max_search_limit);
+      }
+    }
+  } catch {
+    // 忽略解析异常
+  }
+  return Math.min(MCP_MAX_SEARCH_LIMIT_UPPER, Math.max(1, Math.trunc(Number(policyForm.max_search_limit) || 50)));
+});
+
+watch(effectiveMaxSearchLimit, (maxLimit) => {
+  if (Number(playgroundForm.limit) > maxLimit) {
+    playgroundForm.limit = maxLimit;
+  }
+});
 
 const currentPolicySnapshot = computed(() => JSON.stringify({
   switches: { ...toolSwitches },
@@ -2783,6 +2822,10 @@ onUnmounted(() => {
   font-size: 12px;
   color: var(--arl-text-secondary);
   margin-top: 4px;
+}
+
+.field-warning-alert {
+  margin-top: 8px;
 }
 
 .detail-code-block {

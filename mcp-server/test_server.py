@@ -336,6 +336,17 @@ class MCPTests(unittest.TestCase):
             self.assertTrue(res['isError'])
             self.assertEqual(json.loads(res['content'][0]['text'])['status'], 'denied')
 
+    def test_search_assets_fallback_schema_and_public_copy_sync(self):
+        limit_prop = server.TOOL_SEARCH_ASSETS['inputSchema']['properties']['limit']
+        self.assertEqual(limit_prop['minimum'], 1)
+        self.assertEqual(limit_prop['maximum'], 1000)
+        self.assertEqual(limit_prop['default'], 10)
+        self.assertNotIn('1-50', limit_prop['description'])
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, 'mcp-server', 'server.py'), 'rb') as f1, \
+                open(os.path.join(root, 'frontend', 'public', 'mcp', 'server.py'), 'rb') as f2:
+            self.assertEqual(f1.read(), f2.read())
+
 
 if __name__ == '__main__':
     unittest.main()

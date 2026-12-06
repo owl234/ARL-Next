@@ -150,9 +150,14 @@ class MCPTaskDetailExport(Resource):
 
 
 from app.mcp_asset import (
+    MCP_MAX_SEARCH_LIMIT_DEFAULT,
+    MCP_MAX_SEARCH_LIMIT_MAX,
+    MCP_MAX_SEARCH_LIMIT_MIN,
+    MCP_SEARCH_DEFAULT_LIMIT,
     MCP_TOOL_DEFINITIONS,
     build_asset_profile,
     build_enterprise_profile,
+    build_mcp_tool_definitions,
     create_mcp_scan_task,
     get_mcp_task_status,
     search_mcp_assets,
@@ -251,7 +256,7 @@ class MCPToolsCatalog(Resource):
             return {'code': error.status, 'message': str(error)}, error.status
 
         tools = []
-        for tool in MCP_TOOL_DEFINITIONS:
+        for tool in build_mcp_tool_definitions(policy['max_search_limit']):
             try:
                 authorize_tool(user, tool['name'], policy)
             except MCPRequestError:
@@ -298,13 +303,13 @@ class MCPSearchAssets(Resource):
         """MCP 多维资产检索接口"""
         query = request.args.get('query', '').strip()
         asset_type = request.args.get('asset_type', 'site').strip()
-        limit = request.args.get('limit', 10)
+        limit = request.args.get('limit', MCP_SEARCH_DEFAULT_LIMIT)
         policy = getattr(g, 'mcp_policy', None) or load_mcp_policy()
         result, is_err = search_mcp_assets(
             query=query,
             asset_type=asset_type,
             limit=limit,
-            max_search_limit=policy.get('max_search_limit', 50),
+            max_search_limit=policy.get('max_search_limit', MCP_MAX_SEARCH_LIMIT_DEFAULT),
         )
         return (result, 400) if is_err else result
 
@@ -828,7 +833,7 @@ class MCPConfig(Resource):
                     "create_scan_task": False,
                     "stop_scan_task": False,
                 },
-                "max_search_limit": 50,
+                "max_search_limit": MCP_MAX_SEARCH_LIMIT_DEFAULT,
                 "rate_limit_per_min": 120,
             }
         return {
@@ -855,7 +860,7 @@ class MCPConfig(Resource):
                     for name, value in tool_switches.items())):
                 return {'code': 400, 'message': 'Tool switches must be known tools with boolean values'}, 400
             update_set.update({f'tool_switches.{name}': value for name, value in tool_switches.items()})
-        for name, value, lower, upper in (('max_search_limit', max_search_limit, 1, 200),
+        for name, value, lower, upper in (('max_search_limit', max_search_limit, MCP_MAX_SEARCH_LIMIT_MIN, MCP_MAX_SEARCH_LIMIT_MAX),
                                          ('rate_limit_per_min', rate_limit_per_min, 10, 1000)):
             if name in data:
                 if type(value) is not int or not lower <= value <= upper:
@@ -866,7 +871,7 @@ class MCPConfig(Resource):
         # switch object would erase previously disabled tools on partial saves.
         utils.conn_db('mcp_config').update_one({'_id': 'global'}, {'$setOnInsert': {
             'tool_switches': {name: name in READ_TOOLS for name in READ_TOOLS | WRITE_TOOLS},
-            'max_search_limit': 50, 'rate_limit_per_min': 120,
+            'max_search_limit': MCP_MAX_SEARCH_LIMIT_DEFAULT, 'rate_limit_per_min': 120,
         }}, upsert=True)
         utils.conn_db('mcp_config').update_one(
             {"_id": "global"},

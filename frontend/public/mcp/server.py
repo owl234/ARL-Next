@@ -94,7 +94,10 @@ TOOL_SEARCH_ASSETS = {
             },
             "limit": {
                 "type": "integer",
-                "description": "返回条目上限（1-50，默认 10）"
+                "minimum": 1,
+                "maximum": 1000,
+                "default": 10,
+                "description": "返回条目上限（默认 10，实际最大条数受服务端 max_search_limit 策略约束，最高 1000）"
             }
         },
         "required": ["query"]

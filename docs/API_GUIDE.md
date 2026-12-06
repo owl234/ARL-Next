@@ -440,6 +440,7 @@ ARL-Next 集成了 Model Context Protocol (MCP 2024-11-05 规范)，支持 AI �
 | `stop_scan_task` | 受控调度 | `task_id` (必填) | 撤销 Celery 任务并记录停止状态 | 管理台启用工具且 Key 具有 `task:dispatch` |
 
 - `tools/list` 和执行入口使用相同的全局开关及 Key Scope。数据库中的显式开关优先；没有保存开关时，`ARL_MCP_ENABLE_DISPATCH` 作为写工具的默认值。
+- `max_search_limit` 仅约束 `search_assets` 单次返回上限，可配置范围为 `1–1000`（默认 `50`，未传 `limit` 时默认返回 `10` 条；`get_enterprise_profile` 仍保持单页最大 `100` 条）。SSE `tools/list` 与 `GET /api/mcp/tools` 会按当前策略动态生成 `search_assets.inputSchema.properties.limit` 的 `maximum` 与说明。`search_assets` 响应包含 `items`、`total`（当前返回条数，非全库匹配总数）、`type`、`limit`（实际生效条数上限）、`max_search_limit`（当前策略上限）与 `truncated`（基于 `limit + 1` 探针判定是否仍有更多匹配记录）；`site` 集合检索自动排除 `favicon.data`、`body`、`header` 与 `headers`。
 - SSE 每条上行消息重新校验握手凭据；吊销、删除、到期或轮换凭据后，旧 `sessionId` 不能继续调用。显式请求头必须与握手凭据一致。有效期统一按 UTC 判断。
 - Stdio 专用 Key 可通过 `/api/mcp/tools` 动态发现可用工具，并按 Scope 与全局开关访问对应工具端点（只读 `asset:read` 对应 `/api/mcp/asset_profile`、`/api/mcp/enterprise_profile`、`/api/mcp/search_assets`、`/api/mcp/task_status`；受控调度 `task:dispatch` 对应 `/api/mcp/create_scan_task`、`/api/mcp/stop_scan_task`），不具备其他管理 REST 接口权限。SSE 和上述 6 个 REST 工具端点共用每个凭据的固定分钟限额；被权限或开关拒绝的调用同样计入限额；超限返回 HTTP `429` 和 `Retry-After`，每分钟仅记录首次超限审计，配额存储不可用时返回 `503`。
 - 管理台生成配置需要完整 Key。新建 Key 的明文仅保留在当前页面；再次打开页面时需粘贴先前保存的完整值，不能使用列表中的脱敏前缀。导出脚本使用 `POST /api/mcp/export_server`，JSON 为 `{"host":"https://arl.example","raw_key":"<完整 MCP Key>"}`；账号凭据仍放在 `Token` 请求头。GET 不接受 `raw_key`。

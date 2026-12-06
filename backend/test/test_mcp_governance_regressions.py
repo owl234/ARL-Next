@@ -298,3 +298,108 @@ def test_stdio_rest_endpoints_enforce_policy_and_scopes(app_env, mcp):
     assert keys_res.status_code == 200
     items = keys_res.get_json()['data']['items']
     assert len(items) == 1 and items[0]['is_expired'] is True
+
+
+def test_max_search_limit_range_and_dynamic_tool_schema(app_env, mcp):
+    _, server = mcp
+    route = load_source(app_env.monkeypatch, 'app.routes.mcp', 'app/routes/mcp.py')
+    asset_mod = __import__('app.mcp_asset', fromlist=['TOOL_SEARCH_ASSETS'])
+    ro_token, _ = create_key(app_env, scopes=['asset:read'])
+    client = make_client(app_env, route.ns)
+    admin_headers = {'Token': 'fixture-api-key'}
+
+    # Accept up to 1000 and reject out-of-range values
+    assert client.post('/api/mcp/config', headers=admin_headers, json={'max_search_limit': 1000}).status_code == 200
+    assert client.get('/api/mcp/config', headers=admin_headers).get_json()['data']['max_search_limit'] == 1000
+    for bad in (0, 1001, True, '500'):
+        assert client.post('/api/mcp/config', headers=admin_headers, json={'max_search_limit': bad}).status_code == 400
+
+    # Both SSE tools/list and REST /api/mcp/tools reflect live max_search_limit without mutating static definition
+    sse_search = next(t for t in server.get_supported_tools({'scopes': ['asset:read']}) if t['name'] == 'search_assets')
+    rest_search = next(
+        t for t in client.get('/api/mcp/tools', headers={'Token': ro_token}).get_json()['tools']
+        if t['name'] == 'search_assets'
+    )
+    for schema in (sse_search, rest_search):
+        limit_prop = schema['inputSchema']['properties']['limit']
+        assert limit_prop['minimum'] == 1
+        assert limit_prop['maximum'] == 1000
+        assert limit_prop['default'] == 10
+        assert '1-1000' in limit_prop['description']
+
+    # When max_search_limit < 10, schema default clamps to maximum to stay valid JSON Schema
+    assert client.post('/api/mcp/config', headers=admin_headers, json={'max_search_limit': 5}).status_code == 200
+    low_search = next(
+        t for t in client.get('/api/mcp/tools', headers={'Token': ro_token}).get_json()['tools']
+        if t['name'] == 'search_assets'
+    )
+    assert low_search['inputSchema']['properties']['limit']['maximum'] == 5
+    assert low_search['inputSchema']['properties']['limit']['default'] == 5
+    assert asset_mod.TOOL_SEARCH_ASSETS['inputSchema']['properties']['limit']['maximum'] == 50
+
+
+def test_search_assets_high_limit_truncation_and_site_headers_projection(app_env, mcp):
+    route = load_source(app_env.monkeypatch, 'app.routes.mcp', 'app/routes/mcp.py')
+    ro_token, _ = create_key(app_env, scopes=['asset:read'])
+    client = make_client(app_env, route.ns)
+    admin_headers = {'Token': 'fixture-api-key'}
+
+    app_env.db.site.insert_many([
+        {
+            'site': f'https://batch-{i}.example.test',
+            'title': f'Batch Portal {i}',
+            'headers': 'HTTP/1.1 200 OK\r\nServer: nginx\r\nSet-Cookie: secret=1',
+            'header': 'legacy-header',
+            'body': '<html>large body</html>',
+            'favicon': {'hash': 12345, 'data': 'base64-blob'},
+        }
+        for i in range(250)
+    ])
+
+    assert client.post('/api/mcp/config', headers=admin_headers, json={'max_search_limit': 220}).status_code == 200
+    clamped = client.get(
+        '/api/mcp/search_assets?query=batch-&asset_type=site&limit=300',
+        headers={'Token': ro_token},
+    )
+    assert clamped.status_code == 200
+    body = clamped.get_json()
+    assert body['total'] == 220
+    assert len(body['items']) == 220
+    assert body['limit'] == 220
+    assert body['max_search_limit'] == 220
+    assert body['truncated'] is True
+    sample = body['items'][0]
+    assert 'headers' not in sample and 'header' not in sample and 'body' not in sample
+    assert 'data' not in sample.get('favicon', {})
+    assert sample.get('favicon', {}).get('hash') == 12345
+    last_log = app_env.db.mcp_log.find_one(sort=[('_id', -1)])
+    assert last_log['summary'] == '命中 220 条记录（已截断）'
+
+    assert client.post('/api/mcp/config', headers=admin_headers, json={'max_search_limit': 500}).status_code == 200
+    full = client.get(
+        '/api/mcp/search_assets?query=batch-&asset_type=site&limit=250',
+        headers={'Token': ro_token},
+    )
+    assert full.status_code == 200
+    full_body = full.get_json()
+    assert full_body['total'] == 250
+    assert full_body['limit'] == 250
+    assert full_body['max_search_limit'] == 500
+    assert full_body['truncated'] is False
+    last_log = app_env.db.mcp_log.find_one(sort=[('_id', -1)])
+    assert last_log['summary'] == '命中 250 条记录'
+
+    empty = client.get(
+        '/api/mcp/search_assets?query=no-such-asset&asset_type=site',
+        headers={'Token': ro_token},
+    )
+    assert empty.status_code == 200
+    empty_body = empty.get_json()
+    assert empty_body == {
+        'items': [],
+        'total': 0,
+        'type': 'site',
+        'limit': 10,
+        'max_search_limit': 500,
+        'truncated': False,
+    }

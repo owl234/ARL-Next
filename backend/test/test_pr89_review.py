@@ -236,7 +236,7 @@ def test_mongo_datetime_result_is_valid_mcp_json(app_env, mcp):
     {'tool_switches': {'create_scan_task': 'false'}},
     {'tool_switches': {'unknown': True}}, {'tool_switches': None},
     {'rate_limit_per_min': 0}, {'rate_limit_per_min': True},
-    {'max_search_limit': 201}, {'max_search_limit': '10'},
+    {'max_search_limit': 0}, {'max_search_limit': 1001}, {'max_search_limit': '10'},
 ])
 def test_invalid_policy_is_rejected_without_partial_write(app_env, payload):
     route = load_source(app_env.monkeypatch, 'app.routes.mcp', 'app/routes/mcp.py')
