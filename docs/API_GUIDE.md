@@ -589,14 +589,22 @@ Worker 不可达、控制指令没有完整确认或停止超时，均中止恢�
   - 双通道与分桶执行相互隔离：单通道异常不会丢弃其余已成功通道的命中结果；无可执行模板或无匹配目标时安全跳过。
   - 命中结果写入 `template_source`（`custom` / `community`），`GET /api/nuclei_result/` 与 `GET /api/asset_nuclei_result/` 均支持按 `template_source` 筛选；`POST /api/task/policy/` 支持可选字段 `related_scope_id`，用于资产组风险巡航任务完成后将命中结果同步回 `asset_nuclei_result` / `asset_vuln`。
 
-## 12. 零零信安（0.zone）被动子域名信息收集插件与连通性探活
+## 12. 情报凭据探测接口（搜索引擎 & 域名收集扩展插件）
 
-被动子域名信息收集插件配置统一通过 `GET` / `POST /api/system_config/general` 读写 `query_plugin_config`（需携带管理员 `Token` 请求头），其中内置零零信安（`zerozone`）插件字段与连通性探活接口规范如下：
+被动子域名信息收集插件配置（`query_plugin_config`）与搜索引擎反爬 Cookie（`so_search_cookie` / `bing_search_cookie`）统一通过 `GET` / `POST /api/system_config/general` 读写（需携带管理员 `Token` 请求头）。对应原位连通性探测接口如下：
 
 | 端点 / 配置路径 | 方法 | 说明 |
 | :--- | :--- | :--- |
-| `query_plugin_config.zerozone`（`GET` / `POST /api/system_config/general`） | `GET` / `POST` | 配置字段：`api_key`（0.zone API Key）、`page_size`（`1–100`，默认 `100`）、`max_page`（`1–100`，默认 `3`）、`enable_site`（布尔值，默认 `true`，开启后额外融合 `site` 站点模块与 TLS 证书 SAN）、`enable`（布尔值，默认 `false`） |
-| `/api/system_config/test_zerozone` | `POST` | 轻量探测零零信安 API Key 连通性并返回今日配额概况；请求体可选传入 `{"api_key": "<key>"}`，留空时自动回退使用已保存的 `query_plugin_config.zerozone.api_key` |
+| `query_plugin_config.zerozone`（`GET` / `POST /api/system_config/general`） | `GET` / `POST` | 零零信安配置字段：`api_key`（0.zone API Key）、`page_size`（`1–100`，默认 `100`）、`max_page`（`1–100`，默认 `3`）、`enable_site`（布尔值，默认 `true`，开启后额外融合 `site` 站点模块与 TLS 证书 SAN）、`enable`（布尔值，默认 `false`） |
+| `/api/system_config/test_zerozone` | `POST` | 轻量探测零零信安 API Key 连通性并返回今日配额概况（保留向下兼容）；请求体可选传入 `{"api_key": "<key>"}`，留空时回退使用已保存的 `query_plugin_config.zerozone.api_key` |
+| `/api/system_config/test_search_engines` | `POST` | 并发探测 360 搜索与必应搜索连通性及反爬状态（草稿优先、不落库）；请求体可选传入 `so_search_cookie` / `bing_search_cookie`，传空字符串按匿名探测、省略字段时回退读取已保存配置 |
+| `/api/system_config/test_query_plugin` | `POST` | 探测单个域名收集扩展插件连通性与凭据有效性（草稿优先、不落库）；请求体需传入 `plugin`，可选传入草稿 `config` 及 `fofa_url` / `fofa_key`（省略时回退读取已保存配置） |
 
-- **请求路由与配额消耗**：`POST /api/system_config/test_zerozone` 经 `intel` 代理域向 `https://0.zone/api/data/` 发起 `pagesize=1` 的轻量探测（仅消耗 1 次 `domain` 查询额度）；成功返回 `code: 200` 及 `data`（含 `ok: true`、`quota.domain`、`quota.site`、`today_api_search_count`），鉴权失败或上游异常返回 `code: 400` 并在错误文案中对 API Key 做脱敏处理。
-- **采集口径与平滑演进**：插件运行期通过 `domain` 模块（`url=$.<target>`）与可选 `site` 模块（`url==<target>`，提取 `url`、`redirect_url`、`hostname`、`ssl_hostname` 及证书 CN/SAN）双源融合并严格按点分边界过滤目标子域名；存量环境升级时由 `arlupdate.py` 一次性幂等补齐 `query_plugin_config.zerozone` 默认结构且不覆盖既有插件配置。
+- **搜索引擎探测口径（`POST /api/system_config/test_search_engines`）**：
+  - 统一经 `intel` 代理域并发请求 360 搜索与必应搜索首页（单次请求、不跟随外部跳转），返回 `data.so`、`data.bing` 与 `data.summary`。
+  - 单引擎 `status` 枚举：`ok`（已带 Cookie 且正常解析到结果）、`ok_anonymous`（未带 Cookie 匿名抓取正常）、`anti_bot`（命中验证码/重定向拦截或必应非中文结果页）、`unreachable`（网络超时或上游 HTTP 异常）；错误文案会对 Cookie 做脱敏处理。
+- **扩展插件分层探测口径（`POST /api/system_config/test_query_plugin`）**：
+  - 统一经 `intel` 代理域执行单次请求探测（超时约 9 秒，禁用多页翻页与长重试休眠），返回 `data` 字段包含 `plugin`、`ok`、`status`（`ok` / `unconfigured` / `auth_error` / `rate_limited` / `unreachable` / `unsupported`）、`probe_mode`（`account` / `minimal_query` / `none`）、`consumes_quota`、`latency_ms`、`message`、`quota_summary` 与 `detail`。
+  - **免扣额度账号接口优先**：`fofa`（`/api/v1/info/my`）、`quake_360`（`/api/v3/user/info`）、`securitytrails`（`/v1/account/usage`）、`zoomeye`（`POST /v2/userinfo`）均走账号/配额校验接口并返回余量摘要，不消耗搜索积分。
+  - **单次最小查询**：`zerozone`、`hunter_qax`（使用官方合规 `page_size=10` 查保留域 `nonexistent-arl-probe.invalid`）、`virustotal`、`chaos`、`alienvault`（携带免费 `X-OTX-API-KEY`）与其余免凭据公网源（`anubis`、`certspotter`、`crtsh`（查 `nonexistent-arl-probe.invalid` 规避大域超时）、`hackertarget`、`rapiddns`、`wayback`）均执行单次最小请求；所有异常文案均对 API Key / Token 及 URL 查询参数做脱敏处理。
+- **零零信安兼容与演进**：`POST /api/system_config/test_zerozone` 仍保持原有响应契约（成功 `code: 200` 含 `quota.domain`/`quota.site`/`today_api_search_count`，失败 `code: 400`）；插件运行期融合 `domain` 模块（`url=$.<target>`）与可选 `site` 模块（`url==<target>`，提取 `url`、`redirect_url`、`hostname`、`ssl_hostname` 及证书 CN/SAN），存量环境升级时由 `arlupdate.py` 幂等补齐 `query_plugin_config.zerozone` 默认结构且不覆盖既有插件配置。

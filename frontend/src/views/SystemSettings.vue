@@ -309,16 +309,48 @@
               <div class="card-title-with-meta">
                 <SearchOutlined class="card-title-icon" />
                 <span>{{ pageText('pages.searchEnginesAndOpenSourceIntelligence') }}</span>
+                <a-tag color="purple" class="proxy-route-tag" @click="jumpToProxyDomain('intel')">
+                  {{ pageText('pages.proxyDomainTagPrefix', { domain: 'INTEL' }) }}
+                </a-tag>
+                <a-tag v-if="searchEngineProbeSummary.visible" :color="searchEngineProbeSummary.color" style="margin: 0;">
+                  {{ searchEngineProbeSummary.text }}
+                </a-tag>
               </div>
+            </template>
+            <template #extra>
+              <a-button size="small" :loading="searchEngineChecks.loading" @click="verifySearchEngines">
+                <template #icon><ApiOutlined /></template>
+                {{ pageText('pages.testSearchEnginesBtn') }}
+              </a-button>
             </template>
             <a-row :gutter="24">
               <a-col :xs="24" :md="12">
-                <a-form-item :label="pageText('pages.360SearchCookieAntiBotAccess')" class="page-flush-bottom">
+                <a-form-item class="page-flush-bottom">
+                  <template #label>
+                    <div class="search-engine-label-row">
+                      <span>{{ pageText('pages.360SearchCookieAntiBotAccess') }}</span>
+                      <a-tooltip v-if="searchEngineChecks.so.status !== 'idle'" :title="getSearchEngineTooltip(searchEngineChecks.so)">
+                        <a-tag :color="searchEngineChecks.so.color" class="search-engine-status-tag">
+                          {{ searchEngineChecks.so.badgeText }}
+                        </a-tag>
+                      </a-tooltip>
+                    </div>
+                  </template>
                   <a-input-password v-model:value="generalForm.so_search_cookie" :placeholder="pageText('pages.enterA360SearchCookie')" />
                 </a-form-item>
               </a-col>
               <a-col :xs="24" :md="12">
-                <a-form-item :label="pageText('pages.bingSearchCookieBingSearchCookie')" class="page-flush-bottom">
+                <a-form-item class="page-flush-bottom">
+                  <template #label>
+                    <div class="search-engine-label-row">
+                      <span>{{ pageText('pages.bingSearchCookieBingSearchCookie') }}</span>
+                      <a-tooltip v-if="searchEngineChecks.bing.status !== 'idle'" :title="getSearchEngineTooltip(searchEngineChecks.bing)">
+                        <a-tag :color="searchEngineChecks.bing.color" class="search-engine-status-tag">
+                          {{ searchEngineChecks.bing.badgeText }}
+                        </a-tag>
+                      </a-tooltip>
+                    </div>
+                  </template>
                   <a-input-password v-model:value="generalForm.bing_search_cookie" :placeholder="pageText('pages.enterABingSearchCookie')" />
                 </a-form-item>
               </a-col>
@@ -331,14 +363,54 @@
               <div class="card-title-with-meta">
                 <AppstoreOutlined class="card-title-icon" />
                 <span>{{ pageText('pages.domainCollectionPluginConfigurationQueryPlugin') }}</span>
+                <a-tag color="purple" class="proxy-route-tag" @click="jumpToProxyDomain('intel')">
+                  {{ pageText('pages.proxyDomainTagPrefix', { domain: 'INTEL' }) }}
+                </a-tag>
+                <a-tag v-if="queryPluginBatchSummary.visible" :color="queryPluginBatchSummary.color" style="margin: 0;">
+                  {{ queryPluginBatchSummary.text }}
+                </a-tag>
               </div>
             </template>
             <template #extra>
-              <a-radio-group v-model:value="pluginFilterMode" size="small" button-style="solid">
-                <a-radio-button value="all">{{ pageText('pages.pluginFilterAll', { count: pluginTotalCount }) }}</a-radio-button>
-                <a-radio-button value="enabled">{{ pageText('pages.pluginFilterEnabled', { count: pluginEnabledCount }) }}</a-radio-button>
-                <a-radio-button value="key_required">{{ pageText('pages.pluginFilterWithKey', { count: pluginWithKeyCount }) }}</a-radio-button>
-              </a-radio-group>
+              <div class="plugin-card-extra">
+                <a-radio-group v-model:value="pluginFilterMode" size="small" button-style="solid">
+                  <a-radio-button value="all">{{ pageText('pages.pluginFilterAll', { count: pluginTotalCount }) }}</a-radio-button>
+                  <a-radio-button value="enabled">{{ pageText('pages.pluginFilterEnabled', { count: pluginEnabledCount }) }}</a-radio-button>
+                  <a-radio-button value="key_required">{{ pageText('pages.pluginFilterWithKey', { count: pluginWithKeyCount }) }}</a-radio-button>
+                </a-radio-group>
+
+                <a-button
+                  v-if="pluginBatchState.running"
+                  size="small"
+                  danger
+                  @click="stopPluginBatchTest"
+                >
+                  <template #icon><StopOutlined /></template>
+                  {{ pageText('pages.stopPluginBatchTestBtn') }}
+                </a-button>
+                <a-popconfirm
+                  v-else-if="enabledQuotaConsumingPlugins.length > 0"
+                  placement="topRight"
+                  :title="pageText('pages.pluginBatchQuotaConfirmTitle', { plugins: enabledQuotaConsumingPlugins.join(', ') })"
+                  :ok-text="pageText('pages.confirmStartTestBtn')"
+                  :cancel-text="pageText('pages.cancel')"
+                  @confirm="verifyEnabledQueryPlugins"
+                >
+                  <a-button size="small" :disabled="pluginEnabledCount === 0">
+                    <template #icon><ApiOutlined /></template>
+                    {{ pageText('pages.testEnabledPluginsBtn', { count: pluginEnabledCount }) }}
+                  </a-button>
+                </a-popconfirm>
+                <a-button
+                  v-else
+                  size="small"
+                  :disabled="pluginEnabledCount === 0"
+                  @click="verifyEnabledQueryPlugins"
+                >
+                  <template #icon><ApiOutlined /></template>
+                  {{ pageText('pages.testEnabledPluginsBtn', { count: pluginEnabledCount }) }}
+                </a-button>
+              </div>
             </template>
 
             <ArlEmpty v-if="filteredQueryPlugins.length === 0" :description="pageText('pages.pluginFilterEmpty')" />
@@ -348,7 +420,20 @@
                   <div class="plugin-tile-card">
                     <div class="plugin-tile-header">
                       <span class="plugin-tile-name">{{ pluginName }}</span>
-                      <a-switch v-model:checked="conf.enable" size="small" />
+                      <div class="plugin-tile-header-actions">
+                        <a-tooltip :title="getPluginProbeTooltip(pluginName)">
+                          <a-button
+                            size="small"
+                            class="plugin-tile-probe-btn"
+                            :loading="isPluginProbing(pluginName)"
+                            :disabled="pluginBatchState.running && !isPluginProbing(pluginName)"
+                            @click="verifySingleQueryPlugin(pluginName, conf)"
+                          >
+                            <template #icon><ApiOutlined /></template>
+                          </a-button>
+                        </a-tooltip>
+                        <a-switch v-model:checked="conf.enable" size="small" />
+                      </div>
                     </div>
 
                     <a-input-password
@@ -369,15 +454,6 @@
                       <div class="plugin-tile-option-row">
                         <a-checkbox v-model:checked="conf.enable_site">{{ pageText('pages.zerozoneEnableSite') }}</a-checkbox>
                       </div>
-                      <div class="plugin-tile-action-row">
-                        <a-button size="small" :loading="intelChecks.zerozone.loading" @click="verifyZeroZoneConnection(conf)">
-                          <template #icon><ApiOutlined /></template>
-                          {{ pageText('pages.testZerozoneBtn') }}
-                        </a-button>
-                        <a-tag v-if="intelChecks.zerozone.status !== 'idle'" :color="intelChecks.zerozone.color" class="plugin-probe-tag">
-                          {{ intelChecks.zerozone.text }}
-                        </a-tag>
-                      </div>
                     </div>
                     <div v-if="pluginName === 'certspotter'" style="margin-top: 8px;">
                       <a-input-number v-model:value="conf.max_page" :placeholder="pageText('pages.maxPagesPlaceholder')" size="small" class="page-full-width-input" />
@@ -395,6 +471,14 @@
                     </div>
                     <div v-if="!pluginRequiresCredential(conf, pluginName)" class="plugin-free-badge">
                       {{ pageText('pages.pluginNoCredentialNeeded') }}
+                    </div>
+
+                    <div v-if="getPluginProbeState(pluginName).status !== 'idle'" class="plugin-tile-probe-footer">
+                      <a-tooltip :title="getPluginProbeDetailText(pluginName)">
+                        <a-tag :color="getPluginProbeState(pluginName).color" class="plugin-probe-tag">
+                          {{ getPluginProbeState(pluginName).badgeText }}
+                        </a-tag>
+                      </a-tooltip>
                     </div>
                   </div>
                 </a-col>
@@ -1478,6 +1562,7 @@ import {
   EyeOutlined,
   EyeInvisibleOutlined,
   AimOutlined,
+  StopOutlined,
 } from '@ant-design/icons-vue';
 import { ref, reactive, onMounted, onUnmounted, onActivated, onDeactivated, computed, nextTick, watch, createVNode } from 'vue';
 import { message, Modal } from 'ant-design-vue';
@@ -1596,8 +1681,419 @@ const intelChecks = reactive({
   fofa: { loading: false, status: 'idle', color: 'default', text: '' },
   tyc: { loading: false, status: 'idle', color: 'default', text: '' },
   github: { loading: false, status: 'idle', color: 'default', text: '' },
-  zerozone: { loading: false, status: 'idle', color: 'default', text: '' },
 });
+
+const QUOTA_CONSUMING_PLUGIN_SET = new Set(['zerozone', 'hunter_qax', 'virustotal', 'chaos']);
+const PLUGIN_BATCH_CONCURRENCY = 4;
+
+const isPluginMissingCredential = (pluginName, conf) => {
+  if (pluginName === 'fofa') {
+    return !String(generalForm.value.fofa_key || '').trim();
+  }
+  if (pluginName === 'passivetotal') {
+    return !String(conf?.auth_email || '').trim() || !String(conf?.auth_key || '').trim();
+  }
+  if (hasOwn(conf, 'quake_token')) {
+    return !String(conf?.quake_token || '').trim();
+  }
+  if (hasOwn(conf, 'api_key')) {
+    return !String(conf?.api_key || '').trim();
+  }
+  return false;
+};
+
+const enabledQuotaConsumingPlugins = computed(() => (
+  queryPluginEntries.value
+    .filter(([name, conf]) => (
+      !!conf?.enable
+      && QUOTA_CONSUMING_PLUGIN_SET.has(name)
+      && !isPluginMissingCredential(name, conf)
+    ))
+    .map(([name]) => name)
+));
+
+const createEmptySearchEngineCheck = () => ({
+  status: 'idle',
+  color: 'default',
+  badgeText: '',
+  message: '',
+  latencyMs: 0,
+  hasCookie: false,
+});
+
+const searchEngineChecks = reactive({
+  loading: false,
+  so: createEmptySearchEngineCheck(),
+  bing: createEmptySearchEngineCheck(),
+});
+
+const mapSearchEngineCheck = (raw) => {
+  const status = raw?.status || 'unreachable';
+  const latencyMs = Number(raw?.latency_ms || 0);
+  const msg = raw?.message || '';
+  if (status === 'ok') {
+    return {
+      status,
+      color: 'success',
+      badgeText: pageText('pages.searchEngineStatusOk'),
+      message: msg,
+      latencyMs,
+      hasCookie: !!raw?.has_cookie,
+    };
+  }
+  if (status === 'ok_anonymous') {
+    return {
+      status,
+      color: 'cyan',
+      badgeText: pageText('pages.searchEngineStatusAnonymous'),
+      message: msg,
+      latencyMs,
+      hasCookie: false,
+    };
+  }
+  if (status === 'anti_bot') {
+    return {
+      status,
+      color: 'warning',
+      badgeText: pageText('pages.searchEngineStatusAntiBot'),
+      message: msg,
+      latencyMs,
+      hasCookie: !!raw?.has_cookie,
+    };
+  }
+  return {
+    status: 'unreachable',
+    color: 'error',
+    badgeText: pageText('pages.searchEngineStatusUnreachable'),
+    message: msg,
+    latencyMs,
+    hasCookie: !!raw?.has_cookie,
+  };
+};
+
+const getSearchEngineTooltip = (item) => {
+  if (!item || item.status === 'idle') return '';
+  const suffix = item.latencyMs > 0 ? ` (${item.latencyMs}ms)` : '';
+  return `${item.message || item.badgeText}${suffix}`;
+};
+
+const searchEngineProbeSummary = computed(() => {
+  const items = [searchEngineChecks.so, searchEngineChecks.bing];
+  if (items.every((it) => it.status === 'idle')) {
+    return { visible: false, color: 'default', text: '' };
+  }
+  const okCount = items.filter((it) => it.status === 'ok' || it.status === 'ok_anonymous').length;
+  const blockedCount = items.filter((it) => it.status === 'anti_bot').length;
+  const errCount = items.filter((it) => it.status === 'unreachable').length;
+  if (okCount === items.length) {
+    return {
+      visible: true,
+      color: 'success',
+      text: pageText('pages.searchEngineSummaryAllOk', { ok: okCount, total: items.length }),
+    };
+  }
+  return {
+    visible: true,
+    color: errCount === items.length ? 'error' : 'warning',
+    text: pageText('pages.searchEngineSummaryPartial', { ok: okCount, blocked: blockedCount, err: errCount }),
+  };
+});
+
+const verifySearchEngines = async () => {
+  if (searchEngineChecks.loading) return;
+  searchEngineChecks.loading = true;
+  try {
+    const res = await request.post('/api/system_config/test_search_engines', {
+      so_search_cookie: generalForm.value.so_search_cookie ?? '',
+      bing_search_cookie: generalForm.value.bing_search_cookie ?? '',
+    });
+    if (res.code === 200 && res.data) {
+      Object.assign(searchEngineChecks.so, mapSearchEngineCheck(res.data.so));
+      Object.assign(searchEngineChecks.bing, mapSearchEngineCheck(res.data.bing));
+      const summaryText = searchEngineProbeSummary.value.text;
+      const toastText = pageText('pages.searchEngineProbeDone', { summary: summaryText });
+      if (searchEngineProbeSummary.value.color === 'success') {
+        message.success(toastText);
+      } else if (searchEngineProbeSummary.value.color === 'error') {
+        message.error(toastText);
+      } else {
+        message.warning(toastText);
+      }
+    } else {
+      const errMsg = res.message || pageText('tasks.testFailed');
+      Object.assign(searchEngineChecks.so, mapSearchEngineCheck({ status: 'unreachable', message: errMsg }));
+      Object.assign(searchEngineChecks.bing, mapSearchEngineCheck({ status: 'unreachable', message: errMsg }));
+      message.error(errMsg);
+    }
+  } catch (err) {
+    const errMsg = err?.response?.data?.message || pageText('tasks.testRequestFailedCheckTheConfiguration');
+    Object.assign(searchEngineChecks.so, mapSearchEngineCheck({ status: 'unreachable', message: errMsg }));
+    Object.assign(searchEngineChecks.bing, mapSearchEngineCheck({ status: 'unreachable', message: errMsg }));
+    message.error(errMsg);
+  } finally {
+    searchEngineChecks.loading = false;
+  }
+};
+
+const pluginProbeStates = reactive({});
+const pluginBatchState = reactive({
+  running: false,
+  cancelled: false,
+  total: 0,
+  done: 0,
+  runId: 0,
+});
+
+const IDLE_PLUGIN_PROBE = {
+  loading: false,
+  status: 'idle',
+  color: 'default',
+  badgeText: '',
+  message: '',
+  quotaSummary: '',
+  latencyMs: 0,
+};
+
+const ensurePluginProbeState = (pluginName) => {
+  if (!pluginProbeStates[pluginName]) {
+    pluginProbeStates[pluginName] = { ...IDLE_PLUGIN_PROBE };
+  }
+  return pluginProbeStates[pluginName];
+};
+
+const getPluginProbeState = (pluginName) => pluginProbeStates[pluginName] || IDLE_PLUGIN_PROBE;
+const isPluginProbing = (pluginName) => !!pluginProbeStates[pluginName]?.loading;
+
+const getPluginProbeTooltip = (pluginName) => (
+  QUOTA_CONSUMING_PLUGIN_SET.has(pluginName)
+    ? pageText('pages.pluginSingleProbeQuotaTooltip')
+    : pageText('pages.pluginSingleProbeTooltip')
+);
+
+const getPluginProbeDetailText = (pluginName) => {
+  const st = getPluginProbeState(pluginName);
+  if (!st || st.status === 'idle') return '';
+  const parts = [];
+  if (st.message) parts.push(st.message);
+  if (st.quotaSummary && !st.message.includes(st.quotaSummary)) parts.push(st.quotaSummary);
+  const suffix = st.latencyMs > 0 ? ` (${st.latencyMs}ms)` : '';
+  return `${parts.join(' · ') || st.badgeText}${suffix}`;
+};
+
+const applyPluginProbeResult = (pluginName, payload) => {
+  const st = ensurePluginProbeState(pluginName);
+  const status = payload?.status || 'unreachable';
+  const quota = String(payload?.quota_summary || '').trim();
+  const latencyMs = Number(payload?.latency_ms || 0);
+  const msg = String(payload?.message || '').trim();
+
+  st.status = status;
+  st.quotaSummary = quota;
+  st.latencyMs = latencyMs;
+  st.message = msg;
+
+  if (status === 'ok') {
+    st.color = 'success';
+    st.badgeText = quota
+      ? pageText('pages.pluginProbeStatusOkQuota', { quota })
+      : pageText('pages.pluginProbeStatusOk', { ms: latencyMs });
+  } else if (status === 'unconfigured') {
+    st.color = 'default';
+    st.badgeText = pageText('pages.pluginProbeStatusUnconfigured');
+  } else if (status === 'rate_limited') {
+    st.color = 'warning';
+    st.badgeText = pageText('pages.pluginProbeStatusRateLimited');
+  } else if (status === 'auth_error') {
+    st.color = 'error';
+    st.badgeText = pageText('pages.pluginProbeStatusAuthErr');
+  } else if (status === 'unsupported') {
+    st.color = 'default';
+    st.badgeText = pageText('pages.pluginProbeStatusUnsupported');
+  } else {
+    st.color = 'error';
+    st.badgeText = pageText('pages.pluginProbeStatusUnreachable');
+  }
+  return st;
+};
+
+const queryPluginBatchSummary = computed(() => {
+  if (pluginBatchState.running) {
+    return {
+      visible: true,
+      color: 'processing',
+      text: pageText('pages.pluginBatchProgressTag', {
+        done: pluginBatchState.done,
+        total: pluginBatchState.total,
+      }),
+    };
+  }
+  const activeStates = queryPluginEntries.value
+    .map(([name]) => pluginProbeStates[name])
+    .filter((st) => st && st.status !== 'idle');
+  if (activeStates.length === 0) {
+    return { visible: false, color: 'default', text: '' };
+  }
+  let okCount = 0;
+  let limitedCount = 0;
+  let skippedCount = 0;
+  let failedCount = 0;
+  for (const st of activeStates) {
+    if (st.status === 'ok') okCount += 1;
+    else if (st.status === 'rate_limited') limitedCount += 1;
+    else if (st.status === 'unconfigured' || st.status === 'unsupported') skippedCount += 1;
+    else failedCount += 1;
+  }
+  const segments = [];
+  if (okCount > 0) segments.push(pageText('pages.pluginBatchSummaryOkCount', { count: okCount }));
+  if (limitedCount > 0) segments.push(pageText('pages.pluginBatchSummaryLimitedCount', { count: limitedCount }));
+  if (skippedCount > 0) segments.push(pageText('pages.pluginBatchSummarySkippedCount', { count: skippedCount }));
+  if (failedCount > 0) segments.push(pageText('pages.pluginBatchSummaryFailedCount', { count: failedCount }));
+
+  let color = 'success';
+  if (failedCount > 0 && okCount === 0 && limitedCount === 0) color = 'error';
+  else if (failedCount > 0 || limitedCount > 0 || skippedCount > 0) color = 'warning';
+
+  return {
+    visible: true,
+    color,
+    text: segments.join(' · '),
+  };
+});
+
+const verifySingleQueryPlugin = async (pluginName, conf, opts = {}) => {
+  const { silent = false } = opts;
+  const st = ensurePluginProbeState(pluginName);
+  if (st.loading) return st;
+
+  if (isPluginMissingCredential(pluginName, conf)) {
+    applyPluginProbeResult(pluginName, {
+      status: 'unconfigured',
+      message: pageText('pages.pluginProbeStatusUnconfigured'),
+      latency_ms: 0,
+    });
+    if (!silent) {
+      message.warning(`${pluginName}: ${st.badgeText}`);
+    }
+    return st;
+  }
+
+  st.loading = true;
+  try {
+    const payload = {
+      plugin: pluginName,
+      config: { ...(conf || {}) },
+    };
+    if (pluginName === 'fofa') {
+      payload.fofa_url = generalForm.value.fofa_url ?? '';
+      payload.fofa_key = generalForm.value.fofa_key ?? '';
+    }
+    const res = await request.post('/api/system_config/test_query_plugin', payload);
+    if (res.code === 200 && res.data) {
+      applyPluginProbeResult(pluginName, res.data);
+    } else {
+      applyPluginProbeResult(pluginName, {
+        status: 'unreachable',
+        message: res.message || pageText('tasks.testFailed'),
+      });
+    }
+    if (!silent) {
+      const detail = getPluginProbeDetailText(pluginName);
+      if (st.status === 'ok') message.success(`${pluginName}: ${detail}`);
+      else if (st.status === 'rate_limited' || st.status === 'unconfigured' || st.status === 'unsupported') message.warning(`${pluginName}: ${detail}`);
+      else message.error(`${pluginName}: ${detail}`);
+    }
+    return st;
+  } catch (err) {
+    const errMsg = err?.response?.data?.message || pageText('tasks.testRequestFailedCheckTheConfiguration');
+    applyPluginProbeResult(pluginName, {
+      status: 'unreachable',
+      message: errMsg,
+    });
+    if (!silent) {
+      message.error(`${pluginName}: ${errMsg}`);
+    }
+    return st;
+  } finally {
+    st.loading = false;
+  }
+};
+
+const stopPluginBatchTest = (opts = {}) => {
+  if (!pluginBatchState.running) return;
+  const { silent = false } = opts;
+  pluginBatchState.cancelled = true;
+  pluginBatchState.running = false;
+  pluginBatchState.runId += 1;
+  if (!silent) {
+    message.info(pageText('pages.pluginBatchStoppedMsg', {
+      done: pluginBatchState.done,
+      total: pluginBatchState.total,
+    }));
+  }
+};
+
+const verifyEnabledQueryPlugins = async () => {
+  if (pluginBatchState.running) return;
+  const enabledEntries = queryPluginEntries.value.filter(([, conf]) => !!conf?.enable);
+  if (enabledEntries.length === 0) {
+    message.warning(pageText('pages.pluginBatchNoEnabledWarn'));
+    return;
+  }
+
+  const currentRunId = pluginBatchState.runId + 1;
+  pluginBatchState.runId = currentRunId;
+  pluginBatchState.running = true;
+  pluginBatchState.cancelled = false;
+  pluginBatchState.total = enabledEntries.length;
+  pluginBatchState.done = 0;
+
+  const runnable = [];
+  for (const [name, conf] of enabledEntries) {
+    if (isPluginMissingCredential(name, conf)) {
+      applyPluginProbeResult(name, {
+        status: 'unconfigured',
+        message: pageText('pages.pluginProbeStatusUnconfigured'),
+        latency_ms: 0,
+      });
+      pluginBatchState.done += 1;
+    } else {
+      runnable.push([name, conf]);
+    }
+  }
+
+  let cursor = 0;
+  const workerCount = Math.min(PLUGIN_BATCH_CONCURRENCY, runnable.length);
+  const runWorker = async () => {
+    while (cursor < runnable.length) {
+      if (pluginBatchState.cancelled || pluginBatchState.runId !== currentRunId) {
+        return;
+      }
+      const idx = cursor;
+      cursor += 1;
+      const [name, conf] = runnable[idx];
+      await verifySingleQueryPlugin(name, conf, { silent: true });
+      if (pluginBatchState.runId === currentRunId) {
+        pluginBatchState.done += 1;
+      }
+    }
+  };
+
+  try {
+    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+  } finally {
+    if (pluginBatchState.runId === currentRunId) {
+      const wasCancelled = pluginBatchState.cancelled;
+      pluginBatchState.running = false;
+      if (!wasCancelled) {
+        const summary = queryPluginBatchSummary.value;
+        const toastText = pageText('pages.pluginBatchCompletedMsg', { summary: summary.text });
+        if (summary.color === 'success') message.success(toastText);
+        else if (summary.color === 'error') message.error(toastText);
+        else message.warning(toastText);
+      }
+    }
+  }
+};
 
 const ensureIntelSavedBeforeCheck = async () => {
   const dirtyKeys = Object.keys(pendingByGroup.value.api_config || {});
@@ -1730,47 +2226,6 @@ const verifyGithubToken = async () => {
     message.error(msg);
   } finally {
     intelChecks.github.loading = false;
-  }
-};
-
-const verifyZeroZoneConnection = async (conf) => {
-  const apiKey = String(conf?.api_key || '').trim();
-  if (!apiKey) {
-    intelChecks.zerozone.status = 'error';
-    intelChecks.zerozone.color = 'warning';
-    intelChecks.zerozone.text = pageText('pages.zerozoneKeyRequired');
-    message.warning(intelChecks.zerozone.text);
-    return;
-  }
-  intelChecks.zerozone.loading = true;
-  try {
-    const res = await request.post('/api/system_config/test_zerozone', { api_key: apiKey });
-    if (res.code === 200 && res.data?.ok) {
-      const q = res.data.quota || {};
-      const parts = [];
-      if (q.domain) parts.push(`domain ${q.domain}`);
-      if (q.site) parts.push(`site ${q.site}`);
-      intelChecks.zerozone.status = 'ok';
-      intelChecks.zerozone.color = 'success';
-      intelChecks.zerozone.text = parts.length > 0
-        ? pageText('pages.zerozoneProbeOkWithQuota', { quota: parts.join(' · ') })
-        : pageText('pages.zerozoneProbeOk');
-      message.success(intelChecks.zerozone.text);
-    } else {
-      const errMsg = res.message || res.data?.message || pageText('tasks.testFailed');
-      intelChecks.zerozone.status = 'error';
-      intelChecks.zerozone.color = 'error';
-      intelChecks.zerozone.text = pageText('pages.zerozoneProbeErr', { msg: errMsg });
-      message.error(intelChecks.zerozone.text);
-    }
-  } catch (err) {
-    const msg = err?.response?.data?.message || pageText('tasks.testRequestFailedCheckTheConfiguration');
-    intelChecks.zerozone.status = 'error';
-    intelChecks.zerozone.color = 'error';
-    intelChecks.zerozone.text = pageText('pages.zerozoneProbeErr', { msg });
-    message.error(intelChecks.zerozone.text);
-  } finally {
-    intelChecks.zerozone.loading = false;
   }
 };
 
@@ -3648,6 +4103,7 @@ onDeactivated(() => {
   updatePanelRef.value?.closeModals?.();
   backupPanelRef.value?.closeModals?.();
   clearAllDictPollTimers();
+  stopPluginBatchTest({ silent: true });
 });
 
 onUnmounted(() => {
@@ -3656,6 +4112,7 @@ onUnmounted(() => {
   proxyPanelRef.value?.stopTimers?.();
   updatePanelRef.value?.stopUpdateTimers?.();
   clearAllDictPollTimers();
+  stopPluginBatchTest({ silent: true });
   backupPanelRef.value?.stopProgressTracking?.();
 });
 
@@ -3782,6 +4239,25 @@ onBeforeRouteLeave(() => {
   cursor: pointer;
 }
 
+.search-engine-label-row {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.search-engine-status-tag {
+  margin: 0;
+  cursor: help;
+}
+
+.plugin-card-extra {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .plugin-grid-container {
   background: var(--arl-bg-light);
   border-radius: 6px;
@@ -3794,13 +4270,34 @@ onBeforeRouteLeave(() => {
   padding: 12px;
   border-radius: 6px;
   min-height: 92px;
+  display: flex;
+  flex-direction: column;
 }
 
 .plugin-tile-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 8px;
   margin-bottom: 10px;
+}
+
+.plugin-tile-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.plugin-tile-probe-btn {
+  padding: 0 6px;
+  height: 22px;
+  line-height: 20px;
+  color: var(--arl-text-secondary);
+}
+
+.plugin-tile-probe-btn:hover:not(:disabled) {
+  color: var(--arl-theme-color);
 }
 
 .plugin-tile-name {
@@ -3831,11 +4328,12 @@ onBeforeRouteLeave(() => {
   line-height: 1.4;
 }
 
-.plugin-tile-action-row {
+.plugin-tile-probe-footer {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--arl-border-color);
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
 }
 
 .plugin-probe-tag {
@@ -3843,6 +4341,7 @@ onBeforeRouteLeave(() => {
   max-width: 100%;
   white-space: normal;
   word-break: break-word;
+  cursor: help;
 }
 
 .plugin-free-badge {

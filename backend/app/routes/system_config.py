@@ -838,6 +838,63 @@ class TestZeroZone(ARLResource):
         }
 
 
+@ns.route('/test_search_engines')
+class TestSearchEngines(ARLResource):
+    @auth
+    def post(self):
+        """
+        并发轻量探测 360 搜索与必应搜索的连通性及反爬状态（草稿优先，不落库）
+        """
+        from flask import request
+        from app.services.intel_probe_service import probe_search_engines
+
+        req_data = request.get_json(silent=True) or {}
+        so_cookie = req_data["so_search_cookie"] if "so_search_cookie" in req_data else None
+        bing_cookie = req_data["bing_search_cookie"] if "bing_search_cookie" in req_data else None
+
+        result = probe_search_engines(
+            so_search_cookie=so_cookie,
+            bing_search_cookie=bing_cookie,
+        )
+        return {
+            "code": 200,
+            "message": "搜索引擎探测完成",
+            "data": result,
+        }
+
+
+@ns.route('/test_query_plugin')
+class TestQueryPlugin(ARLResource):
+    @auth
+    def post(self):
+        """
+        轻量探测单个域名收集扩展插件（QUERY_PLUGIN）连通性与凭据有效性（草稿优先，不落库）
+        """
+        from flask import request
+        from app.services.intel_probe_service import probe_query_plugin
+
+        req_data = request.get_json(silent=True) or {}
+        plugin_name = str(req_data.get("plugin") or "").strip()
+        if not plugin_name:
+            return {"code": 400, "message": "缺少必填参数 plugin"}, 400
+
+        draft_config = req_data.get("config") if "config" in req_data and isinstance(req_data.get("config"), dict) else None
+        fofa_url = req_data["fofa_url"] if "fofa_url" in req_data else None
+        fofa_key = req_data["fofa_key"] if "fofa_key" in req_data else None
+
+        result = probe_query_plugin(
+            plugin_name,
+            draft_config,
+            fofa_url=fofa_url,
+            fofa_key=fofa_key,
+        )
+        return {
+            "code": 200,
+            "message": result.get("message") or "探测完成",
+            "data": result,
+        }
+
+
 from flask import request as flask_req
 
 

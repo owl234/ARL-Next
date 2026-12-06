@@ -33,8 +33,9 @@ FOFA:
 # 测试命令 python3.6 -m test.test_query_plugin [source1] [source2]
 # 域名查询插件配置, enable 字段可以单独控制是否启用该插件，如果没有这个字段也会默认启用
 QUERY_PLUGIN:
-  alienvault:
-    enable: true
+  alienvault: # 网站 https://otx.alienvault.com/ （需填写免费 OTX API Key）
+    api_key: ""
+    enable: false
   certspotter: # https://www.certspotter.com/
     after_id: 1
     max_page: 3
@@ -43,8 +44,8 @@ QUERY_PLUGIN:
     enable: true
   hackertarget:
     enable: true
-  anubis:
-    enable: true
+  anubis: # 上游 jldc.me 已重定向至 jonlu.ca 并受 Cloudflare 拦截，默认关闭
+    enable: false
   wayback:
     enable: true
   fofa:  # fofa 的key配置在上面

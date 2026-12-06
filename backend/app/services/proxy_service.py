@@ -81,6 +81,8 @@ INTEL_HINT_HOSTS = frozenset({
     "api.hunter.how",
     "quake.360.net",
     "api.zoomeye.org",
+    "api.zoomeye.ai",
+    "0.zone",
     "api.securitytrails.com",
     "www.virustotal.com",
     "crt.sh",

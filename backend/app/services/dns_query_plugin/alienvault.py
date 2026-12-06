@@ -7,13 +7,22 @@ class Query(DNSQueryBase):
         super(Query, self).__init__()
         self.source_name = "alienvault"
         self.api_url = "https://otx.alienvault.com/"
+        self.api_key = None
+
+    def init_key(self, api_key=None, **kwargs):
+        self.api_key = str(api_key or "").strip()
 
     def sub_domains(self, target):
         url = "{}api/v1/indicators/domain/{}/passive_dns".format(self.api_url, target)
+        headers = {"X-OTX-API-KEY": self.api_key} if self.api_key else {}
         retries = 3
+        items = None
         for attempt in range(retries):
             try:
-                response = utils.http_req(url, 'get', timeout=(10.1, 15.1))
+                response = utils.http_req(url, 'get', headers=headers, proxy_domain="intel", timeout=(10.1, 15.1))
+                if response.status_code in (401, 403):
+                    self.logger.warning(f"AlienVault auth error for {target}: HTTP {response.status_code}")
+                    return []
                 items = response.json()
                 break
             except Exception as e:

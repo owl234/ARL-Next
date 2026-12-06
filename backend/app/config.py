@@ -116,13 +116,17 @@ DYNAMIC_KEYS_MAP = {
 }
 
 DEFAULT_BUILTIN_QUERY_PLUGINS = {
+    "alienvault": {
+        "api_key": "",
+        "enable": False,
+    },
     "zerozone": {
         "api_key": "",
         "page_size": 100,
         "max_page": 3,
         "enable_site": True,
         "enable": False,
-    }
+    },
 }
 
 
