@@ -412,10 +412,11 @@ ARL-Next 集成了 Model Context Protocol，同时支持 **Streamable HTTP (`202
 | 访问路径 | 协议与动词 | 说明 | 鉴权通道 |
 | :--- | :--- | :--- | :--- |
 | `/mcp`（及 `/mcp/http`） | HTTP POST / DELETE (`application/json`) | 远程 MCP Streamable HTTP 端点（`POST` 处理 JSON-RPC 2.0 请求与通知并经 `Mcp-Session-Id` 维护会话，`DELETE` 关闭会话，`GET` 返回 `405`） | `Authorization: Bearer <TOKEN>`、`Token: <TOKEN>`、`X-API-Key: <TOKEN>` 或 `?token=<TOKEN>` |
+| `/mcp/health` | HTTP GET (`application/json`) | 远程 MCP 异步服务网关健康探活端点（返回运行状态、活跃会话数、线程池容量与在途异步审计数） | 免鉴权（仅返回运行状态计数） |
 | `/mcp/sse` | HTTP GET (`text/event-stream`) | 远程 MCP Legacy SSE 握手端点，维持长连接并推送 `endpoint` 与消息事件 | 同上 |
 | `/mcp/message` | HTTP POST (`application/json`) | 远程 MCP Legacy SSE 消息上行端点，接收 JSON-RPC 2.0 请求（需携带 `?sessionId=`，兼容 `chunked` 编码与 `null` 参数） | 同上 |
 | `/api/mcp/tools` | HTTP GET (`application/json`) | 按当前凭据 Scope 与全局开关交集返回可用 MCP 工具列表与参数 Schema | `Token: <TOKEN>`、`Authorization: Bearer <TOKEN>` 或 `X-API-Key: <TOKEN>` |
-| `/api/mcp/asset_profile` | HTTP GET (`application/json`) | 原生多维资产画像聚合接口，跨集合提取网络/Web/证书（含 `asset_cert` 兜底）/漏洞/泄露情报，并自动隔离同 IP 共享 CDN/WAF 旁站至 `same_ip_sites` | 同上 |
+| `/api/mcp/asset_profile` | HTTP GET (`application/json`) | 原生多维资产画像聚合接口（支持 `target`、可选互斥 `task_id` / `scope_id`），跨集合提取网络/Web/证书（含 `asset_cert` 兜底）/漏洞/泄露情报，内置短期缓存并自动隔离同 IP 共享 CDN/WAF 旁站至 `same_ip_sites` | 同上 |
 | `/api/mcp/attack_surface_summary` | HTTP GET (`application/json`) | 攻击面全局鸟瞰聚合接口（`scope_id` 或 `task_id` 二选一，`top_n` 1–50），单次返回 13 维计数、Top 指纹/非标端口/服务/WIH/C 段/NPoC 与漏洞摘要 | 同上 |
 | `/api/mcp/enterprise_profile` | HTTP GET (`application/json`) | 原生企业生态资产画像聚合接口，自适应解析企业、提供概览统计与分维度下钻 | 同上 |
 | `/api/mcp/enterprises` | HTTP GET (`application/json`) | 分页列出全部企业全景测绘任务（`icp_task`，含未创建资产组的企业），支持 `keyword`/`status`/`page`/`size` | 同上 |
@@ -439,7 +440,7 @@ ARL-Next 集成了 Model Context Protocol，同时支持 **Streamable HTTP (`202
 
 | 工具名称 | 类别 | 核心入参 | 功能说明 | 启用条件 |
 | :--- | :--- | :--- | :--- | :--- |
-| `get_asset_profile` | 只读画像 | `target` (必填), `task_id` (可选) | 综合资产情报关联（IP/端口/服务/Web指纹/证书含 `asset_cert` 兜底/漏洞/泄露，按域名查询隔离同 IP 旁站到 `same_ip_sites`） | 默认启用 |
+| `get_asset_profile` | 只读画像 | `target` (必填), `scope_id` (可选，限定 `asset_*`), `task_id` (可选，与 `scope_id` 互斥) | 综合资产情报关联（IP/端口/服务/Web指纹/证书含 `asset_cert` 兜底/漏洞/泄露，支持按 `scope_id` 索引切片查询与 30s 短期缓存，按域名查询隔离同 IP 旁站到 `same_ip_sites`） | 默认启用 |
 | `get_attack_surface_summary` | 只读鸟瞰 | `scope_id` 或 `task_id` (二选一互斥), `top_n` (可选，1–50，默认 15) | 一跳汇总 13 维精确计数、Top Web 指纹、Top 非标端口与服务、WIH 类别（含高危凭据拆分）、Top C 段、NPoC 协议与漏洞摘要 | 默认启用 |
 | `get_enterprise_profile` | 只读画像 | `target` (必填), `category`, `page`, `size`, `task_id` | 企业全景生态资产画像与组织架构（工商背景、ICP备案、APP、小程序、快应用、公众号、微博、投资关系） | 默认启用 |
 | `list_enterprises` | 只读发现 | `keyword`, `status`, `page`, `size` (均可选) | 分页枚举全部企业全景测绘任务（`icp_task`，含未创建资产组的企业）及关联资产组状态 | 默认启用 |
@@ -448,7 +449,7 @@ ARL-Next 集成了 Model Context Protocol，同时支持 **Streamable HTTP (`202
 | `list_tasks` | 只读发现 | `keyword`, `status`, `page`, `size` (均可选) | 分页枚举扫描任务，沿用任务列表聚合状态口径（`active` / `abnormal` 等）与标准中文状态文案 | 默认启用 |
 | `list_asset_groups` | 只读发现 | `keyword`, `scope_type` (`all`/`domain`/`ip`/`mixed`), `page`, `size` (均可选) | 分页枚举资产组、纳管范围预览及 13 维精确资产计数（`site`/`domain`/`ip`/`service`/`vuln`/`nuclei_result`/`fileleak`/`wih`/`url`/`stat_finger`/`cert`/`cip`/`npoc_service`） | 默认启用 |
 | `list_policies` | 只读发现 | `keyword`, `page`, `size` (均可选) | 分页枚举扫描策略模板及核心能力摘要 | 默认启用 |
-| `create_scan_task` | 受控调度 | `name`, `target`, `policy_id` | 通过标准目标校验与轻重队列投递扫描任务 | 管理台启用工具且 Key 具有 `task:dispatch` |
+| `create_scan_task` | 受控调度 | `name`, `target`, `policy_id`, `scope_id` (可选), `force` (可选，默认 `false`) | 通过标准目标校验、可选资产组白名单边界校验（`scope_id`）及 10 分钟同目标幂等去重后投递扫描任务 | 管理台启用工具且 Key 具有 `task:dispatch` |
 | `stop_scan_task` | 受控调度 | `task_id` (必填) | 撤销 Celery 任务并记录停止状态 | 管理台启用工具且 Key 具有 `task:dispatch` |
 
 - `tools/list` 和执行入口使用相同的全局开关及 Key Scope。数据库中的显式开关优先；没有保存开关时，`ARL_MCP_ENABLE_DISPATCH` 作为写工具的默认值。
@@ -456,7 +457,8 @@ ARL-Next 集成了 Model Context Protocol，同时支持 **Streamable HTTP (`202
 - Streamable HTTP 与 SSE 每次上行请求均重新校验凭据及会话归属；吊销、删除、到期或轮换凭据后，既有会话立即失效。显式请求头必须与会话绑定凭据一致，有效期统一按 UTC 判断。
 - Stdio 专用 Key 可通过 `/api/mcp/tools` 动态发现可用工具，并按 Scope 与全局开关访问对应工具端点（只读 `asset:read` 对应 9 个只读工具端点；受控调度 `task:dispatch` 对应 `/api/mcp/create_scan_task`、`/api/mcp/stop_scan_task`），不具备其他管理 REST 接口权限。Streamable HTTP、SSE 和全部 11 个 REST 工具端点共用每个凭据的固定分钟限额；超限返回 HTTP `429` 和 `Retry-After`，每分钟仅记录首次超限审计，配额存储不可用时返回 `503`。
 - 管理台生成配置需要完整 Key。新建 Key 的明文仅保留在当前页面；再次打开页面时需粘贴先前保存的完整值，不能使用列表中的脱敏前缀。导出脚本使用 `POST /api/mcp/export_server`，JSON 为 `{"host":"https://arl.example","raw_key":"<完整 MCP Key>"}`；账号凭据仍放在 `Token` 请求头。GET 不接受 `raw_key`。
-- `create_scan_task` 对混合目标可能创建多个任务，响应通过 `task_ids` 返回全部 ID，兼容字段 `task_id` 为第一个 ID。策略绑定的资产范围仍在提交前统一校验。
+- `create_scan_task` 对混合目标可能创建多个任务，响应通过 `task_ids` 返回全部 ID，兼容字段 `task_id` 为第一个 ID。传入 `scope_id` 时将校验策略绑定一致性并强制执行 `validate_task_scope` 资产组范围白名单检查；默认开启 10 分钟同目标活跃/近期任务幂等去重（命中时返回 `status: "duplicate"`、`deduplicated: true` 及已有 `task_id`/`task_ids`，显式传 `force=true` 可跳过）。
+- 多 Worker 并发优化与配额建议：`arl-mcp` 默认采用专用有界线程池（`ARL_MCP_THREAD_WORKERS=24`）、后台非阻塞审计落盘（`ARL_MCP_ASYNC_AUDIT=true`）、`get_attack_surface_summary` 与 `get_asset_profile` 30 秒短期内存缓存（`ARL_MCP_SUMMARY_CACHE_TTL=30`、`ARL_MCP_PROFILE_CACHE_TTL=30`）及策略 5 秒短期缓存（`ARL_MCP_POLICY_CACHE_TTL=5`，保存策略时即刻失效）。多并发 Agent（如 ARTEX `workers=3~5`）共享同一 Key 时，建议在「MCP 中心」将 `rate_limit_per_min` 调整至 `300–500` 或按任务拆分独立 Key。
 
 > [!NOTE]
 > - 生产反向代理已针对 `/mcp/sse` 配置专用流式转发（禁用缓冲、长连接保活 24 小时）；

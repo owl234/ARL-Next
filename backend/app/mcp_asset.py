@@ -7,7 +7,10 @@
 import copy
 import datetime
 import ipaddress
+import os
 import re
+import threading
+import time
 from bson import ObjectId
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.parse import urlparse
@@ -16,6 +19,42 @@ from app import utils
 from app.utils import get_logger
 
 logger = get_logger()
+
+_SUMMARY_CACHE_LOCK = threading.Lock()
+_SUMMARY_CACHE: dict[tuple, tuple[float, dict]] = {}
+_SUMMARY_CACHE_MAX_SIZE = 128
+_PROFILE_CACHE_LOCK = threading.Lock()
+_PROFILE_CACHE: dict[tuple, tuple[float, dict]] = {}
+_PROFILE_CACHE_MAX_SIZE = 256
+MCP_DISPATCH_DEDUP_WINDOW_SECONDS = 600
+
+
+def _get_summary_cache_ttl() -> float:
+    raw = os.environ.get("ARL_MCP_SUMMARY_CACHE_TTL", "30").strip()
+    try:
+        return max(0.0, min(300.0, float(raw)))
+    except ValueError:
+        return 30.0
+
+
+def _get_profile_cache_ttl() -> float:
+    raw = os.environ.get("ARL_MCP_PROFILE_CACHE_TTL", "30").strip()
+    try:
+        return max(0.0, min(300.0, float(raw)))
+    except ValueError:
+        return 30.0
+
+
+def clear_mcp_summary_cache():
+    """清空攻击面鸟瞰短期缓存（供测试或主动刷新使用）。"""
+    with _SUMMARY_CACHE_LOCK:
+        _SUMMARY_CACHE.clear()
+
+
+def clear_mcp_profile_cache():
+    """清空单目标资产画像短期缓存（供测试或主动刷新使用）。"""
+    with _PROFILE_CACHE_LOCK:
+        _PROFILE_CACHE.clear()
 
 
 def _clean_empty(val):
@@ -38,12 +77,29 @@ def _clean_empty(val):
     return val
 
 
-def build_asset_profile(target: str, task_id: str = ""):
-    """全链路资产画像聚合器：单次查询跨集合关联 IP、端口服务、Web指纹、证书、漏洞与泄露"""
+def build_asset_profile(target: str, task_id: str = "", scope_id: str = ""):
+    """全链路资产画像聚合器：单次查询跨集合关联 IP、端口服务、Web指纹、证书、漏洞与泄露。
+    支持传入可选 scope_id 限定资产组 asset_* 集合范围并内置短期内存缓存。"""
     target = str(target or "").strip()
     task_id = str(task_id or "").strip()
+    scope_id = str(scope_id or "").strip()
     if not target:
         return {"code": 400, "message": "Target parameter is required"}
+    if task_id and scope_id:
+        return {"code": 400, "status": "error", "message": "scope_id and task_id cannot be specified together"}
+    if scope_id and (len(scope_id) != 24 or not ObjectId.is_valid(scope_id)):
+        return {"code": 400, "status": "error", "message": "Invalid 24-character scope_id"}
+
+    cache_ttl = _get_profile_cache_ttl()
+    cache_key = None
+    if cache_ttl > 0:
+        anchor_coll = utils.conn_db("asset_site" if scope_id else "site")
+        cache_key = (id(anchor_coll), target.lower(), task_id, scope_id)
+        now_mono = time.monotonic()
+        with _PROFILE_CACHE_LOCK:
+            cached_entry = _PROFILE_CACHE.get(cache_key)
+            if cached_entry and (now_mono - cached_entry[0]) < cache_ttl:
+                return copy.deepcopy(cached_entry[1])
 
     # 1. 规范化输入标的（支持 IPv4 / IPv6 / 域名 / URL）
     def _is_valid_ip(val: str) -> bool:
@@ -79,6 +135,24 @@ def build_asset_profile(target: str, task_id: str = ""):
     task_filter = {}
     if task_id and len(task_id) == 24:
         task_filter["task_id"] = task_id
+    scope_filter = {"scope_id": scope_id} if scope_id else {}
+
+    def _query_collection(base_name: str, query_dict: dict, *, projection=None, limit: int = 20):
+        """按 scope_id / task_id / 全局优先级查询对应集合，传入 scope_id 时直接命中 asset_* 索引切片。"""
+        if scope_filter:
+            scoped_q = {**query_dict, **scope_filter}
+            coll = utils.conn_db(f"asset_{base_name}")
+            cur = coll.find(scoped_q, projection) if projection else coll.find(scoped_q)
+            return list(cur.sort("_id", -1).limit(limit))
+        base_q = {**query_dict, **task_filter} if task_filter else query_dict
+        base_coll = utils.conn_db(base_name)
+        cur = base_coll.find(base_q, projection) if projection else base_coll.find(base_q)
+        docs = list(cur.sort("_id", -1).limit(limit))
+        if not docs and not task_filter:
+            asset_coll = utils.conn_db(f"asset_{base_name}")
+            cur_asset = asset_coll.find(query_dict, projection) if projection else asset_coll.find(query_dict)
+            docs = list(cur_asset.sort("_id", -1).limit(limit))
+        return docs
 
     profile = {"target": target}
     resolved_ips = set()
@@ -91,10 +165,7 @@ def build_asset_profile(target: str, task_id: str = ""):
 
     # 2. DNS / Domain 解析层
     if hostname:
-        domain_query = {"domain": hostname, **task_filter}
-        domain_docs = list(utils.conn_db('domain').find(domain_query).sort("_id", -1).limit(5))
-        if not domain_docs and not task_filter:
-            domain_docs = list(utils.conn_db('asset_domain').find({"domain": hostname}).sort("_id", -1).limit(5))
+        domain_docs = _query_collection("domain", {"domain": hostname}, limit=5)
 
         for doc in domain_docs:
             ips = doc.get("ips") or []
@@ -113,32 +184,26 @@ def build_asset_profile(target: str, task_id: str = ""):
                             resolved_ips.add(v.strip())
                 elif isinstance(rec_val, str) and _is_valid_ip(rec_val.strip()):
                     resolved_ips.add(rec_val.strip())
-        # 若 domain/asset_domain 未命中，兜底从 site/asset_site 提取该主机的解析 IP
+        # 若 domain/asset_domain 未命中，兜底从 site/asset_site 提取该主机的解析 IP（先精确 hostname 命中索引）
         if not resolved_ips:
-            site_ip_q = {
-                "$or": [
-                    {"hostname": hostname},
+            site_ip_docs = _query_collection("site", {"hostname": hostname}, projection={"ip": 1}, limit=5)
+            if not site_ip_docs:
+                site_ip_docs = _query_collection(
+                    "site",
                     {"site": {"$regex": f"^https?://{re.escape(hostname)}(:[0-9]+)?(/.*)?$"}},
-                ],
-                **task_filter,
-            }
-            site_ip_docs = list(utils.conn_db('site').find(site_ip_q, {"ip": 1}).sort("_id", -1).limit(5))
-            if not site_ip_docs and not task_filter:
-                site_ip_docs = list(utils.conn_db('asset_site').find({
-                    "$or": [
-                        {"hostname": hostname},
-                        {"site": {"$regex": f"^https?://{re.escape(hostname)}(:[0-9]+)?(/.*)?$"}},
-                    ]
-                }, {"ip": 1}).sort("_id", -1).limit(5))
+                    projection={"ip": 1},
+                    limit=5,
+                )
             for sdoc in site_ip_docs:
                 sip = str(sdoc.get("ip") or "").strip()
                 if _is_valid_ip(sip):
                     resolved_ips.add(sip)
     elif is_ip:
-        domain_query = {"$or": [{"ips": target_ip}, {"record_value": target_ip}, {"record": target_ip}], **task_filter}
-        domain_docs = list(utils.conn_db('domain').find(domain_query).sort("_id", -1).limit(10))
-        if not domain_docs and not task_filter:
-            domain_docs = list(utils.conn_db('asset_domain').find({"$or": [{"ips": target_ip}, {"record_value": target_ip}, {"record": target_ip}]}).sort("_id", -1).limit(10))
+        domain_docs = _query_collection(
+            "domain",
+            {"$or": [{"ips": target_ip}, {"record_value": target_ip}, {"record": target_ip}]},
+            limit=10,
+        )
         for doc in domain_docs:
             d = doc.get("domain")
             if d:
@@ -171,9 +236,20 @@ def build_asset_profile(target: str, task_id: str = ""):
         exact_targets.add(hostname)
     if url_target:
         exact_targets.add(url_target)
+        exact_targets.add(url_target.rstrip("/"))
     for ip in all_ips_to_query:
         exact_targets.add(ip)
     exact_target_list = list(exact_targets)
+
+    # 精确 site URL 候选集（用于 fileleak/wih 优先命中 B-Tree site 索引）
+    exact_site_set = set(exact_targets)
+    if hostname:
+        exact_site_set.add(f"http://{hostname}")
+        exact_site_set.add(f"https://{hostname}")
+    for ip in all_ips_to_query[:10]:
+        exact_site_set.add(f"http://{ip}")
+        exact_site_set.add(f"https://{ip}")
+    exact_site_candidates = list(exact_site_set)
 
     # 3~6. 并行查询 IP/服务、Web站点/证书、漏洞、文件泄露与 WIH
     def _fetch_network():
@@ -184,10 +260,7 @@ def build_asset_profile(target: str, task_id: str = ""):
         if not all_ips_to_query:
             return geo_parts, asn_info, os_info_name, ports_map
 
-        ip_query = {"ip": {"$in": all_ips_to_query}, **task_filter}
-        ip_docs = list(utils.conn_db('ip').find(ip_query).sort("_id", -1).limit(20))
-        if not ip_docs and not task_filter:
-            ip_docs = list(utils.conn_db('asset_ip').find({"ip": {"$in": all_ips_to_query}}).sort("_id", -1).limit(20))
+        ip_docs = _query_collection("ip", {"ip": {"$in": all_ips_to_query}}, limit=20)
 
         for doc in ip_docs:
             if not geo_parts:
@@ -220,12 +293,11 @@ def build_asset_profile(target: str, task_id: str = ""):
                             "version": p.get("version")
                         }
 
-        service_query = {"$or": [{"service_info.ip": {"$in": all_ips_to_query}}, {"ip": {"$in": all_ips_to_query}}], **task_filter}
-        srv_docs = list(utils.conn_db('service').find(service_query).sort("_id", -1).limit(50))
-        if not srv_docs and not task_filter:
-            srv_docs = list(utils.conn_db('asset_service').find(
-                {"$or": [{"service_info.ip": {"$in": all_ips_to_query}}, {"ip": {"$in": all_ips_to_query}}]}
-            ).sort("_id", -1).limit(50))
+        srv_docs = _query_collection(
+            "service",
+            {"$or": [{"service_info.ip": {"$in": all_ips_to_query}}, {"ip": {"$in": all_ips_to_query}}]},
+            limit=50,
+        )
         for s in srv_docs:
             srv_info = s.get("service_info", {}) if isinstance(s.get("service_info"), dict) else {}
             pid = srv_info.get("port_id") or s.get("port_id") or s.get("port")
@@ -238,12 +310,11 @@ def build_asset_profile(target: str, task_id: str = ""):
         return geo_parts, asn_info, os_info_name, ports_map
 
     def _fetch_web_and_cert():
-        primary_conditions = []
+        primary_exact = []
         if hostname:
-            primary_conditions.append({"hostname": hostname})
-            primary_conditions.append({"site": {"$regex": f"^https?://{re.escape(hostname)}(:[0-9]+)?(/.*)?$"}})
+            primary_exact.append({"hostname": hostname})
         if url_target:
-            primary_conditions.append({"site": url_target})
+            primary_exact.append({"site": url_target})
 
         ip_conditions = []
         if target_ip:
@@ -288,11 +359,16 @@ def build_asset_profile(target: str, task_id: str = ""):
             return None
 
         if hostname:
-            # 1. 优先精确命中当前 hostname / url_target，避免共享 CDN/WAF IP 将无关旁站混入目标主画像
-            primary_query = {"$or": primary_conditions, **task_filter}
-            primary_docs = list(utils.conn_db('site').find(primary_query, site_proj).sort("_id", -1).limit(20))
-            if not primary_docs and not task_filter:
-                primary_docs = list(utils.conn_db('asset_site').find({"$or": primary_conditions}, site_proj).sort("_id", -1).limit(20))
+            # 1. 优先精确命中当前 hostname / url_target（利用 B-Tree 索引），无命中时再兜底正则
+            primary_exact_q = {"$or": primary_exact} if len(primary_exact) > 1 else primary_exact[0]
+            primary_docs = _query_collection("site", primary_exact_q, projection=site_proj, limit=20)
+            if not primary_docs:
+                primary_docs = _query_collection(
+                    "site",
+                    {"site": {"$regex": f"^https?://{re.escape(hostname)}(:[0-9]+)?(/.*)?$"}},
+                    projection=site_proj,
+                    limit=20,
+                )
             for s in primary_docs:
                 s_url = s.get("site")
                 if not s_url or s_url in seen_sites:
@@ -305,10 +381,8 @@ def build_asset_profile(target: str, task_id: str = ""):
 
             # 2. 同 IP 旁站单独归入 same_ip_sites（最多展示 10 条），兼顾旁站视野与主画像纯净度
             if ip_conditions:
-                sibling_query = {"$or": ip_conditions, **task_filter}
-                sibling_docs = list(utils.conn_db('site').find(sibling_query, site_proj).sort("_id", -1).limit(30))
-                if not sibling_docs and not task_filter:
-                    sibling_docs = list(utils.conn_db('asset_site').find({"$or": ip_conditions}, site_proj).sort("_id", -1).limit(30))
+                sibling_q = {"$or": ip_conditions} if len(ip_conditions) > 1 else ip_conditions[0]
+                sibling_docs = _query_collection("site", sibling_q, projection=site_proj, limit=30)
                 for s in sibling_docs:
                     s_url = s.get("site")
                     if not s_url or s_url in seen_sites:
@@ -326,10 +400,8 @@ def build_asset_profile(target: str, task_id: str = ""):
                             same_ip_sites.append(_extract_site_entry(s))
         elif ip_conditions:
             # 纯 IP 查询保持原有口径：该 IP 上全部站点归入 web
-            site_query = {"$or": ip_conditions, **task_filter}
-            site_docs = list(utils.conn_db('site').find(site_query, site_proj).sort("_id", -1).limit(20))
-            if not site_docs and not task_filter:
-                site_docs = list(utils.conn_db('asset_site').find({"$or": ip_conditions}, site_proj).sort("_id", -1).limit(20))
+            ip_q = {"$or": ip_conditions} if len(ip_conditions) > 1 else ip_conditions[0]
+            site_docs = _query_collection("site", ip_q, projection=site_proj, limit=20)
             for s in site_docs:
                 s_url = s.get("site")
                 if not s_url or s_url in seen_sites:
@@ -341,10 +413,7 @@ def build_asset_profile(target: str, task_id: str = ""):
                     cert_list.append(c_item)
 
         if not cert_list and all_ips_to_query:
-            cert_query = {"ip": {"$in": all_ips_to_query}, **task_filter}
-            cert_docs = list(utils.conn_db('cert').find(cert_query).sort("_id", -1).limit(5))
-            if not cert_docs and not task_filter:
-                cert_docs = list(utils.conn_db('asset_cert').find({"ip": {"$in": all_ips_to_query}}).sort("_id", -1).limit(5))
+            cert_docs = _query_collection("cert", {"ip": {"$in": all_ips_to_query}}, limit=5)
             for c in cert_docs:
                 c_data = c.get("cert", {}) if isinstance(c.get("cert"), dict) else {}
                 cert_item = {
@@ -368,10 +437,7 @@ def build_asset_profile(target: str, task_id: str = ""):
         if hostname:
             vuln_or.append({"target": {"$regex": f"^{re.escape(hostname)}(?::\\d+)?$", "$options": "i"}})
 
-        vuln_query = {"$or": vuln_or, **task_filter}
-        vuln_docs = list(utils.conn_db('vuln').find(vuln_query).sort("_id", -1).limit(100))
-        if not vuln_docs and not task_filter:
-            vuln_docs = list(utils.conn_db('asset_vuln').find({"$or": vuln_or}).sort("_id", -1).limit(100))
+        vuln_docs = _query_collection("vuln", {"$or": vuln_or}, limit=100)
         for v in vuln_docs:
             vulns_list.append({
                 "name": v.get("vul_name") or v.get("vuln_name"),
@@ -396,10 +462,7 @@ def build_asset_profile(target: str, task_id: str = ""):
                 ip_hp = f"^(?:\\[?(?:{'|'.join(valid_ips)})\\]?)(?::\\d+)?$"
                 nuclei_or.append({"target": {"$regex": ip_hp}})
                 nuclei_or.append({"vuln_url": {"$regex": ip_hp}})
-        nuclei_query = {"$or": nuclei_or, **task_filter}
-        nuclei_docs = list(utils.conn_db('nuclei_result').find(nuclei_query).sort("_id", -1).limit(100))
-        if not nuclei_docs and not task_filter:
-            nuclei_docs = list(utils.conn_db('asset_nuclei_result').find({"$or": nuclei_or}).sort("_id", -1).limit(100))
+        nuclei_docs = _query_collection("nuclei_result", {"$or": nuclei_or}, limit=100)
         for n in nuclei_docs:
             vulns_list.append({
                 "name": n.get("vuln_name"),
@@ -413,14 +476,18 @@ def build_asset_profile(target: str, task_id: str = ""):
 
     def _fetch_leaks():
         leaks_list = []
-        leak_or = [
-            {"url": {"$in": exact_target_list}},
-            {"url": {"$regex": combined_url_prefix, "$options": "i"}},
-        ]
-        leak_query = {"$or": leak_or, **task_filter}
-        leak_docs = list(utils.conn_db('fileleak').find(leak_query).sort("_id", -1).limit(50))
-        if not leak_docs and not task_filter:
-            leak_docs = list(utils.conn_db('asset_fileleak').find({"$or": leak_or}).sort("_id", -1).limit(50))
+        # 优先使用精确 site / url B-Tree 索引点查，未命中再回退前缀正则，大幅减少全表扫描
+        leak_docs = _query_collection(
+            "fileleak",
+            {"$or": [{"site": {"$in": exact_site_candidates}}, {"url": {"$in": exact_target_list}}]},
+            limit=50,
+        )
+        if not leak_docs:
+            leak_docs = _query_collection(
+                "fileleak",
+                {"url": {"$regex": combined_url_prefix, "$options": "i"}},
+                limit=50,
+            )
         for lk in leak_docs:
             leaks_list.append({
                 "url": lk.get("url"),
@@ -428,15 +495,18 @@ def build_asset_profile(target: str, task_id: str = ""):
                 "status": lk.get("status_code")
             })
 
-        wih_or = [
-            {"site": {"$in": exact_target_list}},
-            {"site": {"$regex": combined_url_prefix, "$options": "i"}},
-            {"url": {"$regex": combined_url_prefix, "$options": "i"}},
-        ]
-        wih_query = {"$or": wih_or, **task_filter}
-        wih_docs = list(utils.conn_db('wih').find(wih_query).sort("_id", -1).limit(50))
-        if not wih_docs and not task_filter:
-            wih_docs = list(utils.conn_db('asset_wih').find({"$or": wih_or}).sort("_id", -1).limit(50))
+        wih_docs = _query_collection("wih", {"site": {"$in": exact_site_candidates}}, limit=50)
+        if not wih_docs:
+            wih_docs = _query_collection(
+                "wih",
+                {
+                    "$or": [
+                        {"site": {"$regex": combined_url_prefix, "$options": "i"}},
+                        {"url": {"$regex": combined_url_prefix, "$options": "i"}},
+                    ]
+                },
+                limit=50,
+            )
         for w in wih_docs:
             leaks_list.append({
                 "type": w.get("record_type"),
@@ -510,13 +580,27 @@ def build_asset_profile(target: str, task_id: str = ""):
     clean_profile = _clean_empty(profile)
 
     if not clean_profile or list(clean_profile.keys()) == ["target"]:
-        return {
+        result_payload = {
             "status": "not_found",
             "target": target,
             "tip": "未在 ARL 检索到该资产记录"
         }
+    else:
+        result_payload = clean_profile
 
-    return clean_profile
+    if cache_key is not None and cache_ttl > 0:
+        now_mono = time.monotonic()
+        with _PROFILE_CACHE_LOCK:
+            if len(_PROFILE_CACHE) >= _PROFILE_CACHE_MAX_SIZE:
+                expired_keys = [k for k, (ts, _) in _PROFILE_CACHE.items() if (now_mono - ts) >= cache_ttl]
+                for ek in expired_keys:
+                    _PROFILE_CACHE.pop(ek, None)
+                while len(_PROFILE_CACHE) >= _PROFILE_CACHE_MAX_SIZE:
+                    oldest_key = min(_PROFILE_CACHE, key=lambda k: _PROFILE_CACHE[k][0])
+                    _PROFILE_CACHE.pop(oldest_key, None)
+            _PROFILE_CACHE[cache_key] = (now_mono, copy.deepcopy(result_payload))
+
+    return result_payload
 
 
 def build_enterprise_profile(target: str, category: str = "all", page: int = 1, size: int = 20, task_id: str = "") -> dict:
@@ -877,7 +961,11 @@ TOOL_GET_ASSET_PROFILE = {
             },
             "task_id": {
                 "type": "string",
-                "description": "可选。24位任务 ID。若指定则锁定该任务上下文，未指定则智能匹配最新任务或全局资产"
+                "description": "可选。24位任务 ID（与 scope_id 互斥）。若指定则锁定该任务上下文，未指定则智能匹配最新任务或全局资产"
+            },
+            "scope_id": {
+                "type": "string",
+                "description": "可选。24位资产组 ID（与 task_id 互斥）。传入时直接限定检索该资产组集合 asset_*，显著降低跨全库扫描开销；已知资产组时推荐传入"
             }
         },
         "required": ["target"]
@@ -1173,7 +1261,7 @@ TOOL_LIST_ENTERPRISES = {
 
 TOOL_CREATE_SCAN_TASK = {
     "name": "create_scan_task",
-    "description": "【受控调度】向 ARL 调度队列提交新的资产扫描任务（需启用工具开关并具备 task:dispatch 权限）。",
+    "description": "【受控调度】向 ARL 调度队列提交新的资产扫描任务（需启用工具开关并具备 task:dispatch 权限；内置 10 分钟同目标幂等去重，传入 scope_id 可强制校验目标处于该资产组范围内）。",
     "inputSchema": {
         "type": "object",
         "properties": {
@@ -1188,6 +1276,15 @@ TOOL_CREATE_SCAN_TASK = {
             "policy_id": {
                 "type": "string",
                 "description": "可选。24位扫描策略模板 ID；未传则使用系统默认策略"
+            },
+            "scope_id": {
+                "type": "string",
+                "description": "可选。24位授权资产组 ID；传入时强制执行资产组范围白名单校验并关联该资产组"
+            },
+            "force": {
+                "type": "boolean",
+                "default": False,
+                "description": "可选。是否跳过 10 分钟同目标活跃/近期任务幂等去重（默认 false）"
             }
         },
         "required": ["name", "target"]
@@ -1721,7 +1818,35 @@ def search_mcp_assets(
                 ]
             })
         if finger_kw:
-            clauses.append({"finger.name": {"$regex": re.escape(finger_kw), "$options": "i"}})
+            finger_clause = {"finger.name": {"$regex": re.escape(finger_kw), "$options": "i"}}
+            # 优先借助体量极小的 stat_finger / asset_stat_finger 将大小写不敏感指纹名反解为精确键集合，
+            # 命中 (scope_id, finger.name, status) 复合多键索引，规避万级站点全表正则扫描。
+            if sid or tid:
+                stat_coll_name = "asset_stat_finger" if sid else "stat_finger"
+                stat_scope = {"scope_id": sid} if sid else {"task_id": tid}
+                try:
+                    stat_rows = list(
+                        utils.conn_db(stat_coll_name)
+                        .find(
+                            {**stat_scope, "name": {"$regex": re.escape(finger_kw), "$options": "i"}},
+                            {"name": 1},
+                        )
+                        .limit(50)
+                    )
+                    exact_names = [
+                        str(r["name"])
+                        for r in stat_rows
+                        if isinstance(r, dict) and r.get("name")
+                    ]
+                    if exact_names:
+                        finger_clause = (
+                            {"finger.name": exact_names[0]}
+                            if len(exact_names) == 1
+                            else {"finger.name": {"$in": exact_names}}
+                        )
+                except Exception:
+                    pass
+            clauses.append(finger_clause)
         if parsed_status_code is not None:
             clauses.append({"status": parsed_status_code})
         if service_kw:
@@ -2232,6 +2357,18 @@ def get_mcp_attack_surface_summary(scope_id: str = "", task_id: str = "", top_n:
         return {"status": "error", "message": top_err}, True
     effective_top_n = parsed_top_n if parsed_top_n is not None else 15
 
+    # 短期内存缓存（按底层集合实例 + 目标 ID + top_n 键控，既兼容多测试隔离，又避免并发 Worker 重复 21 次聚合）
+    cache_ttl = _get_summary_cache_ttl()
+    cache_key = None
+    if cache_ttl > 0:
+        anchor_coll = utils.conn_db("asset_scope" if sid else "task")
+        cache_key = (id(anchor_coll), "scope" if sid else "task", sid or tid, effective_top_n)
+        now_mono = time.monotonic()
+        with _SUMMARY_CACHE_LOCK:
+            cached_entry = _SUMMARY_CACHE.get(cache_key)
+            if cached_entry and (now_mono - cached_entry[0]) < cache_ttl:
+                return copy.deepcopy(cached_entry[1]), False
+
     if sid:
         scope_doc = utils.conn_db("asset_scope").find_one({"_id": ObjectId(sid)})
         if not scope_doc:
@@ -2284,225 +2421,246 @@ def get_mcp_attack_surface_summary(scope_id: str = "", task_id: str = "", top_n:
     def _cname(base: str) -> str:
         return f"{coll_prefix}{base}"
 
-    # 1. 全维度资产精确计数
+    # 1. 全维度资产精确计数（有界 4 并发执行，收敛 13 次计数串行 RTT）
     asset_counts = {}
-    for key, _ in ASSET_GROUP_COUNT_COLLECTIONS:
-        asset_counts[key] = int(_safe_count(utils.conn_db(_cname(key)), match_filter, fallback=0) or 0)
+    with ThreadPoolExecutor(max_workers=4, thread_name_prefix="mcp-sum-cnt") as pool:
+        count_futures = {
+            pool.submit(_safe_count, utils.conn_db(_cname(key)), match_filter, 0): key
+            for key, _ in ASSET_GROUP_COUNT_COLLECTIONS
+        }
+        for fut in as_completed(count_futures):
+            k = count_futures[fut]
+            try:
+                asset_counts[k] = int(fut.result() or 0)
+            except Exception:
+                asset_counts[k] = 0
 
-    # 2. Top Web 指纹分布（优先 stat_finger，缺失时按 site.finger 实时聚合）
-    top_fingerprints = []
-    if asset_counts["stat_finger"] > 0:
-        sf_rows = list(
-            utils.conn_db(_cname("stat_finger"))
-            .find(match_filter, {"name": 1, "cnt": 1})
-            .sort([("cnt", -1), ("_id", 1)])
-            .limit(effective_top_n)
-        )
-        for doc in sf_rows:
-            name = str(doc.get("name") or "").strip()
-            if name:
-                top_fingerprints.append({"name": name, "count": int(doc.get("cnt", 0) or 0)})
-    elif asset_counts["site"] > 0:
-        sf_agg = _safe_aggregate(
-            utils.conn_db(_cname("site")),
-            [
-                {"$match": match_filter},
-                {"$unwind": "$finger"},
-                {"$match": {"finger.name": {"$exists": True, "$nin": ["", None]}}},
-                {"$group": {"_id": "$finger.name", "count": {"$sum": 1}}},
-                {"$sort": {"count": -1, "_id": 1}},
-                {"$limit": effective_top_n},
-            ],
-        )
-        for row in sf_agg:
-            top_fingerprints.append({"name": str(row["_id"]), "count": int(row.get("count", 0) or 0)})
+    # 2~8. 独立维度聚合并行执行（有界 4 并发，降低万级资产组冷启动延迟）
+    def _load_top_fingerprints():
+        result = []
+        if asset_counts["stat_finger"] > 0:
+            sf_rows = list(
+                utils.conn_db(_cname("stat_finger"))
+                .find(match_filter, {"name": 1, "cnt": 1})
+                .sort([("cnt", -1), ("_id", 1)])
+                .limit(effective_top_n)
+            )
+            for doc in sf_rows:
+                name = str(doc.get("name") or "").strip()
+                if name:
+                    result.append({"name": name, "count": int(doc.get("cnt", 0) or 0)})
+        elif asset_counts["site"] > 0:
+            sf_agg = _safe_aggregate(
+                utils.conn_db(_cname("site")),
+                [
+                    {"$match": match_filter},
+                    {"$unwind": "$finger"},
+                    {"$match": {"finger.name": {"$exists": True, "$nin": ["", None]}}},
+                    {"$group": {"_id": "$finger.name", "count": {"$sum": 1}}},
+                    {"$sort": {"count": -1, "_id": 1}},
+                    {"$limit": effective_top_n},
+                ],
+            )
+            for row in sf_agg:
+                result.append({"name": str(row["_id"]), "count": int(row.get("count", 0) or 0)})
+        return result
 
-    # 3. Top 非标端口（排除 80/443）与网络服务分布
-    top_non_web_ports = []
-    top_services = []
-    if asset_counts["service"] > 0:
-        svc_coll = utils.conn_db(_cname("service"))
-        port_rows = _safe_aggregate(
-            svc_coll,
-            [
-                {"$match": {**match_filter, "port_id": {"$exists": True, "$nin": [80, 443, None]}}},
-                {"$group": {"_id": "$port_id", "count": {"$sum": 1}, "services": {"$addToSet": "$service_name"}}},
-                {"$sort": {"count": -1, "_id": 1}},
-                {"$limit": effective_top_n},
-            ],
-        )
-        if not port_rows:
+    def _load_ports_and_services():
+        ports_res = []
+        svcs_res = []
+        if asset_counts["service"] > 0:
+            svc_coll = utils.conn_db(_cname("service"))
             port_rows = _safe_aggregate(
                 svc_coll,
                 [
-                    {"$match": match_filter},
-                    {"$unwind": "$service_info"},
-                    {"$match": {"service_info.port_id": {"$exists": True, "$nin": [80, 443, None]}}},
-                    {"$group": {"_id": "$service_info.port_id", "count": {"$sum": 1}, "services": {"$addToSet": "$service_name"}}},
+                    {"$match": {**match_filter, "port_id": {"$exists": True, "$nin": [80, 443, None]}}},
+                    {"$group": {"_id": "$port_id", "count": {"$sum": 1}, "services": {"$addToSet": "$service_name"}}},
                     {"$sort": {"count": -1, "_id": 1}},
                     {"$limit": effective_top_n},
                 ],
             )
-        for row in port_rows:
-            svcs = sorted(str(s) for s in (row.get("services") or []) if s)
-            top_non_web_ports.append({
-                "port": row["_id"],
-                "count": int(row.get("count", 0) or 0),
-                "services": svcs[:5],
-            })
-
-        svc_rows = _safe_aggregate(
-            svc_coll,
-            [
-                {"$match": {**match_filter, "service_name": {"$exists": True, "$nin": ["", None]}}},
-                {"$group": {"_id": "$service_name", "count": {"$sum": 1}, "sample_ports": {"$addToSet": "$port_id"}}},
-                {"$sort": {"count": -1, "_id": 1}},
-                {"$limit": effective_top_n},
-            ],
-        )
-        for row in svc_rows:
-            sample_ports = sorted(p for p in (row.get("sample_ports") or []) if isinstance(p, int))
-            entry = {"service_name": str(row["_id"]), "count": int(row.get("count", 0) or 0)}
-            if sample_ports:
-                entry["sample_ports"] = sample_ports[:8]
-            top_services.append(entry)
-
-    if (not top_non_web_ports or not top_services) and asset_counts["ip"] > 0:
-        ip_coll = utils.conn_db(_cname("ip"))
-        if not top_non_web_ports:
-            ip_port_rows = _safe_aggregate(
-                ip_coll,
-                [
-                    {"$match": match_filter},
-                    {"$unwind": "$port_info"},
-                    {"$match": {"port_info.port_id": {"$exists": True, "$nin": [80, 443, None]}}},
-                    {"$group": {"_id": "$port_info.port_id", "count": {"$sum": 1}, "services": {"$addToSet": "$port_info.service_name"}}},
-                    {"$sort": {"count": -1, "_id": 1}},
-                    {"$limit": effective_top_n},
-                ],
-            )
-            for row in ip_port_rows:
+            if not port_rows:
+                port_rows = _safe_aggregate(
+                    svc_coll,
+                    [
+                        {"$match": match_filter},
+                        {"$unwind": "$service_info"},
+                        {"$match": {"service_info.port_id": {"$exists": True, "$nin": [80, 443, None]}}},
+                        {"$group": {"_id": "$service_info.port_id", "count": {"$sum": 1}, "services": {"$addToSet": "$service_name"}}},
+                        {"$sort": {"count": -1, "_id": 1}},
+                        {"$limit": effective_top_n},
+                    ],
+                )
+            for row in port_rows:
                 svcs = sorted(str(s) for s in (row.get("services") or []) if s)
-                top_non_web_ports.append({
+                ports_res.append({
                     "port": row["_id"],
                     "count": int(row.get("count", 0) or 0),
                     "services": svcs[:5],
                 })
-        if not top_services:
-            ip_svc_rows = _safe_aggregate(
-                ip_coll,
+
+            svc_rows = _safe_aggregate(
+                svc_coll,
                 [
-                    {"$match": match_filter},
-                    {"$unwind": "$port_info"},
-                    {"$match": {"port_info.service_name": {"$exists": True, "$nin": ["", None]}}},
-                    {"$group": {"_id": "$port_info.service_name", "count": {"$sum": 1}, "sample_ports": {"$addToSet": "$port_info.port_id"}}},
+                    {"$match": {**match_filter, "service_name": {"$exists": True, "$nin": ["", None]}}},
+                    {"$group": {"_id": "$service_name", "count": {"$sum": 1}, "sample_ports": {"$addToSet": "$port_id"}}},
                     {"$sort": {"count": -1, "_id": 1}},
                     {"$limit": effective_top_n},
                 ],
             )
-            for row in ip_svc_rows:
+            for row in svc_rows:
                 sample_ports = sorted(p for p in (row.get("sample_ports") or []) if isinstance(p, int))
                 entry = {"service_name": str(row["_id"]), "count": int(row.get("count", 0) or 0)}
                 if sample_ports:
                     entry["sample_ports"] = sample_ports[:8]
-                top_services.append(entry)
+                svcs_res.append(entry)
 
-    # 4. WIH 前端敏感情报类别统计（拆分全量分布与高危凭据/配置类别，避免低噪类别遮蔽高危项）
-    wih_breakdown = []
-    wih_sensitive = []
-    if asset_counts["wih"] > 0:
-        wih_rows = _safe_aggregate(
-            utils.conn_db(_cname("wih")),
-            [
-                {"$match": {**match_filter, "record_type": {"$exists": True, "$nin": ["", None]}}},
-                {"$group": {"_id": "$record_type", "count": {"$sum": 1}}},
-                {"$sort": {"count": -1, "_id": 1}},
-            ],
-        )
-        all_wih = [{"record_type": str(r["_id"]), "count": int(r.get("count", 0) or 0)} for r in wih_rows]
-        wih_breakdown = all_wih[:max(effective_top_n, 20)]
-        wih_sensitive = [
-            item for item in all_wih
-            if item["record_type"].lower() not in _WIH_GENERIC_RECORD_TYPES
-        ][:effective_top_n]
+        if (not ports_res or not svcs_res) and asset_counts["ip"] > 0:
+            ip_coll = utils.conn_db(_cname("ip"))
+            if not ports_res:
+                ip_port_rows = _safe_aggregate(
+                    ip_coll,
+                    [
+                        {"$match": match_filter},
+                        {"$unwind": "$port_info"},
+                        {"$match": {"port_info.port_id": {"$exists": True, "$nin": [80, 443, None]}}},
+                        {"$group": {"_id": "$port_info.port_id", "count": {"$sum": 1}, "services": {"$addToSet": "$port_info.service_name"}}},
+                        {"$sort": {"count": -1, "_id": 1}},
+                        {"$limit": effective_top_n},
+                    ],
+                )
+                for row in ip_port_rows:
+                    svcs = sorted(str(s) for s in (row.get("services") or []) if s)
+                    ports_res.append({
+                        "port": row["_id"],
+                        "count": int(row.get("count", 0) or 0),
+                        "services": svcs[:5],
+                    })
+            if not svcs_res:
+                ip_svc_rows = _safe_aggregate(
+                    ip_coll,
+                    [
+                        {"$match": match_filter},
+                        {"$unwind": "$port_info"},
+                        {"$match": {"port_info.service_name": {"$exists": True, "$nin": ["", None]}}},
+                        {"$group": {"_id": "$port_info.service_name", "count": {"$sum": 1}, "sample_ports": {"$addToSet": "$port_info.port_id"}}},
+                        {"$sort": {"count": -1, "_id": 1}},
+                        {"$limit": effective_top_n},
+                    ],
+                )
+                for row in ip_svc_rows:
+                    sample_ports = sorted(p for p in (row.get("sample_ports") or []) if isinstance(p, int))
+                    entry = {"service_name": str(row["_id"]), "count": int(row.get("count", 0) or 0)}
+                    if sample_ports:
+                        entry["sample_ports"] = sample_ports[:8]
+                    svcs_res.append(entry)
+        return ports_res, svcs_res
 
-    # 5. Top C 段分布（cip）
-    top_c_segments = []
-    if asset_counts["cip"] > 0:
-        cip_rows = list(
-            utils.conn_db(_cname("cip"))
-            .find(match_filter, {"cidr_ip": 1, "ip_count": 1, "domain_count": 1})
-            .sort([("ip_count", -1), ("_id", 1)])
-            .limit(effective_top_n)
-        )
-        for doc in cip_rows:
-            if doc.get("cidr_ip"):
-                top_c_segments.append({
-                    "cidr_ip": doc.get("cidr_ip"),
-                    "ip_count": int(doc.get("ip_count", 0) or 0),
-                    "domain_count": int(doc.get("domain_count", 0) or 0),
-                })
+    def _load_wih_and_misc():
+        wih_bd = []
+        wih_sens = []
+        if asset_counts["wih"] > 0:
+            wih_rows = _safe_aggregate(
+                utils.conn_db(_cname("wih")),
+                [
+                    {"$match": {**match_filter, "record_type": {"$exists": True, "$nin": ["", None]}}},
+                    {"$group": {"_id": "$record_type", "count": {"$sum": 1}}},
+                    {"$sort": {"count": -1, "_id": 1}},
+                ],
+            )
+            all_wih = [{"record_type": str(r["_id"]), "count": int(r.get("count", 0) or 0)} for r in wih_rows]
+            wih_bd = all_wih[:max(effective_top_n, 20)]
+            wih_sens = [
+                item for item in all_wih
+                if item["record_type"].lower() not in _WIH_GENERIC_RECORD_TYPES
+            ][:effective_top_n]
 
-    # 6. NPoC 弱口令/敏感服务协议分布（npoc_service）
-    npoc_service_protocols = []
-    if asset_counts["npoc_service"] > 0:
-        npoc_rows = _safe_aggregate(
-            utils.conn_db(_cname("npoc_service")),
-            [
-                {"$match": {**match_filter, "scheme": {"$exists": True, "$nin": ["", None]}}},
-                {"$group": {"_id": "$scheme", "count": {"$sum": 1}}},
-                {"$sort": {"count": -1, "_id": 1}},
-                {"$limit": effective_top_n},
-            ],
-        )
-        for row in npoc_rows:
-            npoc_service_protocols.append({"scheme": str(row["_id"]), "count": int(row.get("count", 0) or 0)})
+        c_segs = []
+        if asset_counts["cip"] > 0:
+            cip_rows = list(
+                utils.conn_db(_cname("cip"))
+                .find(match_filter, {"cidr_ip": 1, "ip_count": 1, "domain_count": 1})
+                .sort([("ip_count", -1), ("_id", 1)])
+                .limit(effective_top_n)
+            )
+            for doc in cip_rows:
+                if doc.get("cidr_ip"):
+                    c_segs.append({
+                        "cidr_ip": doc.get("cidr_ip"),
+                        "ip_count": int(doc.get("ip_count", 0) or 0),
+                        "domain_count": int(doc.get("domain_count", 0) or 0),
+                    })
 
-    # 7. 站点与文件泄露 HTTP 状态码分布
-    site_status_breakdown = []
-    if asset_counts["site"] > 0:
-        st_rows = _safe_aggregate(
-            utils.conn_db(_cname("site")),
-            [
-                {"$match": {**match_filter, "status": {"$exists": True, "$ne": None}}},
-                {"$group": {"_id": "$status", "count": {"$sum": 1}}},
-                {"$sort": {"count": -1, "_id": 1}},
-                {"$limit": 10},
-            ],
-        )
-        for row in st_rows:
-            site_status_breakdown.append({"status_code": row["_id"], "count": int(row.get("count", 0) or 0)})
+        npoc_protos = []
+        if asset_counts["npoc_service"] > 0:
+            npoc_rows = _safe_aggregate(
+                utils.conn_db(_cname("npoc_service")),
+                [
+                    {"$match": {**match_filter, "scheme": {"$exists": True, "$nin": ["", None]}}},
+                    {"$group": {"_id": "$scheme", "count": {"$sum": 1}}},
+                    {"$sort": {"count": -1, "_id": 1}},
+                    {"$limit": effective_top_n},
+                ],
+            )
+            for row in npoc_rows:
+                npoc_protos.append({"scheme": str(row["_id"]), "count": int(row.get("count", 0) or 0)})
+        return wih_bd, wih_sens, c_segs, npoc_protos
 
-    fileleak_status_breakdown = []
-    if asset_counts["fileleak"] > 0:
-        fl_rows = _safe_aggregate(
-            utils.conn_db(_cname("fileleak")),
-            [
-                {"$match": {**match_filter, "status_code": {"$exists": True, "$ne": None}}},
-                {"$group": {"_id": "$status_code", "count": {"$sum": 1}}},
-                {"$sort": {"count": -1, "_id": 1}},
-                {"$limit": 10},
-            ],
-        )
-        for row in fl_rows:
-            fileleak_status_breakdown.append({"status_code": row["_id"], "count": int(row.get("count", 0) or 0)})
+    def _load_statuses_and_vulns():
+        site_st = []
+        if asset_counts["site"] > 0:
+            st_rows = _safe_aggregate(
+                utils.conn_db(_cname("site")),
+                [
+                    {"$match": {**match_filter, "status": {"$exists": True, "$ne": None}}},
+                    {"$group": {"_id": "$status", "count": {"$sum": 1}}},
+                    {"$sort": {"count": -1, "_id": 1}},
+                    {"$limit": 10},
+                ],
+            )
+            for row in st_rows:
+                site_st.append({"status_code": row["_id"], "count": int(row.get("count", 0) or 0)})
 
-    # 8. 漏洞摘要（合并 PoC 漏洞与 Nuclei 结果）
-    vuln_highlights = []
-    vuln_cap = min(effective_top_n, 20)
-    if asset_counts["vuln"] > 0:
-        for doc in utils.conn_db(_cname("vuln")).find(match_filter).sort("_id", -1).limit(vuln_cap):
-            item = _compact_search_item("vuln", doc, scoped=True, source_tag="poc")
-            if item:
-                vuln_highlights.append(item)
-    if len(vuln_highlights) < vuln_cap and asset_counts["nuclei_result"] > 0:
-        rem = vuln_cap - len(vuln_highlights)
-        for doc in utils.conn_db(_cname("nuclei_result")).find(match_filter).sort("_id", -1).limit(rem):
-            item = _compact_search_item("vuln", doc, scoped=True, source_tag="nuclei")
-            if item:
-                vuln_highlights.append(item)
+        fl_st = []
+        if asset_counts["fileleak"] > 0:
+            fl_rows = _safe_aggregate(
+                utils.conn_db(_cname("fileleak")),
+                [
+                    {"$match": {**match_filter, "status_code": {"$exists": True, "$ne": None}}},
+                    {"$group": {"_id": "$status_code", "count": {"$sum": 1}}},
+                    {"$sort": {"count": -1, "_id": 1}},
+                    {"$limit": 10},
+                ],
+            )
+            for row in fl_rows:
+                fl_st.append({"status_code": row["_id"], "count": int(row.get("count", 0) or 0)})
 
-    return {
+        v_hl = []
+        vuln_cap = min(effective_top_n, 20)
+        if asset_counts["vuln"] > 0:
+            for doc in utils.conn_db(_cname("vuln")).find(match_filter).sort("_id", -1).limit(vuln_cap):
+                item = _compact_search_item("vuln", doc, scoped=True, source_tag="poc")
+                if item:
+                    v_hl.append(item)
+        if len(v_hl) < vuln_cap and asset_counts["nuclei_result"] > 0:
+            rem = vuln_cap - len(v_hl)
+            for doc in utils.conn_db(_cname("nuclei_result")).find(match_filter).sort("_id", -1).limit(rem):
+                item = _compact_search_item("vuln", doc, scoped=True, source_tag="nuclei")
+                if item:
+                    v_hl.append(item)
+        return site_st, fl_st, v_hl
+
+    with ThreadPoolExecutor(max_workers=4, thread_name_prefix="mcp-sum-agg") as pool:
+        f_fp = pool.submit(_load_top_fingerprints)
+        f_ps = pool.submit(_load_ports_and_services)
+        f_wm = pool.submit(_load_wih_and_misc)
+        f_sv = pool.submit(_load_statuses_and_vulns)
+        top_fingerprints = f_fp.result()
+        top_non_web_ports, top_services = f_ps.result()
+        wih_breakdown, wih_sensitive, top_c_segments, npoc_service_protocols = f_wm.result()
+        site_status_breakdown, fileleak_status_breakdown, vuln_highlights = f_sv.result()
+
+    summary_payload = {
         "status": "success",
         "target": target_info,
         "top_n": effective_top_n,
@@ -2517,7 +2675,19 @@ def get_mcp_attack_surface_summary(scope_id: str = "", task_id: str = "", top_n:
         "site_status_breakdown": site_status_breakdown,
         "fileleak_status_breakdown": fileleak_status_breakdown,
         "vuln_highlights": vuln_highlights,
-    }, False
+    }
+    if cache_key is not None and cache_ttl > 0:
+        now_mono = time.monotonic()
+        with _SUMMARY_CACHE_LOCK:
+            if len(_SUMMARY_CACHE) >= _SUMMARY_CACHE_MAX_SIZE:
+                expired_keys = [k for k, (ts, _) in _SUMMARY_CACHE.items() if (now_mono - ts) >= cache_ttl]
+                for ek in expired_keys:
+                    _SUMMARY_CACHE.pop(ek, None)
+                while len(_SUMMARY_CACHE) >= _SUMMARY_CACHE_MAX_SIZE:
+                    oldest_key = min(_SUMMARY_CACHE, key=lambda k: _SUMMARY_CACHE[k][0])
+                    _SUMMARY_CACHE.pop(oldest_key, None)
+            _SUMMARY_CACHE[cache_key] = (now_mono, copy.deepcopy(summary_payload))
+    return summary_payload, False
 
 
 def list_mcp_enterprises(keyword: str = "", status: str = "all", page: int = 1, size: int = 20):
@@ -2723,16 +2893,32 @@ def get_mcp_task_status(task_id: str):
     }), False
 
 
-def create_mcp_scan_task(name: str, target: str, policy_id: str = ""):
-    """通过标准策略与队列校验提交扫描任务"""
+def create_mcp_scan_task(
+    name: str,
+    target: str,
+    policy_id: str = "",
+    scope_id: str = "",
+    force: bool = False,
+):
+    """通过标准策略、可选资产组边界与 10 分钟同目标幂等去重校验提交扫描任务"""
     task_name = str(name or "").strip()
     target_str = str(target or "").strip()
     pol_id = str(policy_id or "").strip()
+    sid = str(scope_id or "").strip()
+    if force is None:
+        force_flag = False
+    elif isinstance(force, bool):
+        force_flag = force
+    else:
+        return {"status": "error", "message": "Invalid boolean parameter: force"}, True
+
     if not task_name or not target_str:
         return {"status": "error", "message": "Both name and target are required"}, True
+    if sid and (len(sid) != 24 or not ObjectId.is_valid(sid)):
+        return {"status": "error", "message": "Invalid 24-character scope_id"}, True
 
     from app.helpers.policy import get_options_by_policy_id
-    from app.helpers.task import submit_task_task
+    from app.helpers.task import submit_task_task, get_ip_domain_list
     from app.modules import TaskTag
 
     if not pol_id:
@@ -2745,19 +2931,97 @@ def create_mcp_scan_task(name: str, target: str, policy_id: str = ""):
     options = get_options_by_policy_id(pol_id, TaskTag.TASK)
     if not options:
         return {"status": "error", "message": "Scan policy not found"}, True
+
+    # 可选资产组范围边界校验：防止自主循环发生越权漂移；策略已绑定其他资产组时拒绝覆写
+    if sid:
+        existing_scope = str(options.get("related_scope_id") or "").strip()
+        if existing_scope and existing_scope != sid:
+            return {
+                "status": "error",
+                "message": f"Policy is already bound to scope_id '{existing_scope}', cannot override with '{sid}'",
+            }, True
+        options["related_scope_id"] = sid
+
+    if options.get("related_scope_id"):
+        try:
+            from app.helpers.scope import validate_task_scope
+            validate_task_scope(target_str, options["related_scope_id"])
+        except Exception as exc:
+            return {"status": "error", "message": str(exc)}, True
+
+    # 10 分钟时间窗同目标幂等去重（仅在 force=False 时生效），规避多并发 Worker 重复发扫风暴
+    effective_target_str = target_str
+    skipped_targets = []
+    existing_task_ids = []
+    if not force_flag:
+        try:
+            ip_list, domain_list = get_ip_domain_list(target_str)
+            candidate_targets = []
+            if ip_list:
+                candidate_targets.append((" ".join(ip_list), ip_list))
+            for dom in domain_list:
+                candidate_targets.append((dom, [dom]))
+
+            cutoff_oid = ObjectId.from_datetime(
+                datetime.datetime.now(datetime.timezone.utc)
+                - datetime.timedelta(seconds=MCP_DISPATCH_DEDUP_WINDOW_SECONDS)
+            )
+            task_coll = utils.conn_db("task")
+            fresh_pieces = []
+            for norm_target, raw_pieces in candidate_targets:
+                dup_doc = task_coll.find_one(
+                    {
+                        "target": norm_target,
+                        "$or": [
+                            {"status": {"$nin": ["done", "error", "stop"]}},
+                            {"status": "done", "_id": {"$gte": cutoff_oid}},
+                        ],
+                    },
+                    {"_id": 1, "status": 1},
+                )
+                if dup_doc and dup_doc.get("_id") is not None:
+                    skipped_targets.append(norm_target)
+                    existing_task_ids.append(str(dup_doc["_id"]))
+                else:
+                    fresh_pieces.extend(raw_pieces)
+
+            if skipped_targets and not fresh_pieces:
+                return {
+                    "status": "duplicate",
+                    "deduplicated": True,
+                    "task_id": existing_task_ids[0],
+                    "task_ids": existing_task_ids,
+                    "skipped_targets": skipped_targets,
+                    "dedup_window_seconds": MCP_DISPATCH_DEDUP_WINDOW_SECONDS,
+                    "message": (
+                        f"Skipped duplicate scan dispatch: active or recent (<{MCP_DISPATCH_DEDUP_WINDOW_SECONDS}s) "
+                        "task already exists for target(s). Pass force=true to override."
+                    ),
+                }, False
+            if skipped_targets and fresh_pieces:
+                effective_target_str = "\n".join(fresh_pieces)
+        except Exception as exc:
+            logger.warning(f"MCP create_scan_task dedup check skipped: {exc}")
+
     try:
-        tasks = submit_task_task(target=target_str, name=task_name, options=options)
+        tasks = submit_task_task(target=effective_target_str, name=task_name, options=options)
     except Exception as exc:
         return {"status": "error", "message": str(exc)}, True
     if not tasks:
         return {"status": "error", "message": "No valid scan targets"}, True
     task_ids = [str(task['task_id']) for task in tasks]
-    return {
+    payload = {
         "status": "success",
         "task_id": task_ids[0],
         "task_ids": task_ids,
-        "message": "Tasks submitted to queue"
-    }, False
+        "message": "Tasks submitted to queue",
+    }
+    if options.get("related_scope_id"):
+        payload["scope_id"] = str(options["related_scope_id"])
+    if skipped_targets:
+        payload["skipped_targets"] = skipped_targets
+        payload["existing_task_ids"] = existing_task_ids
+    return payload, False
 
 
 def stop_mcp_scan_task(task_id: str):

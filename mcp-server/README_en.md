@@ -168,7 +168,7 @@ ARL-Next MCP registers 11 standardized tools: 9 read-only intelligence, overview
 
 | Tool Name | Core Purpose | Default Access | Typical Application |
 | :--- | :--- | :--- | :--- |
-| `get_asset_profile` | 5-Dimensional Asset Profile | **Read-Only (Open)** | Query ports, services, Web fingerprints, TLS certs (with `asset_cert` fallback), vulnerabilities, and file leaks; isolates shared CDN/WAF sibling hosts into `same_ip_sites` for hostname queries |
+| `get_asset_profile` | 5-Dimensional Asset Profile | **Read-Only (Open)** | Query ports, services, Web fingerprints, TLS certs (with `asset_cert` fallback), vulnerabilities, and file leaks; supports optional `scope_id` (`asset_*` index slicing) and 30s caching, and isolates shared CDN/WAF sibling hosts into `same_ip_sites` for hostname queries |
 | `get_attack_surface_summary` | One-Shot Attack Surface Overview | **Read-Only (Open)** | Retrieve 13-dim exact counts, top fingerprints (`stat_finger`), top non-web ports & services, high-value WIH categories, top C-segments (`cip`), NPoC protocols, and vulnerability highlights for a `scope_id` or `task_id` |
 | `get_enterprise_profile` | Enterprise Ecosystem Profile | **Read-Only (Open)** | Query corporate structure, ICP domains, mobile apps, mini programs, quick apps, official accounts, Weibo, and investments |
 | `list_enterprises` | Paginated Enterprise Discovery | **Read-Only (Open)** | List all enterprise reconnaissance tasks (`icp_task`, including enterprises without asset groups) with `task_id`, status, and linked scope info |
@@ -177,7 +177,7 @@ ARL-Next MCP registers 11 standardized tools: 9 read-only intelligence, overview
 | `list_tasks` | Paginated Task Discovery | **Read-Only (Open)** | Filter scan tasks by keyword and status to obtain `task_id` values and output summaries |
 | `list_asset_groups` | Paginated Asset Group Discovery | **Read-Only (Open)** | Enumerate asset group `scope_id` values, scope previews, and exact 13-dimension asset counts (`all`/`domain`/`ip`/`mixed`) |
 | `list_policies` | Scan Policy Discovery | **Read-Only (Open)** | List scan policy `policy_id` values, default flag, and capability summaries before dispatching scans |
-| `create_scan_task` | Submit Scan Task | **Guarded (Requires Auth)** | Enqueue a regular ARL reconnaissance scan task |
+| `create_scan_task` | Submit Scan Task | **Guarded (Requires Auth)** | Enqueue a regular ARL reconnaissance scan task (supports optional `scope_id` scope-boundary validation and 10-minute target idempotency deduplication) |
 | `stop_scan_task` | Cancel Scan Task | **Guarded (Requires Auth)** | Request cancellation of a queued or in-progress scan task |
 
 ### 2. Typical Agent Prompts & Interactions

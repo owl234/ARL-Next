@@ -1164,6 +1164,13 @@
                 </div>
 
                 <div class="policy-preset-item">
+                  <div class="policy-preset-text">{{ pageText('pages.mcpPolicyPresetMultiWorkerDesc') }}</div>
+                  <a-button size="small" type="primary" ghost @click="applyPolicyPreset('multi_worker')">
+                    {{ pageText('pages.mcpPolicyPresetMultiWorkerBtn') }}
+                  </a-button>
+                </div>
+
+                <div class="policy-preset-item">
                   <div class="policy-preset-text">{{ pageText('pages.mcpPolicyPresetFullDesc') }}</div>
                   <a-popconfirm
                     :title="pageText('pages.mcpRiskWriteNotice')"
@@ -2407,6 +2414,9 @@ const applyPolicyPreset = (mode) => {
   toolSwitches.list_policies = true;
   toolSwitches.create_scan_task = enableDispatch;
   toolSwitches.stop_scan_task = enableDispatch;
+  if (mode === 'multi_worker') {
+    policyForm.rate_limit_per_min = 300;
+  }
 };
 
 const fetchConfig = async () => {

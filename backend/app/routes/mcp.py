@@ -19,7 +19,7 @@ from app.utils import get_logger, auth
 from app import utils
 from app.mcp_security import (
     MCPRequestError, authenticate_mcp_token, authorize_tool,
-    consume_mcp_quota, load_mcp_policy, record_mcp_audit, READ_TOOLS, WRITE_TOOLS,
+    consume_mcp_quota, invalidate_mcp_policy_cache, load_mcp_policy, record_mcp_audit, READ_TOOLS, WRITE_TOOLS,
 )
 
 ns = Namespace('mcp', description="MCP API 接口")
@@ -295,9 +295,13 @@ class MCPAssetProfile(Resource):
     def get(self):
         target = request.args.get('target', '').strip()
         task_id = request.args.get('task_id', '').strip()
+        scope_id = request.args.get('scope_id', '').strip()
         if not target:
             return {'code': 400, 'message': 'Missing target parameter'}, 400
-        return build_asset_profile(target, task_id)
+        result = build_asset_profile(target, task_id, scope_id) if scope_id else build_asset_profile(target, task_id)
+        if isinstance(result, dict) and result.get('code') == 400:
+            return result, 400
+        return result
 
 
 @ns.route('/enterprise_profile')
@@ -439,6 +443,8 @@ class MCPCreateScanTask(Resource):
             name=data.get('name', ''),
             target=data.get('target', ''),
             policy_id=data.get('policy_id', ''),
+            scope_id=data.get('scope_id', ''),
+            force=data.get('force', False),
         )
         return (result, 400) if is_err else result
 
@@ -1022,4 +1028,5 @@ class MCPConfig(Resource):
             {"$set": update_set},
             upsert=True
         )
+        invalidate_mcp_policy_cache()
         return {"code": 200, "message": "Configuration saved successfully"}

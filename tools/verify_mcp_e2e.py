@@ -357,10 +357,23 @@ def run_tests():
             print("  ✓ /api/mcp/create_scan_task 只读越权拦截正常 (HTTP 403)")
 
         # -------------------------------------------------------------
-        # Step 3: 验证远程原生 Streamable HTTP 协议 (POST / DELETE / GET /mcp)
+        # Step 3: 验证远程原生 Streamable HTTP 协议 (POST / DELETE / GET /mcp & /mcp/health)
         # -------------------------------------------------------------
         print("\n[3/7] 验证远程 MCP Streamable HTTP 协议 (2025-06-18)...")
-        # 3.0 GET /mcp 应返回 405 Method Not Allowed
+        # 3.0a GET /mcp/health 通过 Nginx 精确路由直达 arl-mcp 健康检查
+        health_req = urllib.request.Request(
+            f"{host}/mcp/health",
+            headers={"User-Agent": "ARL-E2E-Verifier/2.2"},
+            method="GET",
+        )
+        with urllib.request.urlopen(health_req, context=ssl_ctx, timeout=10) as resp:
+            assert resp.status == 200, f"Expected 200 on /mcp/health, got {resp.status}"
+            health_payload = json.loads(resp.read().decode("utf-8"))
+            assert health_payload.get("status") == "running", health_payload
+            assert int(health_payload.get("thread_workers", 0)) >= 8, health_payload
+            print(f"  ✓ GET /mcp/health 网关反代探活正常 (HTTP 200, workers={health_payload.get('thread_workers')}, pending_audits={health_payload.get('pending_audits', 0)})")
+
+        # 3.0b GET /mcp 应返回 405 Method Not Allowed
         get_mcp_req = urllib.request.Request(
             f"{host}/mcp",
             headers={"Authorization": f"Bearer {raw_key}", "Accept": "text/event-stream"},

@@ -181,10 +181,14 @@ class ConnMongo(object):
         pid = os.getpid()
         if not hasattr(cls, 'instance') or getattr(cls, '_pid', None) != pid:
             cls.instance = super(ConnMongo, cls).__new__(cls)
+            try:
+                mongo_pool_size = min(200, max(10, int(os.environ.get("ARL_MONGO_MAX_POOL_SIZE", "40"))))
+            except ValueError:
+                mongo_pool_size = 40
             cls.instance.conn = MongoClient(
                 Config.MONGO_URL,
                 connect=False,
-                maxPoolSize=40,
+                maxPoolSize=mongo_pool_size,
                 minPoolSize=2,
                 maxIdleTimeMS=300000,
                 connectTimeoutMS=10000,

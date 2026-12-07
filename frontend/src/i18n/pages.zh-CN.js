@@ -1778,6 +1778,8 @@ export default {
   "mcpPlaygroundOptionalKeywordPlaceholder": "可选关键词（留空直接列出最新记录）",
   "mcpPlaygroundSearchTargetPlaceholder": "关键字（填 task_id/scope_id 或结构化筛选条件时可留空）",
   "mcpPlaygroundSummaryTargetPlaceholder": "24位 scope_id（或填写上方 scope_id / task_id）",
+  "mcpPolicyPresetMultiWorkerBtn": "多 Worker 并发只读（300/分）",
+  "mcpPolicyPresetMultiWorkerDesc": "保持只读安全基线，同时将单 Key 每分钟配额设为 300，适配 ARTEX 3–5 并发 Worker 或多任务协同检索",
   "mcpLegacyTokenWarnTag": "会话凭据（临时）",
   "mcpLegacyTokenTip": "当前使用 Web 登录会话凭据：退出登录或刷新 Token 即失效且权限较高，建议新建专属 API Key 隔离审计。",
   "mcpClientSectionTitle": "客户端配置生成",

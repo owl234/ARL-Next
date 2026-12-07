@@ -105,6 +105,8 @@ def create_index():
             [("scope_id", 1), ("hostname", 1)],
             [("scope_id", 1), ("site", 1)],
             [("scope_id", 1), ("ip", 1)],
+            [("scope_id", 1), ("status", 1)],
+            [("scope_id", 1), ("finger.name", 1), ("status", 1)],
             [("scope_id", 1), ("save_date", -1)],
         ],
         "asset_ip": [
@@ -119,6 +121,7 @@ def create_index():
         "asset_service": [
             [("scope_id", 1), ("service_info.ip", 1)],
             [("scope_id", 1), ("service_name", 1)],
+            [("scope_id", 1), ("port_id", 1)],
             [("scope_id", 1), ("save_date", -1)],
         ],
         "service": [
@@ -128,11 +131,13 @@ def create_index():
         "asset_npoc_service": [
             [("scope_id", 1), ("host", 1), ("port", 1)],
             [("scope_id", 1), ("target", 1)],
+            [("scope_id", 1), ("scheme", 1)],
             [("scope_id", 1), ("save_date", -1)],
         ],
         "asset_fileleak": [
             [("scope_id", 1), ("url", 1)],
             [("scope_id", 1), ("site", 1)],
+            [("scope_id", 1), ("status_code", 1)],
             [("scope_id", 1), ("save_date", -1)],
         ],
         "asset_url": [
@@ -151,14 +156,17 @@ def create_index():
         ],
         "asset_stat_finger": [
             [("scope_id", 1), ("name", 1)],
+            [("scope_id", 1), ("cnt", -1)],
             [("scope_id", 1), ("save_date", -1)],
         ],
         "asset_wih": [
             [("scope_id", 1), ("content", 1)],
+            [("scope_id", 1), ("record_type", 1)],
             [("scope_id", 1), ("save_date", -1)],
         ],
         "asset_cip": [
             [("scope_id", 1), ("cidr_ip", 1)],
+            [("scope_id", 1), ("ip_count", -1)],
             [("scope_id", 1), ("save_date", -1)],
         ],
         "github_cve_history": [

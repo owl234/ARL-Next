@@ -1778,6 +1778,8 @@ export default {
   "mcpPlaygroundOptionalKeywordPlaceholder": "Optional keyword (leave blank to list latest)",
   "mcpPlaygroundSearchTargetPlaceholder": "Keyword (optional when task_id, scope_id, or structured filters are set)",
   "mcpPlaygroundSummaryTargetPlaceholder": "24-hex scope_id (or set scope_id / task_id above)",
+  "mcpPolicyPresetMultiWorkerBtn": "Multi-Worker Read-Only (300/min)",
+  "mcpPolicyPresetMultiWorkerDesc": "Keep read-only posture while raising per-key rate limit to 300/min for 3–5 concurrent ARTEX workers or parallel tasks",
   "mcpLegacyTokenWarnTag": "Session Token (ephemeral)",
   "mcpLegacyTokenTip": "Web session tokens expire on logout/refresh and hold full permissions. Prefer issuing a dedicated API Key.",
   "mcpClientSectionTitle": "Client Configuration",

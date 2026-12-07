@@ -1,11 +1,13 @@
 """Authentication, tool policy and shared quotas for MCP transports."""
 
+import copy
 import hashlib
 import hmac
 import json
 import logging
 import math
 import os
+import threading
 import time
 from datetime import UTC, datetime
 
@@ -33,6 +35,22 @@ READ_TOOLS = frozenset((
 ))
 WRITE_TOOLS = frozenset(('create_scan_task', 'stop_scan_task'))
 logger = logging.getLogger('arl_mcp')
+_POLICY_CACHE_LOCK = threading.Lock()
+_POLICY_CACHE: dict[tuple, tuple[float, dict]] = {}
+
+
+def _get_policy_cache_ttl() -> float:
+    raw = os.environ.get('ARL_MCP_POLICY_CACHE_TTL', '0').strip()
+    try:
+        return max(0.0, min(60.0, float(raw)))
+    except ValueError:
+        return 0.0
+
+
+def invalidate_mcp_policy_cache():
+    """配置变更后立即清空策略缓存，确保新开关与配额即时生效。"""
+    with _POLICY_CACHE_LOCK:
+        _POLICY_CACHE.clear()
 
 
 class MCPRequestError(Exception):
@@ -88,8 +106,17 @@ def authenticate_mcp_token(token, config=None):
 def load_mcp_policy(dispatch_enabled=None):
     if dispatch_enabled is None:
         dispatch_enabled = os.environ.get('ARL_MCP_ENABLE_DISPATCH', '').lower().strip() in ('true', '1', 'yes')
+    ttl = _get_policy_cache_ttl()
     try:
-        cfg = utils.conn_db('mcp_config').find_one({'_id': 'global'}) or {}
+        coll = utils.conn_db('mcp_config')
+        cache_key = (id(coll), bool(dispatch_enabled))
+        if ttl > 0:
+            now_mono = time.monotonic()
+            with _POLICY_CACHE_LOCK:
+                cached = _POLICY_CACHE.get(cache_key)
+                if cached and (now_mono - cached[0]) < ttl:
+                    return copy.deepcopy(cached[1])
+        cfg = coll.find_one({'_id': 'global'}) or {}
         switches = {name: True for name in READ_TOOLS}
         switches.update({name: bool(dispatch_enabled) for name in WRITE_TOOLS})
         for name, enabled in cfg.get('tool_switches', {}).items():
@@ -97,12 +124,16 @@ def load_mcp_policy(dispatch_enabled=None):
                 if type(enabled) is not bool:
                     raise ValueError('Invalid stored MCP switch')
                 switches[name] = enabled
-        return {'tool_switches': switches,
+        policy = {'tool_switches': switches,
                 'max_search_limit': min(
                     MCP_MAX_SEARCH_LIMIT_MAX,
                     max(MCP_MAX_SEARCH_LIMIT_MIN, int(cfg.get('max_search_limit', MCP_MAX_SEARCH_LIMIT_DEFAULT))),
                 ),
                 'rate_limit_per_min': min(1000, max(10, int(cfg.get('rate_limit_per_min', 120))))}
+        if ttl > 0:
+            with _POLICY_CACHE_LOCK:
+                _POLICY_CACHE[cache_key] = (time.monotonic(), copy.deepcopy(policy))
+        return policy
     except Exception as exc:
         raise MCPRequestError('MCP policy is temporarily unavailable', 503) from exc
 
@@ -166,7 +197,11 @@ def record_mcp_audit(user, tool_name, target, args, result, is_error, duration_m
                 f"漏洞 {surface_counts.get('vuln', 0) + surface_counts.get('nuclei_result', 0)}"
             ),
             'list_enterprises': f"返回 {len(result.get('items', []))} / {result.get('pagination', {}).get('total', 0)} 家企业",
-            'create_scan_task': f"新任务 ID: {result.get('task_id', '')}",
+            'create_scan_task': (
+                f"命中幂等去重，复用任务 ID: {result.get('task_id', '')}"
+                if result.get('deduplicated')
+                else f"新任务 ID: {result.get('task_id', '')}"
+            ),
             'stop_scan_task': f"已请求停止任务: {result.get('task_id', '')}",
         }
         params = json.dumps(args, ensure_ascii=False)

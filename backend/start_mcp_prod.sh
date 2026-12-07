@@ -20,5 +20,12 @@ sed -i 's/127.0.0.1:5673/rabbitmq:5672/g' /tmp/config.yaml.tmp
 cp -f /tmp/config.yaml.tmp /code/backend/app/config.yaml
 rm -f /tmp/config.yaml.tmp
 
-echo "🚀 正在启动 ARL-Next 原生异步 MCP SSE 服务 (端口 5005)..."
+export ARL_MCP_THREAD_WORKERS="${ARL_MCP_THREAD_WORKERS:-24}"
+export ARL_MCP_POLICY_CACHE_TTL="${ARL_MCP_POLICY_CACHE_TTL:-5}"
+export ARL_MCP_SUMMARY_CACHE_TTL="${ARL_MCP_SUMMARY_CACHE_TTL:-30}"
+export ARL_MCP_PROFILE_CACHE_TTL="${ARL_MCP_PROFILE_CACHE_TTL:-30}"
+export ARL_MCP_ASYNC_AUDIT="${ARL_MCP_ASYNC_AUDIT:-true}"
+export ARL_MONGO_MAX_POOL_SIZE="${ARL_MONGO_MAX_POOL_SIZE:-64}"
+
+echo "🚀 正在启动 ARL-Next 原生异步 MCP 服务 (端口 5005, workers=${ARL_MCP_THREAD_WORKERS})..."
 python3 -m app.mcp_server --host 0.0.0.0 --port 5005

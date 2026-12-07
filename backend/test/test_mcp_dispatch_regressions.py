@@ -114,3 +114,52 @@ def test_stop_missing_task_is_error(dispatch):
     result, error = call(dispatch, 'stop_scan_task', {'task_id': str(ObjectId())})
     assert error and result['status'] == 'error'
     dispatch.revoke.assert_not_called()
+
+
+def test_create_scan_task_idempotency_dedup_partial_and_force_override(dispatch):
+    # First submission creates task normally
+    first, err1 = call(dispatch, 'create_scan_task', {'name': 'run1', 'target': 'www.example.com'})
+    assert not err1 and first['status'] == 'success'
+    assert len(dispatch.queue.calls) == 1
+
+    # Duplicate submission within 10-min window is deduplicated without enqueueing
+    dup, err2 = call(dispatch, 'create_scan_task', {'name': 'run2', 'target': 'www.example.com'})
+    assert not err2 and dup['status'] == 'duplicate' and dup['deduplicated'] is True
+    assert dup['task_id'] == first['task_id']
+    assert len(dispatch.queue.calls) == 1
+
+    # Partial overlap: only fresh target is enqueued, duplicate target is skipped
+    partial, err3 = call(dispatch, 'create_scan_task', {'name': 'run3', 'target': 'www.example.com,api.example.com'})
+    assert not err3 and partial['status'] == 'success'
+    assert partial['skipped_targets'] == ['www.example.com']
+    assert len(dispatch.queue.calls) == 2
+
+    # Explicit force=True bypasses dedup
+    forced, err4 = call(dispatch, 'create_scan_task', {'name': 'run4', 'target': 'www.example.com', 'force': True})
+    assert not err4 and forced['status'] == 'success'
+    assert len(dispatch.queue.calls) == 3
+
+
+def test_create_scan_task_scope_id_enforces_boundary_and_blocks_policy_override(dispatch):
+    # Policy already bound to dispatch.scope_id rejects conflicting scope_id override
+    other_scope = str(ObjectId())
+    res_conflict, err_conflict = call(dispatch, 'create_scan_task', {
+        'name': 'conflict', 'target': 'www.example.com', 'scope_id': other_scope,
+    })
+    assert err_conflict and 'already bound' in res_conflict['message']
+
+    # Unbound policy with explicit scope_id rejects out-of-scope targets before dispatch
+    unbound_pid = str(dispatch.db.policy.insert_one({
+        'name': 'unbound policy', 'is_default': False, 'policy': {'port_scan': False},
+    }).inserted_id)
+    res_oos, err_oos = call(dispatch, 'create_scan_task', {
+        'name': 'oos', 'target': 'outside.org', 'policy_id': unbound_pid, 'scope_id': str(dispatch.scope_id),
+    })
+    assert err_oos and dispatch.queue.calls == []
+
+    # Unbound policy with explicit scope_id allows in-scope target and stamps related_scope_id
+    res_ok, err_ok = call(dispatch, 'create_scan_task', {
+        'name': 'inscope', 'target': 'www.example.com', 'policy_id': unbound_pid, 'scope_id': str(dispatch.scope_id),
+    })
+    assert not err_ok and res_ok['status'] == 'success' and res_ok['scope_id'] == str(dispatch.scope_id)
+    assert dispatch.queue.calls[0]['kwargs']['options']['data']['options']['related_scope_id'] == str(dispatch.scope_id)

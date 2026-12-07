@@ -1778,6 +1778,8 @@ export default {
   "mcpPlaygroundOptionalKeywordPlaceholder": "Необязательное ключевое слово (оставьте пустым для последних записей)",
   "mcpPlaygroundSearchTargetPlaceholder": "Ключевое слово (необязательно при указании task_id, scope_id или фильтров)",
   "mcpPlaygroundSummaryTargetPlaceholder": "24-симв. scope_id (или укажите scope_id / task_id выше)",
+  "mcpPolicyPresetMultiWorkerBtn": "Многопоточный Read-Only (300/мин)",
+  "mcpPolicyPresetMultiWorkerDesc": "Сохраняет режим только чтения и повышает лимит ключа до 300/мин для 3–5 параллельных воркеров ARTEX",
   "mcpLegacyTokenWarnTag": "Токен сессии (временный)",
   "mcpLegacyTokenTip": "Токен веб-сессии сбрасывается при выходе и имеет полные права. Рекомендуется отдельный ключ API.",
   "mcpClientSectionTitle": "Конфигурация клиента",

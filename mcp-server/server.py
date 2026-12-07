@@ -49,7 +49,11 @@ TOOL_GET_ASSET_PROFILE = {
             },
             "task_id": {
                 "type": "string",
-                "description": "可选。24位任务 ID。若指定则锁定该任务上下文，未指定则智能匹配最新任务或全局资产"
+                "description": "可选。24位任务 ID（与 scope_id 互斥）。若指定则锁定该任务上下文，未指定则智能匹配最新任务或全局资产"
+            },
+            "scope_id": {
+                "type": "string",
+                "description": "可选。24位资产组 ID（与 task_id 互斥）。传入时直接限定检索该资产组集合 asset_*，显著降低跨全库扫描开销；已知资产组时推荐传入"
             }
         },
         "required": ["target"]
@@ -328,7 +332,7 @@ TOOL_LIST_ENTERPRISES = {
 
 TOOL_CREATE_SCAN_TASK = {
     "name": "create_scan_task",
-    "description": "【受控调度】向 ARL 调度队列提交新的资产扫描任务（需启用工具开关并具备 task:dispatch 权限）。",
+    "description": "【受控调度】向 ARL 调度队列提交新的资产扫描任务（需启用工具开关并具备 task:dispatch 权限；内置 10 分钟同目标幂等去重，传入 scope_id 可强制校验目标处于该资产组范围内）。",
     "inputSchema": {
         "type": "object",
         "properties": {
@@ -343,6 +347,15 @@ TOOL_CREATE_SCAN_TASK = {
             "policy_id": {
                 "type": "string",
                 "description": "可选。24位扫描策略模板 ID；未传则使用系统默认策略"
+            },
+            "scope_id": {
+                "type": "string",
+                "description": "可选。24位授权资产组 ID；传入时强制执行资产组范围白名单校验并关联该资产组"
+            },
+            "force": {
+                "type": "boolean",
+                "default": False,
+                "description": "可选。是否跳过 10 分钟同目标活跃/近期任务幂等去重（默认 false）"
             }
         },
         "required": ["name", "target"]
@@ -894,11 +907,13 @@ def _fallback_aggregate_profile(target: str, task_id: str = "") -> dict:
     return clean
 
 
-def _fetch_asset_profile(target: str, task_id: str = "") -> dict:
+def _fetch_asset_profile(target: str, task_id: str = "", scope_id: str = "") -> dict:
     """双阶获取画像：优先原生 /api/mcp/asset_profile，缺失时自动降级到 REST 聚合"""
     params = {"target": target}
     if task_id:
         params["task_id"] = task_id
+    if scope_id:
+        params["scope_id"] = scope_id
 
     code, resp_data = _request_api("/mcp/asset_profile", params)
     if code == 200 and isinstance(resp_data, dict) and "code" not in resp_data:
@@ -1207,10 +1222,13 @@ def handle_request(req: dict) -> dict:
         if tool_name == "get_asset_profile":
             target = _opt_str(args, "target")
             task_id = _opt_str(args, "task_id")
+            scope_id = _opt_str(args, "scope_id")
             if not target:
                 return _tool_response(req_id, {"status": "error", "message": "Missing required parameter: target"}, True)
-            profile_data = _fetch_asset_profile(target=target, task_id=task_id)
-            is_error = isinstance(profile_data, dict) and profile_data.get("status") in ("auth_error", "error", "denied")
+            profile_data = _fetch_asset_profile(target=target, task_id=task_id, scope_id=scope_id)
+            is_error = isinstance(profile_data, dict) and (
+                profile_data.get("status") in ("auth_error", "error", "denied") or profile_data.get("code") == 400
+            )
             return _tool_response(req_id, profile_data, is_error)
 
         elif tool_name == "get_enterprise_profile":
@@ -1360,11 +1378,17 @@ def handle_request(req: dict) -> dict:
             task_name = _opt_str(args, "name")
             target = _opt_str(args, "target")
             policy_id = _opt_str(args, "policy_id")
+            scope_id = _opt_str(args, "scope_id")
+            force = args.get("force")
             if not task_name or not target:
                 return _tool_response(req_id, {"status": "error", "message": "Both name and target are required"}, True)
             payload = {"name": task_name, "target": target}
             if policy_id:
                 payload["policy_id"] = policy_id
+            if scope_id:
+                payload["scope_id"] = scope_id
+            if force is not None:
+                payload["force"] = force
             data, is_error = _execute_remote_tool("POST", "/mcp/create_scan_task", payload)
             return _tool_response(req_id, data, is_error)
 

@@ -493,6 +493,27 @@ class MCPTests(unittest.TestCase):
             self.assertFalse(res['isError'])
             mock_get.assert_called_with('/mcp/enterprises', {'keyword': 'Demo', 'status': 'done', 'page': 1, 'size': 10})
 
+        with patch.object(server, '_post_api', return_value=(200, {'status': 'duplicate', 'deduplicated': True, 'task_id': tid})) as mock_post:
+            res = server.handle_request({
+                'jsonrpc': '2.0', 'id': 48, 'method': 'tools/call',
+                'params': {'name': 'create_scan_task', 'arguments': {
+                    'name': 'scoped', 'target': 'example.com', 'scope_id': sid, 'force': False
+                }}
+            })['result']
+            self.assertFalse(res['isError'])
+            mock_post.assert_called_with('/mcp/create_scan_task', {
+                'name': 'scoped', 'target': 'example.com', 'scope_id': sid, 'force': False
+            })
+
+        with patch.object(server, '_request_api', return_value=(200, {'target': 'api.example.com', 'web': {'title': 'ok'}})) as mock_get:
+            res = server.handle_request({
+                'jsonrpc': '2.0', 'id': 49, 'method': 'tools/call',
+                'params': {'name': 'get_asset_profile', 'arguments': {'target': 'api.example.com', 'scope_id': sid}}
+            })['result']
+            self.assertFalse(res['isError'])
+            mock_get.assert_called_with('/mcp/asset_profile', {'target': 'api.example.com', 'scope_id': sid})
+            self.assertIn('scope_id', server.TOOL_GET_ASSET_PROFILE['inputSchema']['properties'])
+
 
 if __name__ == '__main__':
     unittest.main()

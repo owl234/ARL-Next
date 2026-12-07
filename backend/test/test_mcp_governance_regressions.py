@@ -806,3 +806,158 @@ def test_p0_p1_attack_surface_summary_enterprises_10_type_search_and_cdn_isolati
     assert len(prof.get('same_ip_sites', [])) == 10
     assert prof.get('_meta_same_ip_sites_total', 0) >= 29
     assert isinstance(prof.get('cert'), dict) and '*.demo.example' in prof['cert']['subject']
+
+    # 7. Case-insensitive finger resolution via asset_stat_finger exact-match acceleration
+    ci_finger = client.get(f'/api/mcp/search_assets?scope_id={sid}&asset_type=site&finger=tengine&status_code=200', headers=headers).get_json()
+    assert ci_finger['total_matched'] == 22
+
+
+def test_p1_hardening_summary_cache_policy_cache_async_audit_and_skill_mapping(app_env, mcp):
+    """验证 P1/P0 加固：鸟瞰短期缓存、策略缓存与保存失效、非阻塞异步审计队列 flush、以及 SKILL.md 精确类型约束"""
+    from bson import ObjectId
+
+    module, server = mcp
+    route = load_source(app_env.monkeypatch, 'app.routes.mcp', 'app/routes/mcp.py')
+    asset_mod = __import__('app.mcp_asset', fromlist=['clear_mcp_summary_cache'])
+    sec_mod = __import__('app.mcp_security', fromlist=['load_mcp_policy', 'invalidate_mcp_policy_cache'])
+    ro_token, _ = create_key(app_env, scopes=['asset:read'])
+    client = make_client(app_env, route.ns)
+    admin_headers = {'Token': 'fixture-api-key'}
+    ro_headers = {'X-API-Key': ro_token}
+
+    # 1. Summary TTL cache hit & explicit clear
+    sid = ObjectId('670000000000000000000099')
+    app_env.db.asset_scope.insert_one({'_id': sid, 'name': 'CacheScope', 'scope_type': 'domain', 'scope_array': ['c.example']})
+    app_env.db.asset_site.insert_one({'scope_id': str(sid), 'site': 'https://c1.example', 'status': 200})
+    asset_mod.clear_mcp_summary_cache()
+    app_env.monkeypatch.setenv('ARL_MCP_SUMMARY_CACHE_TTL', '30')
+
+    s1 = client.get(f'/api/mcp/attack_surface_summary?scope_id={sid}', headers=ro_headers).get_json()
+    assert s1['asset_counts']['site'] == 1
+    app_env.db.asset_site.insert_one({'scope_id': str(sid), 'site': 'https://c2.example', 'status': 200})
+    # Within TTL returns cached count=1
+    s2 = client.get(f'/api/mcp/attack_surface_summary?scope_id={sid}', headers=ro_headers).get_json()
+    assert s2['asset_counts']['site'] == 1
+    # After clear returns fresh count=2
+    asset_mod.clear_mcp_summary_cache()
+    s3 = client.get(f'/api/mcp/attack_surface_summary?scope_id={sid}', headers=ro_headers).get_json()
+    assert s3['asset_counts']['site'] == 2
+
+    # 2. Policy TTL cache + immediate invalidation on POST /api/mcp/config
+    sec_mod.invalidate_mcp_policy_cache()
+    app_env.monkeypatch.setenv('ARL_MCP_POLICY_CACHE_TTL', '30')
+    p_before = sec_mod.load_mcp_policy(False)
+    assert p_before['rate_limit_per_min'] == 120
+    assert client.post('/api/mcp/config', headers=admin_headers, json={'rate_limit_per_min': 300}).status_code == 200
+    p_after = sec_mod.load_mcp_policy(False)
+    assert p_after['rate_limit_per_min'] == 300
+
+    # 3. Dedicated thread pool & non-blocking async audit + flush
+    assert server._thread_workers >= 8
+    server._record_audit_log = module.MCPServer._record_audit_log.__get__(server)
+    server.server = object()  # simulate active listening server
+    server._async_audit_enabled = True
+    async def run_async_audit():
+        await server.handle_tool_call('list_asset_groups', {}, {'scopes': ['asset:read'], 'token': ro_token, 'key_id': 'k1', 'key_name': 'k1'})
+        await server.flush_audit_logs()
+    asyncio.run(run_async_audit())
+    server.close_executor()
+    assert app_env.db.mcp_log.count_documents({'tool_name': 'list_asset_groups'}) >= 1
+
+    # 4. SKILL.md P0 insert_assets exact type & anti-url-misclassification contract
+    skill_md = client.get('/api/mcp/export_artex_skill', headers=admin_headers).get_data(as_text=True)
+    assert 'root_domain' in skill_md and 'subdomain' in skill_md and '严禁传入 `url` 字段' in skill_md
+    assert '禁止重复调用 `get_attack_surface_summary`' in skill_md
+    assert 'scope_id="<scope_id>"' in skill_md
+
+
+def test_asset_profile_scope_id_isolation_and_short_cache(app_env, mcp):
+    import sys
+    module, server = mcp
+    route = load_source(app_env.monkeypatch, 'app.routes.mcp', 'app/routes/mcp.py')
+    asset_mod = sys.modules['app.mcp_asset']
+    asset_mod.clear_mcp_profile_cache()
+
+    sid_a = '6700000000000000000000a1'
+    sid_b = '6700000000000000000000b2'
+    tid = '6700000000000000000000c3'
+
+    # Global task-level doc should NOT bleed into scoped asset_* query
+    app_env.db.site.insert_one({
+        'task_id': tid, 'site': 'https://api.scope.example', 'hostname': 'api.scope.example',
+        'ip': '192.0.2.99', 'status': 500, 'title': 'Global Task Title',
+    })
+    app_env.db.wih.insert_one({
+        'task_id': tid, 'site': 'https://api.scope.example', 'record_type': 'token', 'content': 'global-leak',
+    })
+    # Scope A & Scope B distinct docs for same target
+    app_env.db.asset_domain.insert_one({'scope_id': sid_a, 'domain': 'api.scope.example', 'ips': ['192.0.2.10']})
+    app_env.db.asset_site.insert_many([
+        {'scope_id': sid_a, 'site': 'https://api.scope.example', 'hostname': 'api.scope.example',
+         'ip': '192.0.2.10', 'status': 200, 'title': 'Scope A Portal', 'finger': [{'name': 'Nginx'}]},
+        {'scope_id': sid_b, 'site': 'https://api.scope.example', 'hostname': 'api.scope.example',
+         'ip': '192.0.2.20', 'status': 403, 'title': 'Scope B Portal', 'finger': [{'name': 'Apache'}]},
+    ])
+    app_env.db.asset_ip.insert_one({
+        'scope_id': sid_a, 'ip': '192.0.2.10',
+        'port_info': [{'port_id': 443, 'service_name': 'https', 'product': 'nginx', 'version': '1.24'}],
+    })
+    app_env.db.asset_wih.insert_one({
+        'scope_id': sid_a, 'site': 'https://api.scope.example', 'record_type': 'api_path', 'content': '/v1/admin',
+    })
+    app_env.db.asset_fileleak.insert_one({
+        'scope_id': sid_a, 'site': 'https://api.scope.example',
+        'url': 'https://api.scope.example/.env', 'status_code': 200, 'title': 'env',
+    })
+
+    ro_token, _ = create_key(app_env, scopes=['asset:read'])
+    client = make_client(app_env, route.ns)
+    ro_headers = {'Token': ro_token}
+
+    # 1. Scoped query reads ONLY Scope A asset_* docs (ignores global task & Scope B)
+    r_a = client.get(f'/api/mcp/asset_profile?target=api.scope.example&scope_id={sid_a}', headers=ro_headers)
+    assert r_a.status_code == 200
+    body_a = r_a.get_json()
+    assert body_a['web']['title'] == 'Scope A Portal'
+    assert body_a['resolved_ips'] == ['192.0.2.10']
+    assert any(lk.get('content') == '/v1/admin' for lk in body_a.get('leaks', []))
+    assert any(lk.get('url') == 'https://api.scope.example/.env' for lk in body_a.get('leaks', []))
+    assert not any(lk.get('content') == 'global-leak' for lk in body_a.get('leaks', []))
+
+    # 2. Scope B is isolated from Scope A cache & data
+    r_b = client.get(f'/api/mcp/asset_profile?target=api.scope.example&scope_id={sid_b}', headers=ro_headers)
+    assert r_b.status_code == 200
+    assert r_b.get_json()['web']['title'] == 'Scope B Portal'
+
+    # 3. Short-term 30s cache returns cached snapshot until cleared
+    app_env.monkeypatch.setenv('ARL_MCP_PROFILE_CACHE_TTL', '30')
+    app_env.db.asset_site.update_one({'scope_id': sid_a}, {'$set': {'title': 'Updated Title'}})
+    cached_a = asset_mod.build_asset_profile('api.scope.example', '', sid_a)
+    assert cached_a['web']['title'] == 'Scope A Portal'
+    asset_mod.clear_mcp_profile_cache()
+    fresh_a = asset_mod.build_asset_profile('api.scope.example', '', sid_a)
+    assert fresh_a['web']['title'] == 'Updated Title'
+
+    # 4. Validation: scope_id + task_id mutual exclusion & invalid scope_id rejected (REST + MCP)
+    bad_both = client.get(
+        f'/api/mcp/asset_profile?target=api.scope.example&task_id={tid}&scope_id={sid_a}',
+        headers=ro_headers,
+    )
+    assert bad_both.status_code == 400
+    bad_sid = client.get('/api/mcp/asset_profile?target=api.scope.example&scope_id=not-an-oid', headers=ro_headers)
+    assert bad_sid.status_code == 400
+
+    res_mcp, is_err_mcp = asyncio.run(server.handle_tool_call(
+        'get_asset_profile',
+        {'target': 'api.scope.example', 'scope_id': sid_a},
+        {'scopes': ['asset:read'], 'token': ro_token, 'key_id': 'k1', 'key_name': 'k1'},
+    ))
+    assert not is_err_mcp and res_mcp['web']['title'] == 'Updated Title'
+
+    _, is_err_conflict = asyncio.run(server.handle_tool_call(
+        'get_asset_profile',
+        {'target': 'api.scope.example', 'task_id': tid, 'scope_id': sid_a},
+        {'scopes': ['asset:read'], 'token': ro_token, 'key_id': 'k1', 'key_name': 'k1'},
+    ))
+    assert is_err_conflict
+    server.close_executor()

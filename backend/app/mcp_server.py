@@ -8,6 +8,8 @@ ARL-Next 原生异步 MCP 服务 (支持 Streamable HTTP 2025-06-18 与 Legacy S
 """
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
+import functools
 import hmac
 import json
 import logging
@@ -80,8 +82,10 @@ SERVER_VERSION = "2.2.0"
 MAX_SESSIONS = 256
 MAX_PENDING_RPC = 64
 MAX_SESSION_RPC = 16
+MAX_PENDING_AUDITS = 256
 MAX_MESSAGE_BYTES = 16 * 1024 * 1024
 REPLY_QUEUE_TIMEOUT = 5.0
+DEFAULT_THREAD_WORKERS = 24
 
 
 def json_value(value):
@@ -124,7 +128,39 @@ class MCPServer:
         self.server: Optional[asyncio.AbstractServer] = None
         self.pending: set[asyncio.Task] = set()
         self.pending_count = 0
+        self._audit_tasks: set[asyncio.Task] = set()
         self._dispatch_enabled = os.environ.get("ARL_MCP_ENABLE_DISPATCH", "").strip().lower() in ("true", "1", "yes")
+        self._async_audit_enabled = os.environ.get("ARL_MCP_ASYNC_AUDIT", "true").strip().lower() not in ("false", "0", "no", "off")
+        try:
+            raw_workers = int(os.environ.get("ARL_MCP_THREAD_WORKERS", str(DEFAULT_THREAD_WORKERS)))
+        except ValueError:
+            raw_workers = DEFAULT_THREAD_WORKERS
+        self._thread_workers = min(64, max(8, raw_workers))
+        self._executor: Optional[ThreadPoolExecutor] = None
+
+    def _get_executor(self) -> ThreadPoolExecutor:
+        if self._executor is None:
+            self._executor = ThreadPoolExecutor(
+                max_workers=self._thread_workers,
+                thread_name_prefix="arl-mcp-io",
+            )
+        return self._executor
+
+    async def _run_blocking(self, func, *args, **kwargs):
+        """在专用有界线程池中执行同步 MongoDB / 业务逻辑，避免默认小线程池在高并发下饥饿。"""
+        loop = asyncio.get_running_loop()
+        call = functools.partial(func, *args, **kwargs) if kwargs else functools.partial(func, *args)
+        return await loop.run_in_executor(self._get_executor(), call)
+
+    def close_executor(self):
+        if self._executor is not None:
+            self._executor.shutdown(wait=False)
+            self._executor = None
+
+    async def flush_audit_logs(self):
+        """等待所有在途异步审计日志落盘完成（优雅停机与单测使用）。"""
+        if self._audit_tasks:
+            await asyncio.gather(*list(self._audit_tasks), return_exceptions=True)
 
     def _prune_http_sessions(self):
         """惰性清理已关闭或空闲超时的 Streamable HTTP 会话，避免长期连接堆积耗尽配额。"""
@@ -264,7 +300,18 @@ class MCPServer:
         return req_json, True
 
     async def _record_audit_log(self, user_info, tool_name, target, args, result, is_err, duration_ms):
-        await asyncio.to_thread(record_mcp_audit, user_info, tool_name, target, args, result, is_err, duration_ms)
+        await self._run_blocking(record_mcp_audit, user_info, tool_name, target, args, result, is_err, duration_ms)
+
+    async def _schedule_audit_log(self, user_info, tool_name, target, args, result, is_err, duration_ms):
+        """服务监听态默认异步落盘审计日志（不阻塞响应返回）；单测直调或队列满时退化为同步等待。"""
+        if self._async_audit_enabled and self.server is not None and len(self._audit_tasks) < MAX_PENDING_AUDITS:
+            task = asyncio.create_task(
+                self._record_audit_log(user_info, tool_name, target, args, result, is_err, duration_ms)
+            )
+            self._audit_tasks.add(task)
+            task.add_done_callback(self._audit_tasks.discard)
+            return
+        await self._record_audit_log(user_info, tool_name, target, args, result, is_err, duration_ms)
 
     async def handle_tool_call(self, name: str, args: dict, user_info: dict, *, quota_checked=False, policy=None) -> Tuple[dict, bool]:
         """异步执行指定 Tool 并返回 (结果对象, is_error)，并记录审计日志"""
@@ -288,9 +335,9 @@ class MCPServer:
 
         try:
             if policy is None:
-                policy = await asyncio.to_thread(load_mcp_policy, self._dispatch_enabled)
+                policy = await self._run_blocking(load_mcp_policy, self._dispatch_enabled)
             if not quota_checked:
-                await asyncio.to_thread(consume_mcp_quota, user_info, policy)
+                await self._run_blocking(consume_mcp_quota, user_info, policy)
             authorize_tool(user_info, name, policy)
             max_search_limit = policy['max_search_limit']
 
@@ -298,12 +345,18 @@ class MCPServer:
             if name == "get_asset_profile":
                 target_param = self._opt_str(args, "target")
                 task_id = self._opt_str(args, "task_id")
+                scope_id = self._opt_str(args, "scope_id")
                 if not target_param:
                     result, is_err = {"status": "error", "message": "Missing required parameter: target"}, True
                     return result, is_err
-                # 在线程池中执行同步的 MongoDB 聚合查询，不阻塞主事件循环
-                profile = await asyncio.to_thread(build_asset_profile, target_param, task_id)
-                is_err = isinstance(profile, dict) and profile.get("status") in ("auth_error", "error")
+                # 在专用线程池中执行同步的 MongoDB 聚合查询，不阻塞主事件循环
+                if scope_id:
+                    profile = await self._run_blocking(build_asset_profile, target_param, task_id, scope_id)
+                else:
+                    profile = await self._run_blocking(build_asset_profile, target_param, task_id)
+                is_err = isinstance(profile, dict) and (
+                    profile.get("status") in ("auth_error", "error") or profile.get("code") == 400
+                )
                 result = profile
                 return result, is_err
 
@@ -316,13 +369,13 @@ class MCPServer:
                 if not target_param and not task_id:
                     result, is_err = {"status": "error", "message": "Missing required parameter: target"}, True
                     return result, is_err
-                profile = await asyncio.to_thread(build_enterprise_profile, target_param, category, page, size, task_id)
+                profile = await self._run_blocking(build_enterprise_profile, target_param, category, page, size, task_id)
                 is_err = isinstance(profile, dict) and profile.get("status") in ("auth_error", "error")
                 result = profile
                 return result, is_err
 
             elif name == "search_assets":
-                result, is_err = await asyncio.to_thread(
+                result, is_err = await self._run_blocking(
                     search_mcp_assets,
                     self._opt_str(args, "query"),
                     self._opt_str(args, "asset_type", "site") or "site",
@@ -340,11 +393,11 @@ class MCPServer:
                 return result, is_err
 
             elif name == "get_task_status":
-                result, is_err = await asyncio.to_thread(get_mcp_task_status, self._opt_str(args, "task_id"))
+                result, is_err = await self._run_blocking(get_mcp_task_status, self._opt_str(args, "task_id"))
                 return result, is_err
 
             elif name == "list_tasks":
-                result, is_err = await asyncio.to_thread(
+                result, is_err = await self._run_blocking(
                     list_mcp_tasks,
                     self._opt_str(args, "keyword"),
                     self._opt_str(args, "status", "all") or "all",
@@ -354,7 +407,7 @@ class MCPServer:
                 return result, is_err
 
             elif name == "list_asset_groups":
-                result, is_err = await asyncio.to_thread(
+                result, is_err = await self._run_blocking(
                     list_mcp_asset_groups,
                     self._opt_str(args, "keyword"),
                     self._opt_str(args, "scope_type", "all") or "all",
@@ -364,7 +417,7 @@ class MCPServer:
                 return result, is_err
 
             elif name == "list_policies":
-                result, is_err = await asyncio.to_thread(
+                result, is_err = await self._run_blocking(
                     list_mcp_policies,
                     self._opt_str(args, "keyword"),
                     args.get("page", 1),
@@ -373,7 +426,7 @@ class MCPServer:
                 return result, is_err
 
             elif name == "get_attack_surface_summary":
-                result, is_err = await asyncio.to_thread(
+                result, is_err = await self._run_blocking(
                     get_mcp_attack_surface_summary,
                     self._opt_str(args, "scope_id"),
                     self._opt_str(args, "task_id"),
@@ -382,7 +435,7 @@ class MCPServer:
                 return result, is_err
 
             elif name == "list_enterprises":
-                result, is_err = await asyncio.to_thread(
+                result, is_err = await self._run_blocking(
                     list_mcp_enterprises,
                     self._opt_str(args, "keyword"),
                     self._opt_str(args, "status", "all") or "all",
@@ -392,16 +445,18 @@ class MCPServer:
                 return result, is_err
 
             elif name == "create_scan_task":
-                result, is_err = await asyncio.to_thread(
+                result, is_err = await self._run_blocking(
                     create_mcp_scan_task,
-                    args.get("name", ""),
-                    args.get("target", ""),
-                    args.get("policy_id", ""),
+                    self._opt_str(args, "name"),
+                    self._opt_str(args, "target"),
+                    self._opt_str(args, "policy_id"),
+                    self._opt_str(args, "scope_id"),
+                    args.get("force", False),
                 )
                 return result, is_err
 
             elif name == "stop_scan_task":
-                result, is_err = await asyncio.to_thread(stop_mcp_scan_task, args.get("task_id", ""))
+                result, is_err = await self._run_blocking(stop_mcp_scan_task, self._opt_str(args, "task_id"))
                 return result, is_err
 
             result, is_err = {"status": "error", "message": f"Tool '{name}' not found"}, True
@@ -417,7 +472,7 @@ class MCPServer:
         finally:
             duration_ms = int((time.time() - start_time) * 1000)
             if audit_call:
-                await self._record_audit_log(user_info, audit_tool_name, target, args, result, is_err, duration_ms)
+                await self._schedule_audit_log(user_info, audit_tool_name, target, args, result, is_err, duration_ms)
 
     async def handle_jsonrpc(self, req: dict, session: MCPSession, *, quota_checked=False, user_info=None, policy=None) -> Optional[dict]:
         """处理遵循 JSON-RPC 2.0 规范的 MCP 核心协议报文"""
@@ -474,7 +529,7 @@ class MCPServer:
                 "jsonrpc": "2.0",
                 "id": req_id,
                 "result": {
-                    "tools": await asyncio.to_thread(self.get_supported_tools, user_info)
+                    "tools": await self._run_blocking(self.get_supported_tools, user_info)
                 }
             }
 
@@ -623,6 +678,9 @@ class MCPServer:
                     "version": SERVER_VERSION,
                     "sessions": len(self.sessions),
                     "http_sessions": len(self.http_sessions),
+                    "thread_workers": self._thread_workers,
+                    "pending_rpc": self.pending_count,
+                    "pending_audits": len(self._audit_tasks),
                     "transports": ["streamable-http", "sse"],
                 }, ensure_ascii=False).encode("utf-8")
                 writer.write(
@@ -644,7 +702,7 @@ class MCPServer:
                 if not session or session.is_closed:
                     # Preserve session-expiry responses for authenticated
                     # clients so they can reconnect without replacing keys.
-                    credential_user = await asyncio.to_thread(self.authenticate_token, token) if token else None
+                    credential_user = await self._run_blocking(self.authenticate_token, token) if token else None
                     await self._http_error(writer, 404 if credential_user else 401, 'Invalid or expired MCP session')
                     return
                 # A session is bound to its handshake credential. Never fall back
@@ -652,13 +710,13 @@ class MCPServer:
                 if token and not hmac.compare_digest(token.encode(), session.credential.encode()):
                     await self._http_error(writer, 401, 'Credential does not match MCP session')
                     return
-                auth_user = await asyncio.to_thread(self.authenticate_token, session.credential)
+                auth_user = await self._run_blocking(self.authenticate_token, session.credential)
                 if not auth_user:
                     session.close()
                 else:
                     session.auth_user = auth_user
             else:
-                auth_user = await asyncio.to_thread(self.authenticate_token, token)
+                auth_user = await self._run_blocking(self.authenticate_token, token)
 
             if not auth_user:
                 err_resp = json.dumps({"error": "Unauthorized", "message": "Invalid or missing token / session"}, ensure_ascii=False)
@@ -782,8 +840,8 @@ class MCPServer:
                         raw_tool_name = req_json.get("params", {}).get("name", "")
                         tool_name = raw_tool_name if isinstance(raw_tool_name, str) else ""
                         try:
-                            policy = await asyncio.to_thread(load_mcp_policy, self._dispatch_enabled)
-                            await asyncio.to_thread(consume_mcp_quota, auth_user, policy)
+                            policy = await self._run_blocking(load_mcp_policy, self._dispatch_enabled)
+                            await self._run_blocking(consume_mcp_quota, auth_user, policy)
                             quota_checked = True
                         except MCPRequestError as error:
                             arguments = req_json.get("params", {}).get("arguments", {})
@@ -796,7 +854,7 @@ class MCPServer:
                                 or self._opt_str(arguments, "name")
                             )
                             if error.audit:
-                                await self._record_audit_log(
+                                await self._schedule_audit_log(
                                     auth_user, tool_name, target, arguments,
                                     {"status": "denied", "message": str(error)}, True, 0
                                 )
@@ -866,7 +924,7 @@ class MCPServer:
                         except asyncio.TimeoutError:
                             if sse_session.is_closed:
                                 break
-                            if not await asyncio.to_thread(self.authenticate_token, sse_session.credential):
+                            if not await self._run_blocking(self.authenticate_token, sse_session.credential):
                                 sse_session.close()
                                 break
                             writer.write(b": keepalive\r\n\r\n")
@@ -961,8 +1019,8 @@ class MCPServer:
                     raw_tool_name = req_json.get('params', {}).get('name', '')
                     audit_tool_name = raw_tool_name if isinstance(raw_tool_name, str) else ''
                     try:
-                        policy = await asyncio.to_thread(load_mcp_policy, self._dispatch_enabled)
-                        await asyncio.to_thread(consume_mcp_quota, auth_user, policy)
+                        policy = await self._run_blocking(load_mcp_policy, self._dispatch_enabled)
+                        await self._run_blocking(consume_mcp_quota, auth_user, policy)
                         authorize_tool(auth_user, raw_tool_name, policy)
                         quota_checked = True
                     except MCPRequestError as error:
@@ -976,7 +1034,7 @@ class MCPServer:
                             or self._opt_str(arguments, 'name')
                         )
                         if error.audit:
-                            await self._record_audit_log(auth_user, audit_tool_name, target, arguments,
+                            await self._schedule_audit_log(auth_user, audit_tool_name, target, arguments,
                                 {'status': 'denied', 'message': str(error)}, True, 0)
                         await self._http_error(writer, error.status, str(error), error.retry_after)
                         return
@@ -1029,12 +1087,20 @@ class MCPServer:
 
     async def start(self):
         """启动异步监听"""
+        self._get_executor()
         self.server = await asyncio.start_server(self.handle_client, self.host, self.port)
         addr = self.server.sockets[0].getsockname()
-        logger.info(f"ARL-Next Native MCP SSE Server started on {addr[0]}:{addr[1]}")
+        logger.info(
+            f"ARL-Next Native MCP Server started on {addr[0]}:{addr[1]} "
+            f"(thread_workers={self._thread_workers}, async_audit={self._async_audit_enabled})"
+        )
         logger.info(f"Supported tools: {[t['name'] for t in self.get_supported_tools()]}")
-        async with self.server:
-            await self.server.serve_forever()
+        try:
+            async with self.server:
+                await self.server.serve_forever()
+        finally:
+            await self.flush_audit_logs()
+            self.close_executor()
 
 
 def main():
