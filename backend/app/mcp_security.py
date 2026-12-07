@@ -20,7 +20,17 @@ from app.mcp_asset import (
     MCP_MAX_SEARCH_LIMIT_MIN,
 )
 
-READ_TOOLS = frozenset(('get_asset_profile', 'get_enterprise_profile', 'search_assets', 'get_task_status'))
+READ_TOOLS = frozenset((
+    'get_asset_profile',
+    'get_enterprise_profile',
+    'search_assets',
+    'get_task_status',
+    'list_tasks',
+    'list_asset_groups',
+    'list_policies',
+    'get_attack_surface_summary',
+    'list_enterprises',
+))
 WRITE_TOOLS = frozenset(('create_scan_task', 'stop_scan_task'))
 logger = logging.getLogger('arl_mcp')
 
@@ -136,11 +146,26 @@ def record_mcp_audit(user, tool_name, target, args, result, is_error, duration_m
         status = 'error' if is_error else 'success'
         if is_error and result.get('status') == 'denied':
             status = 'denied'
+        search_total = result.get('total', 0)
+        search_matched = result.get('total_matched')
+        if isinstance(search_matched, int) and search_matched != search_total:
+            search_summary = f"命中 {search_total} / {search_matched} 条记录{'（已截断）' if result.get('truncated') else ''}"
+        else:
+            search_summary = f"命中 {search_total} 条记录{'（已截断）' if result.get('truncated') else ''}"
+        surface_counts = result.get('asset_counts') if isinstance(result.get('asset_counts'), dict) else {}
         summaries = {
             'get_asset_profile': f"状态: {result.get('status', 'ok')}",
             'get_enterprise_profile': f"企业: {result.get('enterprise_name') or target} (状态: {result.get('status', 'ok')})",
-            'search_assets': f"命中 {result.get('total', 0)} 条记录{'（已截断）' if result.get('truncated') else ''}",
+            'search_assets': search_summary,
             'get_task_status': f"任务状态: {result.get('status', 'unknown')}",
+            'list_tasks': f"返回 {len(result.get('items', []))} / {result.get('pagination', {}).get('total', 0)} 条任务",
+            'list_asset_groups': f"返回 {len(result.get('items', []))} / {result.get('pagination', {}).get('total', 0)} 个资产组",
+            'list_policies': f"返回 {len(result.get('items', []))} / {result.get('pagination', {}).get('total', 0)} 条策略",
+            'get_attack_surface_summary': (
+                f"站点 {surface_counts.get('site', 0)} / 服务 {surface_counts.get('service', 0)} / "
+                f"漏洞 {surface_counts.get('vuln', 0) + surface_counts.get('nuclei_result', 0)}"
+            ),
+            'list_enterprises': f"返回 {len(result.get('items', []))} / {result.get('pagination', {}).get('total', 0)} 家企业",
             'create_scan_task': f"新任务 ID: {result.get('task_id', '')}",
             'stop_scan_task': f"已请求停止任务: {result.get('task_id', '')}",
         }

@@ -2,10 +2,10 @@
 """
 ARL-Next Zero-Dependency MCP Server (JSON-RPC 2.0 over Stdio)
 - 标准库实现：纯 Python 3 标准库（sys, json, urllib, ssl, concurrent.futures），无需 pip 安装额外依赖
-- 轻量冷启动：跨平台（Mac/Linux/Windows）即插即用，低资源开销
-- 能力与 SSE 对齐：支持资产画像、企业生态、资产条件检索、任务状态及受控调度共 6 项标准工具，并与后端权限策略及审计落盘保持一致
-- 双阶引擎保障：优先调用后端原生 `/api/mcp/*` 聚合接口；画像工具在远端未就绪时可自动降级到标准 REST 聚合，保障高可用
-- 广泛客户端兼容：支持 Antigravity, Claude Code, OpenAI Codex, Cursor, Windsurf 等标准客户端
+- 轻量冷启动：跨平台（Mac/Linux/Windows）可用，低资源开销
+- 能力与远程通道对齐：支持资产画像、攻击面鸟瞰、企业生态与企业发现、10 类资产分页条件检索、任务/资产组/策略发现、任务状态及受控调度共 11 项标准工具，并与后端权限策略及审计落盘保持一致
+- 双阶引擎保障：优先调用后端原生 `/api/mcp/*` 聚合接口；画像工具在远端未就绪时可自动降级到标准 REST 聚合
+- 广泛客户端兼容：支持 ARTEX, Antigravity, Claude Code, OpenAI Codex, Cursor, Windsurf 等标准客户端
 """
 
 import os
@@ -20,8 +20,22 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 
 PROTOCOL_VERSION = "2024-11-05"
+SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 SERVER_NAME = "arl-next"
-SERVER_VERSION = "2.0.0"
+SERVER_VERSION = "2.2.0"
+
+MCP_SEARCH_ASSET_TYPES = (
+    "site",
+    "domain",
+    "ip",
+    "vuln",
+    "service",
+    "fileleak",
+    "wih",
+    "url",
+    "cert",
+    "npoc_service",
+)
 
 TOOL_GET_ASSET_PROFILE = {
     "name": "get_asset_profile",
@@ -79,28 +93,65 @@ TOOL_GET_ENTERPRISE_PROFILE = {
 
 TOOL_SEARCH_ASSETS = {
     "name": "search_assets",
-    "description": "按条件检索 ARL 资产库中的站点、IP、域名或漏洞记录。",
+    "description": "按关键字、结构化条件、任务 ID 或资产组 ID 分页检索 ARL 10 类资产与情报记录（site/domain/ip/vuln[含Nuclei]/service/fileleak/wih/url/cert/npoc_service），返回精简条目、本页条数（total/returned）与精确匹配总数（total_matched）。",
     "inputSchema": {
         "type": "object",
         "properties": {
             "query": {
                 "type": "string",
-                "description": "检索关键字（如域名关键词、服务名称、Web指纹或端口号）"
+                "description": "可选。检索关键字（site 支持 URL/标题/指纹/server；ip 支持 IP/端口号/服务名/产品；service 支持服务名/端口/产品/IP；vuln 同时检索 PoC 与 Nuclei；wih 支持内容/类型/站点；fileleak/url 支持 URL/站点/标题；cert 支持主体/颁发者/SAN/IP/端口；npoc_service 支持协议/主机/端口）"
             },
             "asset_type": {
                 "type": "string",
-                "enum": ["site", "domain", "ip", "vuln"],
-                "description": "资产类别，默认为 site（可选 site, domain, ip, vuln）"
+                "enum": list(MCP_SEARCH_ASSET_TYPES),
+                "default": "site",
+                "description": "资产类别，默认为 site（可选 site, domain, ip, vuln, service, fileleak, wih, url, cert, npoc_service；其中 vuln 同时检索 PoC 漏洞与 Nuclei 结果）"
+            },
+            "task_id": {
+                "type": "string",
+                "description": "可选。24 位扫描任务 ID；传入时限定检索该任务产出的对应集合（与 scope_id 互斥）"
+            },
+            "scope_id": {
+                "type": "string",
+                "description": "可选。24 位资产组 ID；传入时自动切换检索对应资产组集合 asset_*（与 task_id 互斥）"
+            },
+            "finger": {
+                "type": "string",
+                "description": "可选（适用于 site）。按 Web 指纹名称筛选（如 apollo-adminservice、Tengine、sunlogin、Spring Boot）"
+            },
+            "status_code": {
+                "type": "integer",
+                "description": "可选（适用于 site / fileleak / url）。按精确 HTTP 状态码筛选（如 200、403、302）"
+            },
+            "port": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 65535,
+                "description": "可选（适用于 ip / service / cert / npoc_service）。按精确端口号筛选（如 5601、8088、22、6379）"
+            },
+            "service_name": {
+                "type": "string",
+                "description": "可选（适用于 ip / service / npoc_service）。按服务/协议名称筛选（如 ssh、http-proxy、mysql、socks5）"
+            },
+            "record_type": {
+                "type": "string",
+                "description": "可选（适用于 wih / domain）。wih 按记录类别筛选（如 password、secret_key、GCP_AK_ID、jwt_token、domain）；domain 按 DNS 解析类型筛选（如 A、CNAME）"
+            },
+            "page": {
+                "type": "integer",
+                "minimum": 1,
+                "default": 1,
+                "description": "可选。分页页码（从 1 开始，默认 1）"
             },
             "limit": {
                 "type": "integer",
                 "minimum": 1,
                 "maximum": 1000,
                 "default": 10,
-                "description": "返回条目上限（默认 10，实际最大条数受服务端 max_search_limit 策略约束，最高 1000）"
+                "description": "每页返回条目上限（默认 10，实际最大条数受服务端 max_search_limit 策略约束，最高 1000）"
             }
         },
-        "required": ["query"]
+        "required": []
     }
 }
 
@@ -116,6 +167,162 @@ TOOL_GET_TASK_STATUS = {
             }
         },
         "required": ["task_id"]
+    }
+}
+
+TOOL_LIST_TASKS = {
+    "name": "list_tasks",
+    "description": "分页列出 ARL 扫描任务，支持按名称/目标关键词与运行状态筛选，便于获取 task_id 及资产产出概况。",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "keyword": {
+                "type": "string",
+                "description": "可选。按任务名称或扫描目标模糊筛选"
+            },
+            "status": {
+                "type": "string",
+                "enum": ["all", "active", "running", "waiting", "done", "stop", "error", "abnormal"],
+                "default": "all",
+                "description": "可选。任务状态筛选，默认为 all（active=进行中+排队中，abnormal=异常失败+已停止）"
+            },
+            "page": {
+                "type": "integer",
+                "minimum": 1,
+                "default": 1,
+                "description": "可选。页码（从 1 开始，默认 1）"
+            },
+            "size": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 50,
+                "default": 20,
+                "description": "可选。每页条数（1-50，默认 20）"
+            }
+        },
+        "required": []
+    }
+}
+
+TOOL_LIST_ASSET_GROUPS = {
+    "name": "list_asset_groups",
+    "description": "分页列出 ARL 资产组（含 scope_id、纳管范围预览及全维度资产精确计数：site/domain/ip/service/vuln/nuclei_result/fileleak/wih/url/stat_finger/cert/cip/npoc_service），便于后续按 scope_id 鸟瞰或检索暴露面。",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "keyword": {
+                "type": "string",
+                "description": "可选。按资产组名称、关联企业名或资产范围条目模糊筛选"
+            },
+            "scope_type": {
+                "type": "string",
+                "enum": ["all", "domain", "ip", "mixed"],
+                "default": "all",
+                "description": "可选。资产组类别，默认 all（domain=含域名资产组，ip=含 IP 资产组，mixed=混合资产组）"
+            },
+            "page": {
+                "type": "integer",
+                "minimum": 1,
+                "default": 1,
+                "description": "可选。页码（从 1 开始，默认 1）"
+            },
+            "size": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 50,
+                "default": 20,
+                "description": "可选。每页条数（1-50，默认 20）"
+            }
+        },
+        "required": []
+    }
+}
+
+TOOL_LIST_POLICIES = {
+    "name": "list_policies",
+    "description": "分页列出 ARL 扫描策略模板（含 policy_id、是否默认与核心探测能力摘要），便于在 create_scan_task 中指定合适策略。",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "keyword": {
+                "type": "string",
+                "description": "可选。按策略名称或描述模糊筛选"
+            },
+            "page": {
+                "type": "integer",
+                "minimum": 1,
+                "default": 1,
+                "description": "可选。页码（从 1 开始，默认 1）"
+            },
+            "size": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 50,
+                "default": 20,
+                "description": "可选。每页条数（1-50，默认 20）"
+            }
+        },
+        "required": []
+    }
+}
+
+TOOL_GET_ATTACK_SURFACE_SUMMARY = {
+    "name": "get_attack_surface_summary",
+    "description": "一跳获取指定资产组（scope_id）或扫描任务（task_id）的攻击面全局鸟瞰：全维度资产计数、Top Web 指纹分布（stat_finger）、Top 非标端口与网络服务分布、JS 情报（WIH）敏感类别计数、Top C 段（cip）、弱口令服务协议分布及漏洞摘要。",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "scope_id": {
+                "type": "string",
+                "description": "可选。24 位资产组 ID（与 task_id 二选一且互斥）"
+            },
+            "task_id": {
+                "type": "string",
+                "description": "可选。24 位扫描任务 ID（与 scope_id 二选一且互斥）"
+            },
+            "top_n": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 50,
+                "default": 15,
+                "description": "可选。各聚合维度返回的 Top 条数上限（1-50，默认 15）"
+            }
+        },
+        "required": []
+    }
+}
+
+TOOL_LIST_ENTERPRISES = {
+    "name": "list_enterprises",
+    "description": "分页列出 ARL 资产库中全部企业全景测绘任务（icp_task，包括尚未创建资产组的企业），返回 task_id、企业名称、测绘状态、资产统计与关联资产组信息，便于进一步调用 get_enterprise_profile 下钻。",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "keyword": {
+                "type": "string",
+                "description": "可选。按企业名称、任务名、目标标识或关联资产组名模糊筛选"
+            },
+            "status": {
+                "type": "string",
+                "enum": ["all", "active", "running", "waiting", "done", "stop", "error", "abnormal"],
+                "default": "all",
+                "description": "可选。企业测绘任务状态筛选，默认 all"
+            },
+            "page": {
+                "type": "integer",
+                "minimum": 1,
+                "default": 1,
+                "description": "可选。页码（从 1 开始，默认 1）"
+            },
+            "size": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 50,
+                "default": 20,
+                "description": "可选。每页条数（1-50，默认 20）"
+            }
+        },
+        "required": []
     }
 }
 
@@ -162,6 +369,11 @@ ALL_TOOLS = (
     TOOL_GET_ENTERPRISE_PROFILE,
     TOOL_SEARCH_ASSETS,
     TOOL_GET_TASK_STATUS,
+    TOOL_LIST_TASKS,
+    TOOL_LIST_ASSET_GROUPS,
+    TOOL_LIST_POLICIES,
+    TOOL_GET_ATTACK_SURFACE_SUMMARY,
+    TOOL_LIST_ENTERPRISES,
     TOOL_CREATE_SCAN_TASK,
     TOOL_STOP_SCAN_TASK,
 )
@@ -396,7 +608,7 @@ def _http_request(method: str, endpoint: str, params: dict = None, body: dict = 
     headers = {
         "Token": token,
         "Accept": "application/json",
-        "User-Agent": "ARL-Next-MCP/2.0"
+        "User-Agent": "ARL-Next-MCP/2.2"
     }
     raw_body = None
     if body is not None:
@@ -888,7 +1100,7 @@ def _execute_remote_tool(method: str, endpoint: str, payload: dict) -> tuple:
     if code in (404, 405):
         return {
             "status": "error",
-            "message": f"当前 ARL 服务端暂不支持 {endpoint} 接口，请升级服务端版本或改用 Remote SSE 通道"
+            "message": f"当前 ARL 服务端暂不支持 {endpoint} 接口，请升级服务端版本或改用 Streamable HTTP / Remote SSE 通道"
         }, True
 
     if isinstance(resp_data, dict) and resp_data.get("message"):
@@ -910,19 +1122,43 @@ def _tool_response(req_id, payload: dict, is_error: bool) -> dict:
     }
 
 
+def _opt_str(mapping: dict, key: str, default: str = "") -> str:
+    """安全提取字符串参数，避免 JSON null 被 str(None) 误转为字面量 'None'。"""
+    val = mapping.get(key)
+    if val is None:
+        return default
+    return str(val).strip()
+
+
 def handle_request(req: dict) -> dict:
     """处理 JSON-RPC 2.0 协议请求"""
+    if not isinstance(req, dict):
+        return None
     req_id = req.get("id")
     method = req.get("method", "")
-    params = req.get("params", {})
+    raw_params = req.get("params")
+    if raw_params is None:
+        params = {}
+    elif isinstance(raw_params, dict):
+        params = raw_params
+    else:
+        if req_id is not None:
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32602, "message": "Invalid params: expected JSON object"}
+            }
+        return None
 
-    # 1. 协议初始化握手
+    # 1. 协议初始化握手（支持版本协商）
     if method == "initialize":
+        client_version = str(params.get("protocolVersion") or "").strip()
+        negotiated_version = client_version if client_version in SUPPORTED_PROTOCOL_VERSIONS else PROTOCOL_VERSION
         return {
             "jsonrpc": "2.0",
             "id": req_id,
             "result": {
-                "protocolVersion": PROTOCOL_VERSION,
+                "protocolVersion": negotiated_version,
                 "capabilities": {
                     "tools": {
                         "listChanged": False
@@ -960,11 +1196,17 @@ def handle_request(req: dict) -> dict:
     # 5. 调用工具
     if method == "tools/call":
         tool_name = params.get("name", "")
-        args = params.get("arguments", {}) or {}
+        raw_args = params.get("arguments")
+        if raw_args is None:
+            args = {}
+        elif isinstance(raw_args, dict):
+            args = raw_args
+        else:
+            return _tool_response(req_id, {"status": "error", "message": "Invalid arguments: expected JSON object"}, True)
 
         if tool_name == "get_asset_profile":
-            target = str(args.get("target", "")).strip()
-            task_id = str(args.get("task_id", "")).strip()
+            target = _opt_str(args, "target")
+            task_id = _opt_str(args, "task_id")
             if not target:
                 return _tool_response(req_id, {"status": "error", "message": "Missing required parameter: target"}, True)
             profile_data = _fetch_asset_profile(target=target, task_id=task_id)
@@ -972,11 +1214,11 @@ def handle_request(req: dict) -> dict:
             return _tool_response(req_id, profile_data, is_error)
 
         elif tool_name == "get_enterprise_profile":
-            target = str(args.get("target", "")).strip()
-            category = str(args.get("category", "all")).strip()
-            page = args.get("page", 1)
-            size = args.get("size", 20)
-            task_id = str(args.get("task_id", "")).strip()
+            target = _opt_str(args, "target")
+            category = _opt_str(args, "category", "all") or "all"
+            page = 1 if args.get("page") is None else args.get("page")
+            size = 20 if args.get("size") is None else args.get("size")
+            task_id = _opt_str(args, "task_id")
             if not target and not task_id:
                 return _tool_response(req_id, {"status": "error", "message": "Missing required parameter: target"}, True)
             profile_data = _fetch_enterprise_profile(target=target, category=category, page=page, size=size, task_id=task_id)
@@ -984,28 +1226,140 @@ def handle_request(req: dict) -> dict:
             return _tool_response(req_id, profile_data, is_error)
 
         elif tool_name == "search_assets":
-            query = str(args.get("query", "")).strip()
-            if not query:
-                return _tool_response(req_id, {"status": "error", "message": "Missing required parameter: query"}, True)
+            query = _opt_str(args, "query")
+            task_id = _opt_str(args, "task_id")
+            scope_id = _opt_str(args, "scope_id")
+            finger = _opt_str(args, "finger")
+            service_name = _opt_str(args, "service_name")
+            record_type = _opt_str(args, "record_type")
+            status_code = args.get("status_code")
+            port = args.get("port")
+            asset_type = (_opt_str(args, "asset_type", "site") or "site").lower()
+            if asset_type not in MCP_SEARCH_ASSET_TYPES:
+                return _tool_response(
+                    req_id,
+                    {"status": "error", "message": f"Unsupported asset_type '{asset_type}'. Allowed: {list(MCP_SEARCH_ASSET_TYPES)}"},
+                    True,
+                )
+            if not any((query, task_id, scope_id, finger, status_code not in (None, ""), port not in (None, ""), service_name, record_type)):
+                return _tool_response(
+                    req_id,
+                    {"status": "error", "message": "At least one filter (query, task_id, scope_id, finger, status_code, port, service_name, or record_type) is required"},
+                    True,
+                )
+            if task_id and scope_id:
+                return _tool_response(req_id, {"status": "error", "message": "task_id and scope_id cannot be specified together"}, True)
+            limit = 10 if args.get("limit") is None else args.get("limit")
             payload = {
-                "query": query,
-                "asset_type": str(args.get("asset_type", "site")).strip().lower(),
-                "limit": args.get("limit", 10),
+                "asset_type": asset_type,
+                "limit": limit,
             }
+            if args.get("page") is not None:
+                payload["page"] = args.get("page")
+            if query:
+                payload["query"] = query
+            if task_id:
+                payload["task_id"] = task_id
+            if scope_id:
+                payload["scope_id"] = scope_id
+            if finger:
+                payload["finger"] = finger
+            if status_code not in (None, ""):
+                payload["status_code"] = status_code
+            if port not in (None, ""):
+                payload["port"] = port
+            if service_name:
+                payload["service_name"] = service_name
+            if record_type:
+                payload["record_type"] = record_type
             data, is_error = _execute_remote_tool("GET", "/mcp/search_assets", payload)
             return _tool_response(req_id, data, is_error)
 
         elif tool_name == "get_task_status":
-            task_id = str(args.get("task_id", "")).strip()
+            task_id = _opt_str(args, "task_id")
             if not task_id or len(task_id) != 24:
                 return _tool_response(req_id, {"status": "error", "message": "Invalid 24-character task_id"}, True)
             data, is_error = _execute_remote_tool("GET", "/mcp/task_status", {"task_id": task_id})
             return _tool_response(req_id, data, is_error)
 
+        elif tool_name == "list_tasks":
+            payload = {}
+            keyword = _opt_str(args, "keyword")
+            status = _opt_str(args, "status")
+            if keyword:
+                payload["keyword"] = keyword
+            if status:
+                payload["status"] = status
+            if args.get("page") is not None:
+                payload["page"] = args.get("page")
+            if args.get("size") is not None:
+                payload["size"] = args.get("size")
+            data, is_error = _execute_remote_tool("GET", "/mcp/tasks", payload)
+            return _tool_response(req_id, data, is_error)
+
+        elif tool_name == "list_asset_groups":
+            payload = {}
+            keyword = _opt_str(args, "keyword")
+            scope_type = _opt_str(args, "scope_type")
+            if keyword:
+                payload["keyword"] = keyword
+            if scope_type:
+                payload["scope_type"] = scope_type
+            if args.get("page") is not None:
+                payload["page"] = args.get("page")
+            if args.get("size") is not None:
+                payload["size"] = args.get("size")
+            data, is_error = _execute_remote_tool("GET", "/mcp/asset_groups", payload)
+            return _tool_response(req_id, data, is_error)
+
+        elif tool_name == "list_policies":
+            payload = {}
+            keyword = _opt_str(args, "keyword")
+            if keyword:
+                payload["keyword"] = keyword
+            if args.get("page") is not None:
+                payload["page"] = args.get("page")
+            if args.get("size") is not None:
+                payload["size"] = args.get("size")
+            data, is_error = _execute_remote_tool("GET", "/mcp/policies", payload)
+            return _tool_response(req_id, data, is_error)
+
+        elif tool_name == "get_attack_surface_summary":
+            scope_id = _opt_str(args, "scope_id")
+            task_id = _opt_str(args, "task_id")
+            if not scope_id and not task_id:
+                return _tool_response(req_id, {"status": "error", "message": "Either scope_id or task_id is required"}, True)
+            if scope_id and task_id:
+                return _tool_response(req_id, {"status": "error", "message": "scope_id and task_id cannot be specified together"}, True)
+            payload = {}
+            if scope_id:
+                payload["scope_id"] = scope_id
+            if task_id:
+                payload["task_id"] = task_id
+            if args.get("top_n") is not None:
+                payload["top_n"] = args.get("top_n")
+            data, is_error = _execute_remote_tool("GET", "/mcp/attack_surface_summary", payload)
+            return _tool_response(req_id, data, is_error)
+
+        elif tool_name == "list_enterprises":
+            payload = {}
+            keyword = _opt_str(args, "keyword")
+            status = _opt_str(args, "status")
+            if keyword:
+                payload["keyword"] = keyword
+            if status:
+                payload["status"] = status
+            if args.get("page") is not None:
+                payload["page"] = args.get("page")
+            if args.get("size") is not None:
+                payload["size"] = args.get("size")
+            data, is_error = _execute_remote_tool("GET", "/mcp/enterprises", payload)
+            return _tool_response(req_id, data, is_error)
+
         elif tool_name == "create_scan_task":
-            task_name = str(args.get("name", "")).strip()
-            target = str(args.get("target", "")).strip()
-            policy_id = str(args.get("policy_id", "")).strip()
+            task_name = _opt_str(args, "name")
+            target = _opt_str(args, "target")
+            policy_id = _opt_str(args, "policy_id")
             if not task_name or not target:
                 return _tool_response(req_id, {"status": "error", "message": "Both name and target are required"}, True)
             payload = {"name": task_name, "target": target}
@@ -1015,7 +1369,7 @@ def handle_request(req: dict) -> dict:
             return _tool_response(req_id, data, is_error)
 
         elif tool_name == "stop_scan_task":
-            task_id = str(args.get("task_id", "")).strip()
+            task_id = _opt_str(args, "task_id")
             if not task_id or len(task_id) != 24:
                 return _tool_response(req_id, {"status": "error", "message": "Invalid 24-character task_id"}, True)
             data, is_error = _execute_remote_tool("POST", "/mcp/stop_scan_task", {"task_id": task_id})

@@ -42,6 +42,39 @@ server {
         try_files $uri $uri/ /index.html;
     }
 
+    # MCP 远程原生 Streamable HTTP 端点 (MCP 2025-06-18 规范，不受 Basic Auth 拦截)
+    location = /mcp {
+        auth_basic off;
+        proxy_pass http://arl-mcp:5005/mcp;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        client_max_body_size 16m;
+    }
+
+    location = /mcp/http {
+        auth_basic off;
+        proxy_pass http://arl-mcp:5005/mcp;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        client_max_body_size 16m;
+    }
+
     # MCP 远程原生 SSE 流式连接 (不受 Basic Auth 拦截，关闭缓冲与长连接超时优化)
     location ^~ /mcp/sse {
         auth_basic off;

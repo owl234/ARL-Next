@@ -346,6 +346,152 @@ class MCPTests(unittest.TestCase):
         with open(os.path.join(root, 'mcp-server', 'server.py'), 'rb') as f1, \
                 open(os.path.join(root, 'frontend', 'public', 'mcp', 'server.py'), 'rb') as f2:
             self.assertEqual(f1.read(), f2.read())
+        with open(os.path.join(root, 'mcp-server', 'artex-skill', 'SKILL.md'), 'rb') as f1, \
+                open(os.path.join(root, 'frontend', 'public', 'mcp', 'artex-skill', 'SKILL.md'), 'rb') as f2:
+            self.assertEqual(f1.read(), f2.read())
+
+    def test_stdio_protocol_negotiation_null_args_and_discovery_tools(self):
+        # Version negotiation supports 2025-06-18 and falls back on unknown version
+        init_modern = server.handle_request({
+            'jsonrpc': '2.0', 'id': 30, 'method': 'initialize',
+            'params': {'protocolVersion': '2025-06-18'}
+        })
+        self.assertEqual(init_modern['result']['protocolVersion'], '2025-06-18')
+
+        init_null_params = server.handle_request({
+            'jsonrpc': '2.0', 'id': 31, 'method': 'initialize', 'params': None
+        })
+        self.assertEqual(init_null_params['result']['protocolVersion'], server.PROTOCOL_VERSION)
+
+        # Discovery tools tolerate arguments: null (ARTEX norma/mcp behavior)
+        with patch.object(server, '_request_api', return_value=(200, {'status': 'success', 'items': [], 'pagination': {'total': 0}})) as mock_get:
+            res = server.handle_request({
+                'jsonrpc': '2.0', 'id': 32, 'method': 'tools/call',
+                'params': {'name': 'list_tasks', 'arguments': None}
+            })['result']
+            self.assertFalse(res['isError'])
+            mock_get.assert_called_with('/mcp/tasks', {})
+
+            res = server.handle_request({
+                'jsonrpc': '2.0', 'id': 33, 'method': 'tools/call',
+                'params': {'name': 'list_asset_groups', 'arguments': {'scope_type': 'domain', 'page': 1, 'size': 10}}
+            })['result']
+            self.assertFalse(res['isError'])
+            mock_get.assert_called_with('/mcp/asset_groups', {'scope_type': 'domain', 'page': 1, 'size': 10})
+
+            res = server.handle_request({
+                'jsonrpc': '2.0', 'id': 34, 'method': 'tools/call',
+                'params': {'name': 'list_policies', 'arguments': {'keyword': 'fast'}}
+            })['result']
+            self.assertFalse(res['isError'])
+            mock_get.assert_called_with('/mcp/policies', {'keyword': 'fast'})
+
+        # search_assets supports task_id / scope_id without query, rejects empty or both together
+        sid = '670000000000000000000021'
+        tid = '670000000000000000000011'
+        with patch.object(server, '_request_api', return_value=(200, {'items': [], 'total': 0, 'type': 'site'})) as mock_get:
+            res = server.handle_request({
+                'jsonrpc': '2.0', 'id': 35, 'method': 'tools/call',
+                'params': {'name': 'search_assets', 'arguments': {'scope_id': sid, 'asset_type': 'site'}}
+            })['result']
+            self.assertFalse(res['isError'])
+            mock_get.assert_called_with('/mcp/search_assets', {'asset_type': 'site', 'limit': 10, 'scope_id': sid})
+
+        empty_res = server.handle_request({
+            'jsonrpc': '2.0', 'id': 36, 'method': 'tools/call',
+            'params': {'name': 'search_assets', 'arguments': {}}
+        })['result']
+        self.assertTrue(empty_res['isError'])
+
+        both_res = server.handle_request({
+            'jsonrpc': '2.0', 'id': 37, 'method': 'tools/call',
+            'params': {'name': 'search_assets', 'arguments': {'task_id': tid, 'scope_id': sid}}
+        })['result']
+        self.assertTrue(both_res['isError'])
+
+        # Explicit JSON null in optional fields must never serialize as literal 'None'
+        with patch.object(server, '_request_api', return_value=(200, {'status': 'success', 'items': [], 'total': 0})) as mock_get:
+            res = server.handle_request({
+                'jsonrpc': '2.0', 'id': 38, 'method': 'tools/call',
+                'params': {'name': 'search_assets', 'arguments': {
+                    'query': None, 'task_id': None, 'scope_id': sid, 'asset_type': None, 'limit': None
+                }}
+            })['result']
+            self.assertFalse(res['isError'])
+            mock_get.assert_called_with('/mcp/search_assets', {'asset_type': 'site', 'limit': 10, 'scope_id': sid})
+
+            res = server.handle_request({
+                'jsonrpc': '2.0', 'id': 39, 'method': 'tools/call',
+                'params': {'name': 'list_tasks', 'arguments': {'keyword': None, 'status': None, 'page': None, 'size': None}}
+            })['result']
+            self.assertFalse(res['isError'])
+            mock_get.assert_called_with('/mcp/tasks', {})
+
+            res = server.handle_request({
+                'jsonrpc': '2.0', 'id': 40, 'method': 'tools/call',
+                'params': {'name': 'list_asset_groups', 'arguments': {'keyword': None, 'scope_type': 'mixed'}}
+            })['result']
+            self.assertFalse(res['isError'])
+            mock_get.assert_called_with('/mcp/asset_groups', {'scope_type': 'mixed'})
+
+            res = server.handle_request({
+                'jsonrpc': '2.0', 'id': 41, 'method': 'tools/call',
+                'params': {'name': 'list_policies', 'arguments': {'keyword': None}}
+            })['result']
+            self.assertFalse(res['isError'])
+            mock_get.assert_called_with('/mcp/policies', {})
+
+        with patch.object(server, '_post_api', return_value=(200, {'status': 'success', 'task_id': tid})) as mock_post:
+            res = server.handle_request({
+                'jsonrpc': '2.0', 'id': 42, 'method': 'tools/call',
+                'params': {'name': 'create_scan_task', 'arguments': {'name': 't', 'target': 'example.com', 'policy_id': None}}
+            })['result']
+            self.assertFalse(res['isError'])
+            mock_post.assert_called_with('/mcp/create_scan_task', {'name': 't', 'target': 'example.com'})
+
+        with patch.object(server, '_fetch_enterprise_profile', return_value={'status': 'success'}) as mock_ent:
+            res = server.handle_request({
+                'jsonrpc': '2.0', 'id': 43, 'method': 'tools/call',
+                'params': {'name': 'get_enterprise_profile', 'arguments': {
+                    'target': 'ACME', 'category': None, 'page': None, 'size': None, 'task_id': None
+                }}
+            })['result']
+            self.assertFalse(res['isError'])
+            mock_ent.assert_called_once_with(target='ACME', category='all', page=1, size=20, task_id='')
+
+        # P0+P1: 11 tools, 10-type filtered search_assets, strict invalid asset_type, get_attack_surface_summary, list_enterprises
+        self.assertEqual(len(server.ALL_TOOLS), 11)
+        bad_type = server.handle_request({
+            'jsonrpc': '2.0', 'id': 44, 'method': 'tools/call',
+            'params': {'name': 'search_assets', 'arguments': {'scope_id': sid, 'asset_type': 'other_service'}}
+        })['result']
+        self.assertTrue(bad_type['isError'])
+
+        with patch.object(server, '_request_api', return_value=(200, {'status': 'success', 'items': [], 'total': 0, 'total_matched': 0})) as mock_get:
+            res = server.handle_request({
+                'jsonrpc': '2.0', 'id': 45, 'method': 'tools/call',
+                'params': {'name': 'search_assets', 'arguments': {
+                    'scope_id': sid, 'asset_type': 'service', 'port': 5601, 'service_name': 'kibana', 'page': 2, 'limit': 25
+                }}
+            })['result']
+            self.assertFalse(res['isError'])
+            mock_get.assert_called_with('/mcp/search_assets', {
+                'asset_type': 'service', 'limit': 25, 'page': 2, 'scope_id': sid, 'port': 5601, 'service_name': 'kibana'
+            })
+
+            res = server.handle_request({
+                'jsonrpc': '2.0', 'id': 46, 'method': 'tools/call',
+                'params': {'name': 'get_attack_surface_summary', 'arguments': {'scope_id': sid, 'top_n': 20}}
+            })['result']
+            self.assertFalse(res['isError'])
+            mock_get.assert_called_with('/mcp/attack_surface_summary', {'scope_id': sid, 'top_n': 20})
+
+            res = server.handle_request({
+                'jsonrpc': '2.0', 'id': 47, 'method': 'tools/call',
+                'params': {'name': 'list_enterprises', 'arguments': {'keyword': 'Demo', 'status': 'done', 'page': 1, 'size': 10}}
+            })['result']
+            self.assertFalse(res['isError'])
+            mock_get.assert_called_with('/mcp/enterprises', {'keyword': 'Demo', 'status': 'done', 'page': 1, 'size': 10})
 
 
 if __name__ == '__main__':

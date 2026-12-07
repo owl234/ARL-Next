@@ -5,12 +5,13 @@
   </p>
 </div>
 
-# ARL-Next MCP Server (v2.0)
+# ARL-Next MCP Server (v2.1)
 
-> **Bring Enterprise Attack Surface Reconnaissance & Asset Intelligence to AI Agents**<br>
-> Compliant with the Model Context Protocol (2024-11-05) standard, deeply adapted for **Cursor, Claude Desktop, Claude Code, Antigravity, and Windsurf**.
+> **Bring Attack Surface Reconnaissance & Asset Intelligence to AI Agents**<br>
+> Supports Model Context Protocol **Streamable HTTP (`2025-06-18`)**, **Legacy SSE (`2024-11-05`)**, and **Local Stdio** transports, compatible with **ARTEX, Cursor, Claude Desktop, Claude Code, Antigravity, and Windsurf**.
 
 <p align="center">
+  <a href="#artex"><b>🎯 ARTEX Integration</b></a> •
   <a href="#cursor"><b>⚡ Cursor Integration</b></a> •
   <a href="#claude-desktop"><b>🖥️ Claude Desktop</b></a> •
   <a href="#claude-code"><b>💻 Claude Code CLI</b></a> •
@@ -32,15 +33,41 @@
   <img src="../img/mcp-center.png" alt="MCP Service Governance Center" width="850">
 </p>
 
-### <span id="cursor"></span>1. Cursor
+### <span id="artex"></span>1. ARTEX (Autonomous Penetration Testing Agent)
+
+Open **System → MCP → Add MCP** in the ARTEX console. All three ARTEX transports are supported (Streamable HTTP is recommended):
+
+- **Option A: Streamable HTTP (Recommended)**
+  - **Name (`name`)**: `arl-next` (matches `mcps: arl-next` in the companion skill for automatic deferred-tool unlocking)
+  - **Transport (`transport`)**: `http`
+  - **Remote URL (`url`)**: `https://arl.example.com:5173/mcp`
+  - **Headers / Env (`env`)**: `Authorization=Bearer <Key issued in ARL MCP Center>` (`Token=<Key>` and `X-API-Key=<Key>` are also accepted)
+  - **Skip TLS Verification (`insecure`)**: Check this option when connecting to a private IP or self-signed TLS deployment
+- **Option B: Legacy SSE**
+  - **Transport (`transport`)**: `sse`
+  - **Remote URL (`url`)**: `https://arl.example.com:5173/mcp/sse`
+  - Use the same header and self-signed TLS settings as above
+- **Option C: Local Stdio**
+  - Export `arl_mcp.py` from ARL-Next **「MCP Center」**
+  - **Transport (`transport`)**: `stdio`
+  - **Command (`command`)**: `python3`
+  - **Args (`args`)**: `/absolute/path/to/arl_mcp.py` (avoid inline `-c "..."` strings because ARTEX splits `args` by whitespace)
+  - **Env (`env`)**: `ARL_HOST=https://192.0.2.100:5173`, `ARL_TOKEN=<Key>`, `ARL_CA_BUNDLE=/absolute/path/to/arl.crt` (or `ARL_TLS_VERIFY=false` for temporary self-signed testing)
+- **Import Companion ARTEX Skill (Recommended)**:
+  - Open **「MCP Center」 → ARTEX tab** and click **Download ZIP (Direct Upload)** (or call `GET /api/mcp/export_artex_skill?format=zip`), then upload `arl-next-mcp.zip` in ARTEX **System → Skills → Upload**; alternatively place [`artex-skill/SKILL.md`](./artex-skill/SKILL.md) at `skills/arl-next-mcp/SKILL.md`.
+  - Grant the target Agent visibility to `arl-next` MCP and the `arl-next-mcp` skill so ARTEX automatically unlocks `mcp__arl-next__*` tools on demand.
+
+---
+
+### <span id="cursor"></span>2. Cursor
 
 - **Configuration File Path**: Project root `.cursor/mcp.json` or Global Settings (Features ➔ MCP Servers)
-- **Preferred Mode: Remote Direct (SSE)** *(For domain deployments with valid TLS certificates)*:
+- **Preferred Mode: Remote Direct (Streamable HTTP / SSE)** *(For domain deployments with valid TLS certificates; use `/mcp` for Streamable HTTP clients or `/mcp/sse` for legacy SSE clients)*:
   ```json
   {
     "mcpServers": {
       "arl-next": {
-        "url": "https://arl.example.com:5173/mcp/sse",
+        "url": "https://arl.example.com:5173/mcp",
         "headers": {
           "Authorization": "Bearer <Token copied from ARL Web Console>"
         }
@@ -48,7 +75,7 @@
     }
   }
   ```
-  *(Note: If your client does not support custom headers, prefer using a least-privilege dedicated MCP key with `"url": "https://arl.example.com:5173/mcp/sse?token=<MCP_Key>"`; headers remain recommended to avoid exposing credentials in gateway logs)*
+  *(Note: For legacy SSE-only clients, set `url` to `https://arl.example.com:5173/mcp/sse`. If your client does not support custom headers, prefer a least-privilege dedicated MCP key with `?token=<MCP_Key>`; headers remain recommended to avoid exposing credentials in gateway logs)*
 - **Alternative Mode: Private IP / Self-Signed TLS (Stdio Bridge)** *(Copy server `certs/arl.crt` locally and set `ARL_CA_BUNDLE` to keep chain verification while avoiding Node.js TLS rejection)*:
   ```json
   {
@@ -68,7 +95,7 @@
 
 ---
 
-### <span id="claude-desktop"></span>2. Claude Desktop
+### <span id="claude-desktop"></span>3. Claude Desktop
 
 - **Configuration File Path**:
   - **macOS**: `~/Library/Application Support/Claude/claude_desktop_config.json`
@@ -105,11 +132,17 @@
 
 ---
 
-### <span id="claude-code"></span>3. Claude Code CLI
+### <span id="claude-code"></span>4. Claude Code CLI
 
-Register globally with a single CLI command without creating virtual environments or installing third-party dependencies:
+Register globally with a single CLI command without creating virtual environments or installing third-party dependencies (choose Streamable HTTP or local Stdio):
 
 ```bash
+# Option 1: Remote Streamable HTTP
+claude mcp add -s user --transport http arl-next \
+  "https://arl.example.com:5173/mcp" \
+  --header "Authorization: Bearer <Token copied from ARL Web Console MCP Center>"
+
+# Option 2: Local Stdio Script
 claude mcp add -s user arl-next \
   python3 "$(pwd)/mcp-server/server.py" \
   --env ARL_HOST="https://arl.example.com:5173" \
@@ -118,7 +151,7 @@ claude mcp add -s user arl-next \
 
 ---
 
-### <span id="antigravity-windsurf"></span>4. Antigravity / Windsurf
+### <span id="antigravity-windsurf"></span>5. Antigravity / Windsurf
 
 - **Configuration File Path**:
   - **Windsurf**: `~/.codeium/windsurf/mcp_config.json`
@@ -129,18 +162,23 @@ claude mcp add -s user arl-next \
 
 ## <span id="tools"></span>🧩 Core Capabilities & Agent Interactions
 
-ARL-Next MCP registers 6 standardized tools with read-only reconnaissance enabled by default and controlled task dispatching:
+ARL-Next MCP registers 11 standardized tools: 9 read-only intelligence, overview, and discovery tools enabled by default and 2 guarded task dispatch tools:
 
 ### 1. Tool Matrix
 
 | Tool Name | Core Purpose | Default Access | Typical Application |
 | :--- | :--- | :--- | :--- |
-| `get_asset_profile` | 5-Dimensional Asset Profile | **Read-Only (Open)** | Query ports, services, Web fingerprints, TLS certs, historical vulnerabilities, and file leaks |
+| `get_asset_profile` | 5-Dimensional Asset Profile | **Read-Only (Open)** | Query ports, services, Web fingerprints, TLS certs (with `asset_cert` fallback), vulnerabilities, and file leaks; isolates shared CDN/WAF sibling hosts into `same_ip_sites` for hostname queries |
+| `get_attack_surface_summary` | One-Shot Attack Surface Overview | **Read-Only (Open)** | Retrieve 13-dim exact counts, top fingerprints (`stat_finger`), top non-web ports & services, high-value WIH categories, top C-segments (`cip`), NPoC protocols, and vulnerability highlights for a `scope_id` or `task_id` |
 | `get_enterprise_profile` | Enterprise Ecosystem Profile | **Read-Only (Open)** | Query corporate structure, ICP domains, mobile apps, mini programs, quick apps, official accounts, Weibo, and investments |
-| `search_assets` | Conditional Asset Search | **Read-Only (Open)** | Search a single selected asset collection (`site`/`domain`/`ip`/`vuln`) by keyword (bounded by `max_search_limit`) |
-| `get_task_status` | Task Status Tracking | **Read-Only (Open)** | Inspect execution status, timestamps, and asset metric summaries of a 24-character task ID |
-| `create_scan_task` | Submit Scan Task | **Guarded (Requires Auth)** | Trigger ARL regular reconnaissance or periodic risk-cruising tasks |
-| `stop_scan_task` | Cancel Scan Task | **Guarded (Requires Auth)** | Abort a queued or in-progress task |
+| `list_enterprises` | Paginated Enterprise Discovery | **Read-Only (Open)** | List all enterprise reconnaissance tasks (`icp_task`, including enterprises without asset groups) with `task_id`, status, and linked scope info |
+| `search_assets` | 10-Type Paginated Filtered Search | **Read-Only (Open)** | Search `site`/`domain`/`ip`/`vuln` (PoC + Nuclei)/`service`/`fileleak`/`wih`/`url`/`cert`/`npoc_service` with `finger`/`status_code`/`port`/`service_name`/`record_type`/`page` filters and exact `total_matched` count |
+| `get_task_status` | Single Task Status Tracking | **Read-Only (Open)** | Inspect execution status, timestamps, and asset metric summaries of a 24-character task ID |
+| `list_tasks` | Paginated Task Discovery | **Read-Only (Open)** | Filter scan tasks by keyword and status to obtain `task_id` values and output summaries |
+| `list_asset_groups` | Paginated Asset Group Discovery | **Read-Only (Open)** | Enumerate asset group `scope_id` values, scope previews, and exact 13-dimension asset counts (`all`/`domain`/`ip`/`mixed`) |
+| `list_policies` | Scan Policy Discovery | **Read-Only (Open)** | List scan policy `policy_id` values, default flag, and capability summaries before dispatching scans |
+| `create_scan_task` | Submit Scan Task | **Guarded (Requires Auth)** | Enqueue a regular ARL reconnaissance scan task |
+| `stop_scan_task` | Cancel Scan Task | **Guarded (Requires Auth)** | Request cancellation of a queued or in-progress scan task |
 
 ### 2. Typical Agent Prompts & Interactions
 

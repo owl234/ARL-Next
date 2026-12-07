@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "prebuild": "node -e \"const fs=require('fs'); if(fs.existsSync('../mcp-server/server.py')){fs.mkdirSync('public/mcp', {recursive:true}); fs.copyFileSync('../mcp-server/server.py', 'public/mcp/server.py');}\"",
+    "prebuild": "node -e \"const fs=require('fs'); if(fs.existsSync('../mcp-server/server.py')){fs.mkdirSync('public/mcp', {recursive:true}); fs.copyFileSync('../mcp-server/server.py', 'public/mcp/server.py');} if(fs.existsSync('../mcp-server/artex-skill/SKILL.md')){fs.mkdirSync('public/mcp/artex-skill', {recursive:true}); fs.copyFileSync('../mcp-server/artex-skill/SKILL.md', 'public/mcp/artex-skill/SKILL.md');}\"",
     "build": "vite build",
     "preview": "vite preview"
   },

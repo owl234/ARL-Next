@@ -3,11 +3,12 @@
 """ARL-Next MCP 模块端到端自动化探活套件 (E2E Verification Suite)
 
 验证维度：
-  1. 前端静态资产与直链分发 (/mcpCenter, /mcp/server.py)
-  2. 后端 REST 治理 API (/api/mcp/overview, /api/mcp/config, /api/mcp/keys, /api/mcp/logs)
-  3. 远程原生 MCP 协议握手与双向交互 (GET /mcp/sse + POST /mcp/message JSON-RPC)
-  4. MongoDB 审计日志落盘与响应耗时记录验证
-  5. 测试凭据与临时资源的自动清理闭环
+  1. 前端静态资产与直链分发 (/mcpCenter, /mcp/server.py, /mcp/artex-skill/SKILL.md)
+  2. 后端 REST 治理 API 与全部只读发现端点 (/api/mcp/overview, /config, /keys, /tasks, /asset_groups, /policies)
+  3. 远程原生 Streamable HTTP 协议 (POST/DELETE /mcp, X-API-Key, arguments: null, GET /mcp -> 405)
+  4. 远程原生 Legacy SSE 协议握手与双向交互 (GET /mcp/sse + POST /mcp/message JSON-RPC)
+  5. 导出 Stdio arl_mcp.py 真实子进程验证（含新工具与 arguments: null）
+  6. MongoDB 审计日志落盘与临时测试凭据自动清理闭环
 """
 
 import os
@@ -21,7 +22,7 @@ import time
 import urllib.request
 import urllib.error
 import urllib.parse
-from http.client import HTTPResponse
+
 
 def resolve_target():
     """动态解析目标主机与凭据（优先环境变量，兜底 ARL_auth.md）"""
@@ -80,7 +81,7 @@ def run_tests():
     # -------------------------------------------------------------
     # Step 1: 验证前端静态路由与客户端直链下载
     # -------------------------------------------------------------
-    print("\n[1/6] 验证前端静态资产与直链分发...")
+    print("\n[1/7] 验证前端静态资产与直链分发...")
     
     # 1.1 /mcpCenter 路由检查
     req = urllib.request.Request(f"{host}/mcpCenter", headers=auth_headers({
@@ -112,10 +113,39 @@ def run_tests():
         print(f"  ✗ /mcp/server.py 下载失败: {e}")
         return False
 
+    # 1.3 /mcp/artex-skill/SKILL.md 直链下载检查 (不受 Basic Auth 拦截)
+    req = urllib.request.Request(f"{host}/mcp/artex-skill/SKILL.md", headers={
+        "User-Agent": "ARL-E2E-Verifier/1.0"
+    })
+    try:
+        with urllib.request.urlopen(req, context=ssl_ctx, timeout=10) as resp:
+            status = resp.status
+            skill_text = resp.read().decode("utf-8", errors="ignore")
+            assert status == 200, f"Expected 200, got {status}"
+            assert "mcps: arl-next" in skill_text, "Invalid ARTEX SKILL.md content"
+            print("  ✓ ARTEX 配套技能 /mcp/artex-skill/SKILL.md 下载畅通 (HTTP 200)")
+    except Exception as e:
+        print(f"  ✗ /mcp/artex-skill/SKILL.md 下载失败: {e}")
+        return False
+
+    # 1.4 /api/mcp/export_artex_skill?format=zip 导出检查
+    req = urllib.request.Request(f"{host}/api/mcp/export_artex_skill?format=zip", headers=auth_headers({
+        "Token": token,
+        "User-Agent": "ARL-E2E-Verifier/1.0"
+    }))
+    try:
+        with urllib.request.urlopen(req, context=ssl_ctx, timeout=10) as resp:
+            zip_bytes = resp.read()
+            assert resp.status == 200 and zip_bytes[:2] == b"PK", "Invalid ZIP response"
+            print(f"  ✓ /api/mcp/export_artex_skill?format=zip 导出正常 ({len(zip_bytes)} bytes)")
+    except Exception as e:
+        print(f"  ✗ /api/mcp/export_artex_skill?format=zip 失败: {e}")
+        return False
+
     # -------------------------------------------------------------
     # Step 2: 验证后端 REST 治理 API
     # -------------------------------------------------------------
-    print("\n[2/6] 验证 REST 治理 API 与权限矩阵...")
+    print("\n[2/7] 验证 REST 治理 API 与权限矩阵...")
 
     # 2.1 /api/mcp/overview
     req = urllib.request.Request(f"{host}/api/mcp/overview", headers=auth_headers({
@@ -179,17 +209,69 @@ def run_tests():
         return False
 
     try:
-        # 2.4 验证新增 REST 工具目录、只读检索与越权拦截
+        # 2.4 验证新增 REST 工具目录、只读发现与检索、越权拦截及 X-API-Key 鉴权
         req = urllib.request.Request(f"{host}/api/mcp/tools", headers=auth_headers({
-            "Token": raw_key,
+            "X-API-Key": raw_key,
             "Accept": "application/json"
         }))
         with urllib.request.urlopen(req, context=ssl_ctx, timeout=10) as resp:
             tools_payload = json.loads(resp.read().decode("utf-8"))
             rest_tool_names = [t.get("name") for t in tools_payload.get("tools", [])]
-            assert "get_asset_profile" in rest_tool_names, f"Missing tool in /api/mcp/tools: {rest_tool_names}"
+            for expected_tool in (
+                "get_asset_profile",
+                "get_attack_surface_summary",
+                "list_enterprises",
+                "list_tasks",
+                "list_asset_groups",
+                "list_policies",
+                "search_assets",
+            ):
+                assert expected_tool in rest_tool_names, f"Missing tool in /api/mcp/tools: {rest_tool_names}"
             assert "create_scan_task" not in rest_tool_names, "Read-only key must not advertise dispatch tool"
-            print(f"  ✓ /api/mcp/tools 权限裁剪正常: {rest_tool_names}")
+            print(f"  ✓ /api/mcp/tools (X-API-Key) 权限裁剪正常 ({len(rest_tool_names)} 个): {rest_tool_names}")
+
+        req = urllib.request.Request(
+            f"{host}/api/mcp/tasks?page=1&size=5",
+            headers=auth_headers({"Token": raw_key, "Accept": "application/json"})
+        )
+        with urllib.request.urlopen(req, context=ssl_ctx, timeout=10) as resp:
+            tasks_payload = json.loads(resp.read().decode("utf-8"))
+            assert tasks_payload.get("status") == "success", f"Unexpected /tasks payload: {tasks_payload}"
+            sample_task_id = tasks_payload["items"][0]["task_id"] if tasks_payload.get("items") else ""
+            print(f"  ✓ /api/mcp/tasks 分页发现正常 (total={tasks_payload.get('pagination', {}).get('total', 0)})")
+
+        req = urllib.request.Request(
+            f"{host}/api/mcp/asset_groups?page=1&size=5",
+            headers=auth_headers({"Token": raw_key, "Accept": "application/json"})
+        )
+        with urllib.request.urlopen(req, context=ssl_ctx, timeout=10) as resp:
+            groups_payload = json.loads(resp.read().decode("utf-8"))
+            assert groups_payload.get("status") == "success", f"Unexpected /asset_groups payload: {groups_payload}"
+            sample_scope_id = groups_payload["items"][0]["scope_id"] if groups_payload.get("items") else ""
+            if groups_payload.get("items"):
+                counts = groups_payload["items"][0].get("asset_counts", {})
+                for dim in ("site", "domain", "ip", "service", "vuln", "nuclei_result", "fileleak", "wih", "url", "stat_finger", "cert", "cip", "npoc_service"):
+                    assert dim in counts, f"Missing {dim} in asset_counts: {counts}"
+            print(f"  ✓ /api/mcp/asset_groups 分页发现正常 (total={groups_payload.get('pagination', {}).get('total', 0)}, 13维计数完整)")
+
+        for stype in ("domain", "ip", "mixed"):
+            req = urllib.request.Request(
+                f"{host}/api/mcp/asset_groups?scope_type={stype}&page=1&size=5",
+                headers=auth_headers({"Token": raw_key, "Accept": "application/json"})
+            )
+            with urllib.request.urlopen(req, context=ssl_ctx, timeout=10) as resp:
+                st_payload = json.loads(resp.read().decode("utf-8"))
+                assert st_payload.get("status") == "success", f"Unexpected /asset_groups?scope_type={stype}: {st_payload}"
+        print("  ✓ /api/mcp/asset_groups scope_type=domain/ip/mixed 筛选正常")
+
+        req = urllib.request.Request(
+            f"{host}/api/mcp/policies?page=1&size=5",
+            headers=auth_headers({"Token": raw_key, "Accept": "application/json"})
+        )
+        with urllib.request.urlopen(req, context=ssl_ctx, timeout=10) as resp:
+            policies_payload = json.loads(resp.read().decode("utf-8"))
+            assert policies_payload.get("status") == "success", f"Unexpected /policies payload: {policies_payload}"
+            print(f"  ✓ /api/mcp/policies 分页发现正常 (total={policies_payload.get('pagination', {}).get('total', 0)})")
 
         req = urllib.request.Request(
             f"{host}/api/mcp/search_assets?query=example&asset_type=site&limit=2",
@@ -199,6 +281,58 @@ def run_tests():
             search_payload = json.loads(resp.read().decode("utf-8"))
             assert search_payload.get("type") == "site", f"Unexpected search payload: {search_payload}"
             print(f"  ✓ /api/mcp/search_assets 只读检索正常 (命中 {search_payload.get('total', 0)} 条)")
+
+        if sample_task_id:
+            req = urllib.request.Request(
+                f"{host}/api/mcp/search_assets?task_id={sample_task_id}&asset_type=site&limit=2",
+                headers=auth_headers({"Token": raw_key, "Accept": "application/json"})
+            )
+            with urllib.request.urlopen(req, context=ssl_ctx, timeout=10) as resp:
+                scoped_payload = json.loads(resp.read().decode("utf-8"))
+                assert scoped_payload.get("task_id") == sample_task_id
+                print(f"  ✓ /api/mcp/search_assets(task_id) 无关键词检索正常 (命中 {scoped_payload.get('total', 0)} 条)")
+
+        req = urllib.request.Request(
+            f"{host}/api/mcp/enterprises?page=1&size=5",
+            headers=auth_headers({"Token": raw_key, "Accept": "application/json"})
+        )
+        with urllib.request.urlopen(req, context=ssl_ctx, timeout=10) as resp:
+            ents_payload = json.loads(resp.read().decode("utf-8"))
+            assert ents_payload.get("status") == "success", f"Unexpected /enterprises payload: {ents_payload}"
+            print(f"  ✓ /api/mcp/enterprises 分页发现正常 (total={ents_payload.get('pagination', {}).get('total', 0)})")
+
+        if sample_scope_id:
+            req = urllib.request.Request(
+                f"{host}/api/mcp/attack_surface_summary?scope_id={sample_scope_id}&top_n=10",
+                headers=auth_headers({"Token": raw_key, "Accept": "application/json"})
+            )
+            with urllib.request.urlopen(req, context=ssl_ctx, timeout=15) as resp:
+                summary_payload = json.loads(resp.read().decode("utf-8"))
+                assert summary_payload.get("status") == "success", f"Unexpected /attack_surface_summary: {summary_payload}"
+                assert "top_fingerprints" in summary_payload and "top_non_web_ports" in summary_payload
+                print(f"  ✓ /api/mcp/attack_surface_summary 一跳鸟瞰正常 (top_fingerprints={len(summary_payload['top_fingerprints'])}, non_web_ports={len(summary_payload['top_non_web_ports'])})")
+
+            req = urllib.request.Request(
+                f"{host}/api/mcp/search_assets?scope_id={sample_scope_id}&asset_type=site&limit=2&page=1",
+                headers=auth_headers({"Token": raw_key, "Accept": "application/json"})
+            )
+            with urllib.request.urlopen(req, context=ssl_ctx, timeout=10) as resp:
+                scoped_payload = json.loads(resp.read().decode("utf-8"))
+                assert scoped_payload.get("scope_id") == sample_scope_id
+                assert scoped_payload.get("collection") == "asset_site"
+                assert "total_matched" in scoped_payload and "returned" in scoped_payload
+                print(f"  ✓ /api/mcp/search_assets(scope_id) 资产组集合检索正常 (returned={scoped_payload.get('returned', 0)}/{scoped_payload.get('total_matched', 0)})")
+
+            bad_type_req = urllib.request.Request(
+                f"{host}/api/mcp/search_assets?scope_id={sample_scope_id}&asset_type=invalid_type",
+                headers=auth_headers({"Token": raw_key, "Accept": "application/json"})
+            )
+            try:
+                urllib.request.urlopen(bad_type_req, context=ssl_ctx, timeout=10)
+                raise AssertionError("Expected HTTP 400 for invalid asset_type")
+            except urllib.error.HTTPError as err:
+                assert err.code == 400, f"Expected 400 for invalid asset_type, got {err.code}"
+                print("  ✓ /api/mcp/search_assets 非法 asset_type 严格拦截 (HTTP 400)")
 
         req = urllib.request.Request(
             f"{host}/api/mcp/task_status?task_id=000000000000000000000000",
@@ -223,9 +357,116 @@ def run_tests():
             print("  ✓ /api/mcp/create_scan_task 只读越权拦截正常 (HTTP 403)")
 
         # -------------------------------------------------------------
-        # Step 3: 验证远程原生 MCP SSE 协议握手与双向交互
+        # Step 3: 验证远程原生 Streamable HTTP 协议 (POST / DELETE / GET /mcp)
         # -------------------------------------------------------------
-        print("\n[3/6] 验证远程 MCP SSE 协议握手与双向 JSON-RPC 通信...")
+        print("\n[3/7] 验证远程 MCP Streamable HTTP 协议 (2025-06-18)...")
+        # 3.0 GET /mcp 应返回 405 Method Not Allowed
+        get_mcp_req = urllib.request.Request(
+            f"{host}/mcp",
+            headers={"Authorization": f"Bearer {raw_key}", "Accept": "text/event-stream"},
+            method="GET",
+        )
+        try:
+            urllib.request.urlopen(get_mcp_req, context=ssl_ctx, timeout=10)
+            raise AssertionError("Expected HTTP 405 for GET /mcp")
+        except urllib.error.HTTPError as err:
+            assert err.code == 405, f"Expected 405 on GET /mcp, got {err.code}"
+            print("  ✓ GET /mcp 规范返回 HTTP 405 Method Not Allowed")
+
+        def post_streamable_http(payload, sid="", header_mode="bearer"):
+            hdrs = {
+                "Content-Type": "application/json",
+                "Accept": "application/json, text/event-stream",
+                "MCP-Protocol-Version": "2025-06-18",
+                "User-Agent": "ARL-E2E-Verifier/2.1",
+            }
+            if header_mode == "x-api-key":
+                hdrs["X-API-Key"] = raw_key
+            else:
+                hdrs["Authorization"] = f"Bearer {raw_key}"
+            if sid:
+                hdrs["Mcp-Session-Id"] = sid
+            req_obj = urllib.request.Request(
+                f"{host}/mcp",
+                data=json.dumps(payload).encode("utf-8"),
+                headers=hdrs,
+                method="POST",
+            )
+            with urllib.request.urlopen(req_obj, context=ssl_ctx, timeout=15) as resp:
+                raw_text = resp.read().decode("utf-8")
+                return resp.status, dict(resp.headers), json.loads(raw_text) if raw_text else None
+
+        # 3.1 initialize
+        st, hdrs, init_http = post_streamable_http({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "ARL-E2E-Verifier", "version": "2.1"},
+            },
+        })
+        assert st == 200 and init_http["result"]["protocolVersion"] == "2025-06-18", init_http
+        http_sid = hdrs.get("Mcp-Session-Id") or hdrs.get("mcp-session-id") or ""
+        assert http_sid, f"Missing Mcp-Session-Id header: {hdrs}"
+        print(f"  ✓ Streamable HTTP initialize 握手成功 (version=2025-06-18, sid={http_sid[:12]}...)")
+
+        # 3.2 notifications/initialized -> 202 Accepted
+        st_notif, _, _ = post_streamable_http({
+            "jsonrpc": "2.0",
+            "method": "notifications/initialized",
+            "params": {},
+        }, sid=http_sid)
+        assert st_notif == 202, f"Expected 202 for notification, got {st_notif}"
+
+        # 3.3 tools/list (用 X-API-Key 验证多头鉴权一致性)
+        st_list, _, list_http = post_streamable_http({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/list",
+            "params": {},
+        }, sid=http_sid, header_mode="x-api-key")
+        assert st_list == 200
+        http_tool_names = [t.get("name") for t in list_http.get("result", {}).get("tools", [])]
+        assert http_tool_names == rest_tool_names, f"Streamable HTTP tools mismatch: {http_tool_names} vs {rest_tool_names}"
+        print(f"  ✓ Streamable HTTP tools/list (X-API-Key) 对齐全部 {len(http_tool_names)} 项工具")
+
+        # 3.4 tools/call with arguments: null (复刻 ARTEX Go 客户端无参调用)
+        st_null, _, null_call = post_streamable_http({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "list_tasks", "arguments": None},
+        }, sid=http_sid)
+        assert st_null == 200 and not null_call["result"]["isError"], null_call
+        print("  ✓ Streamable HTTP list_tasks (arguments: null) 执行正常")
+
+        # 3.5 tools/call list_asset_groups & list_policies
+        for rpc_id, t_name in ((4, "list_asset_groups"), (5, "list_policies")):
+            st_c, _, res_c = post_streamable_http({
+                "jsonrpc": "2.0",
+                "id": rpc_id,
+                "method": "tools/call",
+                "params": {"name": t_name, "arguments": {}},
+            }, sid=http_sid)
+            assert st_c == 200 and not res_c["result"]["isError"], res_c
+        print("  ✓ Streamable HTTP list_asset_groups & list_policies 执行正常")
+
+        # 3.6 DELETE /mcp 关闭会话
+        del_req = urllib.request.Request(
+            f"{host}/mcp",
+            headers={"Authorization": f"Bearer {raw_key}", "Mcp-Session-Id": http_sid},
+            method="DELETE",
+        )
+        with urllib.request.urlopen(del_req, context=ssl_ctx, timeout=10) as del_resp:
+            assert del_resp.status == 204, f"Expected 204 on DELETE /mcp, got {del_resp.status}"
+        print("  ✓ DELETE /mcp 会话清理成功 (HTTP 204)")
+
+        # -------------------------------------------------------------
+        # Step 4: 验证远程原生 Legacy SSE 协议握手与双向交互
+        # -------------------------------------------------------------
+        print("\n[4/7] 验证远程 MCP Legacy SSE 协议握手与双向 JSON-RPC 通信...")
         # 3.1 握手 GET /mcp/sse?token=<raw_key> (长连接)
         sse_url = f"{host}/mcp/sse?token={raw_key}"
         sse_req = urllib.request.Request(sse_url, headers={
@@ -355,9 +596,9 @@ def run_tests():
         sse_conn.close()
 
         # -------------------------------------------------------------
-        # Step 4: 导出 Stdio arl_mcp.py 并验证真实 Stdio 协议与 6 工具对齐
+        # Step 5: 导出 Stdio arl_mcp.py 并验证真实 Stdio 协议与 9 工具对齐
         # -------------------------------------------------------------
-        print("\n[4/6] 导出 arl_mcp.py 并验证真实 Stdio 通信...")
+        print("\n[5/7] 导出 arl_mcp.py 并验证真实 Stdio 通信...")
         export_req = urllib.request.Request(
             f"{host}/api/mcp/export_server",
             data=json.dumps({"host": host, "raw_key": raw_key}).encode("utf-8"),
@@ -374,10 +615,15 @@ def run_tests():
 
         try:
             stdio_msgs = "\n".join([
-                json.dumps({"jsonrpc": "2.0", "id": 10, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}}),
+                json.dumps({"jsonrpc": "2.0", "id": 10, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}),
                 json.dumps({"jsonrpc": "2.0", "id": 11, "method": "tools/list", "params": {}}),
                 json.dumps({"jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": {"name": "search_assets", "arguments": {"query": "example", "asset_type": "site", "limit": 2}}}),
                 json.dumps({"jsonrpc": "2.0", "id": 13, "method": "tools/call", "params": {"name": "create_scan_task", "arguments": {"name": "e2e_stdio_deny", "target": "127.0.0.1"}}}),
+                json.dumps({"jsonrpc": "2.0", "id": 14, "method": "tools/call", "params": {"name": "list_tasks", "arguments": None}}),
+                json.dumps({"jsonrpc": "2.0", "id": 15, "method": "tools/call", "params": {"name": "list_asset_groups", "arguments": None}}),
+                json.dumps({"jsonrpc": "2.0", "id": 16, "method": "tools/call", "params": {"name": "list_policies", "arguments": None}}),
+                json.dumps({"jsonrpc": "2.0", "id": 17, "method": "tools/call", "params": {"name": "list_tasks", "arguments": {"keyword": None, "status": None, "page": None, "size": None}}}),
+                json.dumps({"jsonrpc": "2.0", "id": 18, "method": "tools/call", "params": {"name": "search_assets", "arguments": {"query": "example", "task_id": None, "scope_id": None, "asset_type": None, "limit": None}}}),
             ]) + "\n"
             stdio_env = os.environ.copy()
             # 远端测试机为自签 IP 部署，临时在本地探活进程放行校验并绕过本机代理
@@ -396,32 +642,35 @@ def run_tests():
             assert proc.returncode == 0, f"Stdio process failed: {proc.stderr}"
             lines = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
             by_id = {item.get("id"): item for item in lines}
+            assert by_id[10]["result"]["protocolVersion"] == "2025-06-18"
             stdio_tools = [t.get("name") for t in by_id[11]["result"]["tools"]]
             assert stdio_tools == rest_tool_names, f"Stdio tools mismatch: {stdio_tools} vs {rest_tool_names}"
             assert not by_id[12]["result"]["isError"], f"Stdio search_assets failed: {by_id[12]}"
             assert by_id[13]["result"]["isError"], "Expected Stdio create_scan_task to be denied for read-only key"
             assert json.loads(by_id[13]["result"]["content"][0]["text"])["status"] == "denied"
-            print(f"  ✓ 导出 Stdio 协议与 REST/SSE 权限完全一致 ({len(stdio_tools)} 个工具, 越权拦截生效)")
+            for cid in (14, 15, 16, 17, 18):
+                assert not by_id[cid]["result"]["isError"], f"Stdio call {cid} failed: {by_id[cid]}"
+            print(f"  ✓ 导出 Stdio 协议与 Streamable HTTP / SSE / REST 权限完全一致 ({len(stdio_tools)} 个工具, null 参数兼容)")
         finally:
             if os.path.exists(tmp_script_path):
                 os.unlink(tmp_script_path)
 
         # -------------------------------------------------------------
-        # Step 5: 验证调用审计日志与落盘
+        # Step 6: 验证调用审计日志与落盘
         # -------------------------------------------------------------
-        print("\n[5/6] 验证调用审计日志实时记录（含 key_id 过滤）...")
+        print("\n[6/7] 验证调用审计日志实时记录（含 key_id 过滤）...")
         time.sleep(1)  # 容纳异步落盘延迟
         req = urllib.request.Request(
-            f"{host}/api/mcp/logs?page=1&size=10&key_id={urllib.parse.quote(key_id)}",
+            f"{host}/api/mcp/logs?page=1&size=30&key_id={urllib.parse.quote(key_id)}",
             headers=auth_headers({"Token": token, "Content-Type": "application/json"})
         )
         with urllib.request.urlopen(req, context=ssl_ctx, timeout=10) as resp:
             data = json.loads(resp.read().decode("utf-8"))
             assert data.get("code") == 200, f"Log query error: {data}"
             logs = data.get("data", {}).get("items", [])
-            assert len(logs) >= 4, f"Expected >= 4 audit logs for test key, got {len(logs)}"
+            assert len(logs) >= 7, f"Expected >= 7 audit logs for test key, got {len(logs)}"
             recorded_tools = {item.get("tool_name") for item in logs}
-            assert {"get_asset_profile", "search_assets", "get_task_status", "create_scan_task"}.issubset(recorded_tools), recorded_tools
+            assert {"get_asset_profile", "search_assets", "get_task_status", "list_tasks", "list_asset_groups", "list_policies", "create_scan_task"}.issubset(recorded_tools), recorded_tools
             print(f"  ✓ 审计日志按 key_id 精确落盘 {len(logs)} 条: 工具覆盖={sorted(recorded_tools)}")
 
     except Exception as e:
@@ -429,9 +678,9 @@ def run_tests():
         return False
     finally:
         # -------------------------------------------------------------
-        # Step 6: 清理临时测试密钥
+        # Step 7: 清理临时测试密钥
         # -------------------------------------------------------------
-        print("\n[6/6] 执行临时测试凭据闭环自愈清理...")
+        print("\n[7/7] 执行临时测试凭据闭环清理...")
         if key_id:
             req = urllib.request.Request(f"{host}/api/mcp/keys/{key_id}", headers=auth_headers({
                 "Token": token,
@@ -446,7 +695,7 @@ def run_tests():
                 print(f"  ✗ 清理临时密钥失败: {e}")
 
     print("\n" + "=" * 60)
-    print("🎉 ARL-Next MCP 全部 6 项端到端探活验证通过！")
+    print("🎉 ARL-Next MCP 全部 7 项端到端探活验证通过！")
     print("=" * 60)
     return True
 

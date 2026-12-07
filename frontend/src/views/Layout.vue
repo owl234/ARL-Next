@@ -146,13 +146,14 @@
     <!-- 模式切换 -->
     <div style="margin-bottom: 16px; display: flex; justify-content: center;">
       <a-radio-group v-model:value="mcpMode" button-style="solid" @change="updateMcpConfigJson">
+        <a-radio-button value="http">{{ pageText('pages.mcpModeStreamableHttp') }}</a-radio-button>
         <a-radio-button value="sse">{{ pageText('pages.mcpModeRemoteSse') }}</a-radio-button>
         <a-radio-button value="stdio">{{ pageText('pages.mcpModeLocalStdio') }}</a-radio-button>
       </a-radio-group>
     </div>
 
     <!-- 远程直连模式在 IP / 自签环境下的友好告警 -->
-    <div v-if="mcpMode === 'sse' && isIpAccess" style="margin-bottom: 14px;">
+    <div v-if="(mcpMode === 'http' || mcpMode === 'sse') && isIpAccess" style="margin-bottom: 14px;">
       <a-alert
         type="warning"
         show-icon
@@ -179,7 +180,7 @@
     </div>
 
     <!-- 模式 1: 远程直连说明 -->
-    <div v-if="mcpMode === 'sse'" style="margin-bottom: 10px;">
+    <div v-if="mcpMode === 'http' || mcpMode === 'sse'" style="margin-bottom: 10px;">
       <p class="page-section-gap">{{ pageText('pages.mcpSseStepDesc') }}</p>
     </div>
 
@@ -818,16 +819,17 @@ const updateMcpConfigJson = () => {
   const token = localStorage.getItem('token') || '';
   const host = window.location.origin;
 
-  if (mcpMode.value === 'sse') {
-    const sseConfig = {
+  if (mcpMode.value === 'http' || mcpMode.value === 'sse') {
+    const endpointPath = mcpMode.value === 'http' ? '/mcp' : '/mcp/sse';
+    const remoteConfig = {
       "arl-next": {
-        "url": `${host}/mcp/sse`,
+        "url": `${host}${endpointPath}`,
         "headers": {
           "Authorization": `Bearer ${token}`
         }
       }
     };
-    const jsonStr = JSON.stringify(sseConfig, null, 2);
+    const jsonStr = JSON.stringify(remoteConfig, null, 2);
     mcpConfigJson.value = jsonStr.substring(2, jsonStr.length - 2).trim();
   } else {
     const stdioConfig = {
@@ -847,7 +849,7 @@ const handleShowMcpModal = () => {
   const hostname = window.location.hostname;
   const isIp = /^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(hostname) || hostname === 'localhost' || hostname === '127.0.0.1';
   isIpAccess.value = isIp;
-  mcpMode.value = isIp ? 'stdio' : 'sse';
+  mcpMode.value = isIp ? 'stdio' : 'http';
   showCertGuide.value = false;
   updateMcpConfigJson();
   showMcpModal.value = true;

@@ -154,16 +154,33 @@ from app.mcp_asset import (
     MCP_MAX_SEARCH_LIMIT_MAX,
     MCP_MAX_SEARCH_LIMIT_MIN,
     MCP_SEARCH_DEFAULT_LIMIT,
-    MCP_TOOL_DEFINITIONS,
     build_asset_profile,
     build_enterprise_profile,
     build_mcp_tool_definitions,
     create_mcp_scan_task,
+    get_mcp_attack_surface_summary,
     get_mcp_task_status,
+    list_mcp_asset_groups,
+    list_mcp_enterprises,
+    list_mcp_policies,
+    list_mcp_tasks,
     search_mcp_assets,
     stop_mcp_scan_task,
-    _clean_empty,
 )
+
+
+def _extract_mcp_header_token():
+    """统一提取 REST MCP 通道请求头凭据：Token > 非 Basic Authorization > X-API-Key。"""
+    explicit_token = (request.headers.get('Token') or '').strip()
+    if explicit_token:
+        return explicit_token
+    auth_header = (request.headers.get('Authorization') or '').strip()
+    if auth_header and not auth_header.lower().startswith('basic '):
+        return auth_header
+    api_key_header = (request.headers.get('X-API-Key') or '').strip()
+    if api_key_header:
+        return api_key_header
+    return ''
 
 
 def mcp_tool_guard(tool_name):
@@ -171,7 +188,7 @@ def mcp_tool_guard(tool_name):
     def decorate(func):
         @wraps(func)
         def wrapped(*args, **kwargs):
-            token = request.headers.get('Token') or request.headers.get('Authorization', '')
+            token = _extract_mcp_header_token()
             user = authenticate_mcp_token(token)
             if not user:
                 return {'code': 401, 'message': 'Invalid or expired MCP credential'}, 401
@@ -182,10 +199,16 @@ def mcp_tool_guard(tool_name):
             else:
                 arguments = request.args.to_dict()
             target = (
-                str(arguments.get('target', '')).strip()
-                or str(arguments.get('query', '')).strip()
-                or str(arguments.get('task_id', '')).strip()
-                or str(arguments.get('name', '')).strip()
+                str(arguments.get('target') or '').strip()
+                or str(arguments.get('query') or '').strip()
+                or str(arguments.get('task_id') or '').strip()
+                or str(arguments.get('scope_id') or '').strip()
+                or str(arguments.get('keyword') or '').strip()
+                or str(arguments.get('finger') or '').strip()
+                or str(arguments.get('service_name') or '').strip()
+                or str(arguments.get('record_type') or '').strip()
+                or str(arguments.get('port') or '').strip()
+                or str(arguments.get('name') or '').strip()
             )
             started = time.monotonic()
             result, is_error = {}, True
@@ -236,17 +259,18 @@ def _probe_sse_service():
                     return {
                         'sse_status': 'online',
                         'sse_sessions': int(payload.get('sessions', 0) or 0),
+                        'http_sessions': int(payload.get('http_sessions', 0) or 0),
                     }
         except Exception:
             continue
-    return {'sse_status': 'offline', 'sse_sessions': 0}
+    return {'sse_status': 'offline', 'sse_sessions': 0, 'http_sessions': 0}
 
 
 @ns.route('/tools')
 class MCPToolsCatalog(Resource):
     def get(self):
         """按当前凭据权限与全局工具开关返回可用 MCP 工具列表（供 Stdio 与在线能力校验共用）"""
-        token = request.headers.get('Token') or request.headers.get('Authorization', '')
+        token = _extract_mcp_header_token()
         user = authenticate_mcp_token(token)
         if not user:
             return {'code': 401, 'message': 'Invalid or expired MCP credential'}, 401
@@ -303,13 +327,29 @@ class MCPSearchAssets(Resource):
         """MCP 多维资产检索接口"""
         query = request.args.get('query', '').strip()
         asset_type = request.args.get('asset_type', 'site').strip()
+        task_id = request.args.get('task_id', '').strip()
+        scope_id = request.args.get('scope_id', '').strip()
         limit = request.args.get('limit', MCP_SEARCH_DEFAULT_LIMIT)
+        page = request.args.get('page', 1)
+        finger = request.args.get('finger', '').strip()
+        status_code = request.args.get('status_code')
+        port = request.args.get('port')
+        service_name = request.args.get('service_name', '').strip()
+        record_type = request.args.get('record_type', '').strip()
         policy = getattr(g, 'mcp_policy', None) or load_mcp_policy()
         result, is_err = search_mcp_assets(
             query=query,
             asset_type=asset_type,
             limit=limit,
             max_search_limit=policy.get('max_search_limit', MCP_MAX_SEARCH_LIMIT_DEFAULT),
+            task_id=task_id,
+            scope_id=scope_id,
+            page=page,
+            finger=finger,
+            status_code=status_code,
+            port=port,
+            service_name=service_name,
+            record_type=record_type,
         )
         return (result, 400) if is_err else result
 
@@ -321,6 +361,69 @@ class MCPTaskStatus(Resource):
         """MCP 任务执行进度与状态摘要查询接口"""
         task_id = request.args.get('task_id', '').strip()
         result, is_err = get_mcp_task_status(task_id)
+        return (result, 400) if is_err else result
+
+
+@ns.route('/tasks')
+class MCPTasksList(Resource):
+    @mcp_tool_guard('list_tasks')
+    def get(self):
+        """MCP 扫描任务只读分页发现接口"""
+        keyword = request.args.get('keyword', '').strip()
+        status = request.args.get('status', 'all').strip()
+        page = request.args.get('page', 1)
+        size = request.args.get('size', 20)
+        result, is_err = list_mcp_tasks(keyword=keyword, status=status, page=page, size=size)
+        return (result, 400) if is_err else result
+
+
+@ns.route('/asset_groups')
+class MCPAssetGroupsList(Resource):
+    @mcp_tool_guard('list_asset_groups')
+    def get(self):
+        """MCP 资产组只读分页发现接口"""
+        keyword = request.args.get('keyword', '').strip()
+        scope_type = request.args.get('scope_type', 'all').strip()
+        page = request.args.get('page', 1)
+        size = request.args.get('size', 20)
+        result, is_err = list_mcp_asset_groups(keyword=keyword, scope_type=scope_type, page=page, size=size)
+        return (result, 400) if is_err else result
+
+
+@ns.route('/policies')
+class MCPPoliciesList(Resource):
+    @mcp_tool_guard('list_policies')
+    def get(self):
+        """MCP 扫描策略模板只读分页发现接口"""
+        keyword = request.args.get('keyword', '').strip()
+        page = request.args.get('page', 1)
+        size = request.args.get('size', 20)
+        result, is_err = list_mcp_policies(keyword=keyword, page=page, size=size)
+        return (result, 400) if is_err else result
+
+
+@ns.route('/attack_surface_summary')
+class MCPAttackSurfaceSummary(Resource):
+    @mcp_tool_guard('get_attack_surface_summary')
+    def get(self):
+        """MCP 资产组/任务攻击面全维度鸟瞰聚合接口"""
+        scope_id = request.args.get('scope_id', '').strip()
+        task_id = request.args.get('task_id', '').strip()
+        top_n = request.args.get('top_n', 15)
+        result, is_err = get_mcp_attack_surface_summary(scope_id=scope_id, task_id=task_id, top_n=top_n)
+        return (result, 400) if is_err else result
+
+
+@ns.route('/enterprises')
+class MCPEnterprisesList(Resource):
+    @mcp_tool_guard('list_enterprises')
+    def get(self):
+        """MCP 企业全景测绘任务只读分页发现接口"""
+        keyword = request.args.get('keyword', '').strip()
+        status = request.args.get('status', 'all').strip()
+        page = request.args.get('page', 1)
+        size = request.args.get('size', 20)
+        result, is_err = list_mcp_enterprises(keyword=keyword, status=status, page=page, size=size)
         return (result, 400) if is_err else result
 
 
@@ -448,6 +551,53 @@ class MCPExportServer(Resource):
         return response
 
 
+@ns.route('/export_artex_skill')
+class MCPExportArtexSkill(Resource):
+    @auth
+    def get(self):
+        """导出 ARTEX 配套技能文件（默认返回 SKILL.md，传入 ?format=zip 返回可直接上传的 arl-next-mcp.zip）"""
+        import zipfile
+        from pathlib import Path
+
+        candidate_paths = [
+            Path(__file__).resolve().parent.parent.parent.parent / "mcp-server" / "artex-skill" / "SKILL.md",
+            Path("/code/mcp-server/artex-skill/SKILL.md"),
+            Path("/code/frontend/public/mcp/artex-skill/SKILL.md"),
+            Path("/code/frontend/dist/mcp/artex-skill/SKILL.md"),
+            Path(__file__).resolve().parent.parent.parent.parent / "frontend" / "public" / "mcp" / "artex-skill" / "SKILL.md",
+        ]
+        skill_path = None
+        for p in candidate_paths:
+            if p.exists() and p.is_file():
+                skill_path = p
+                break
+
+        if not skill_path:
+            return {"code": 404, "message": "ARTEX SKILL.md template not found on server"}, 404
+
+        try:
+            content = skill_path.read_text(encoding="utf-8")
+        except Exception as e:
+            return {"code": 500, "message": f"Failed to read ARTEX skill template: {str(e)}"}, 500
+
+        export_format = (request.args.get("format") or "md").strip().lower()
+        if export_format == "zip":
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("arl-next-mcp/SKILL.md", content.encode("utf-8"))
+            response = make_response(buf.getvalue())
+            response.headers['Content-Type'] = 'application/zip'
+            response.headers['Content-Disposition'] = 'attachment; filename="arl-next-mcp.zip"'
+            response.headers['Cache-Control'] = 'private, no-store'
+            return response
+
+        response = make_response(content)
+        response.headers['Content-Type'] = 'text/markdown; charset=utf-8'
+        response.headers['Content-Disposition'] = 'attachment; filename="SKILL.md"'
+        response.headers['Cache-Control'] = 'private, no-store'
+        return response
+
+
 @ns.route('/overview')
 class MCPOverview(Resource):
     @auth
@@ -515,8 +665,9 @@ class MCPOverview(Resource):
                     "trend": trend_dates,
                     "top_tools": top_tools,
                     "service_status": "running",
-                    "sse_status": sse_health["sse_status"],
-                    "sse_sessions": sse_health["sse_sessions"]
+                    "sse_status": sse_health.get("sse_status", "offline"),
+                    "sse_sessions": sse_health.get("sse_sessions", 0),
+                    "http_sessions": sse_health.get("http_sessions", 0),
                 }
             }
         except Exception as e:
@@ -825,14 +976,7 @@ class MCPConfig(Resource):
             policy = load_mcp_policy()
         except MCPRequestError:
             policy = {
-                "tool_switches": {
-                    "get_asset_profile": True,
-                    "get_enterprise_profile": True,
-                    "search_assets": True,
-                    "get_task_status": True,
-                    "create_scan_task": False,
-                    "stop_scan_task": False,
-                },
+                "tool_switches": {name: name in READ_TOOLS for name in READ_TOOLS | WRITE_TOOLS},
                 "max_search_limit": MCP_MAX_SEARCH_LIMIT_DEFAULT,
                 "rate_limit_per_min": 120,
             }

@@ -29,12 +29,12 @@ export function createStdioServerConfig(scriptPath = '~/Downloads/arl_mcp.py', o
 }
 
 /**
- * Generate client-specific configuration snippets for SSE or Stdio transports.
+ * Generate client-specific configuration snippets for Streamable HTTP, SSE, or Stdio transports.
  * @param {{ client?: string, mode?: string, host?: string, token?: string, scriptPath?: string, pythonBin?: string }} params
  */
 export function buildClientConfigSnippet({
   client = 'cursor',
-  mode = 'sse',
+  mode = 'http',
   host = '',
   token = '',
   scriptPath = '~/Downloads/arl_mcp.py',
@@ -45,7 +45,54 @@ export function buildClientConfigSnippet({
   const resolvedPath = (typeof scriptPath === 'string' && scriptPath.trim()) || '~/Downloads/arl_mcp.py';
   const pyCmd = pythonBin === 'python' ? 'python' : 'python3';
 
+  if (client === 'artex') {
+    if (mode === 'http') {
+      return [
+        '# ARTEX: 系统 -> MCP -> 添加 MCP (Streamable HTTP 推荐)',
+        '名称 (name): arl-next',
+        '传输方式 (transport): http',
+        `远程 URL (url): ${resolvedHost}/mcp`,
+        '跳过 TLS 证书校验 (insecure): 自签证书环境请勾选 ✓',
+        '请求头 (每行 KEY=VALUE，亦支持 Token 或 X-API-Key):',
+        `Authorization=Bearer ${resolvedToken}`,
+      ].join('\n');
+    }
+    if (mode === 'sse') {
+      return [
+        '# ARTEX: 系统 -> MCP -> 添加 MCP (Legacy SSE)',
+        '名称 (name): arl-next',
+        '传输方式 (transport): sse',
+        `远程 URL (url): ${resolvedHost}/mcp/sse`,
+        '跳过 TLS 证书校验 (insecure): 自签证书环境请勾选 ✓',
+        '请求头 (每行 KEY=VALUE，亦支持 Token 或 X-API-Key):',
+        `Authorization=Bearer ${resolvedToken}`,
+      ].join('\n');
+    }
+    // ARTEX 按空格拆分 Stdio args，直接填写不含空格的脚本绝对路径以避免参数截断；
+    // ARTEX parseEnv 不会忽略含 "=" 的注释行，环境变量区仅保留可直接粘贴的 KEY=VALUE。
+    const directScriptPath = resolvedPath.startsWith('~')
+      ? '/绝对路径/arl_mcp.py'
+      : resolvedPath;
+    const pathWarning = /\s/.test(directScriptPath)
+      ? '# 注意: ARTEX 按空格拆分参数，请将脚本移至不含空格的路径'
+      : '';
+    return [
+      '# ARTEX: 系统 -> MCP -> 添加 MCP (Local Stdio)',
+      '名称 (name): arl-next',
+      '传输方式 (transport): stdio',
+      `命令 (command): ${pyCmd}`,
+      `参数 (args，路径请勿含空格): ${directScriptPath}`,
+      ...(pathWarning ? [pathWarning] : []),
+      '环境变量 (每行 KEY=VALUE；自签证书按需追加 ARL_CA_BUNDLE 或 ARL_TLS_VERIFY):',
+      `ARL_HOST=${resolvedHost}`,
+      `ARL_TOKEN=${resolvedToken}`,
+    ].join('\n');
+  }
+
   if (client === 'claude_code') {
+    if (mode === 'http') {
+      return `claude mcp add -s user --transport http arl-next "${resolvedHost}/mcp" --header "Authorization: Bearer ${resolvedToken}"`;
+    }
     if (mode === 'sse') {
       return `claude mcp add -s user --transport sse arl-next "${resolvedHost}/mcp/sse" --header "Authorization: Bearer ${resolvedToken}"`;
     }
@@ -57,9 +104,23 @@ export function buildClientConfigSnippet({
     return [
       `ARL_HOST=${resolvedHost}`,
       `ARL_TOKEN=${resolvedToken}`,
+      `MCP_HTTP_URL=${resolvedHost}/mcp`,
       `MCP_SSE_URL=${resolvedHost}/mcp/sse`,
       `# Stdio runner: ${pyCmd} ${resolvedPath}`,
     ].join('\n');
+  }
+
+  if (mode === 'http') {
+    return JSON.stringify({
+      mcpServers: {
+        'arl-next': {
+          url: `${resolvedHost}/mcp`,
+          headers: {
+            Authorization: `Bearer ${resolvedToken}`,
+          },
+        },
+      },
+    }, null, 2);
   }
 
   if (mode === 'sse') {
@@ -86,13 +147,18 @@ export const MCP_TOOL_CATALOG = [
   { name: 'get_asset_profile', scope: 'asset:read', isWrite: false, category: 'recon' },
   { name: 'get_enterprise_profile', scope: 'asset:read', isWrite: false, category: 'recon' },
   { name: 'search_assets', scope: 'asset:read', isWrite: false, category: 'search' },
+  { name: 'get_attack_surface_summary', scope: 'asset:read', isWrite: false, category: 'recon' },
+  { name: 'list_enterprises', scope: 'asset:read', isWrite: false, category: 'discovery' },
   { name: 'get_task_status', scope: 'asset:read', isWrite: false, category: 'task' },
+  { name: 'list_tasks', scope: 'asset:read', isWrite: false, category: 'discovery' },
+  { name: 'list_asset_groups', scope: 'asset:read', isWrite: false, category: 'discovery' },
+  { name: 'list_policies', scope: 'asset:read', isWrite: false, category: 'discovery' },
   { name: 'create_scan_task', scope: 'task:dispatch', isWrite: true, category: 'dispatch' },
   { name: 'stop_scan_task', scope: 'task:dispatch', isWrite: true, category: 'dispatch' },
 ];
 
 /**
- * Evaluate effective availability of all 6 MCP tools under current policy and key scopes.
+ * Evaluate effective availability of all 11 MCP tools under current policy and key scopes.
  * @param {{ toolSwitches?: Record<string, boolean>, keyScopes?: string[] | null, isSessionToken?: boolean }} params
  */
 export function evaluateToolAccess({ toolSwitches = {}, keyScopes = null, isSessionToken = true } = {}) {
@@ -156,17 +222,46 @@ export function extractAuditPivot(record = {}) {
   const summary = String(record?.summary || '');
   const paramsSummary = String(record?.params_summary || '');
 
+  let parsedParams = null;
+  try {
+    const parsed = JSON.parse(paramsSummary);
+    if (parsed && typeof parsed === 'object') parsedParams = parsed;
+  } catch {
+    parsedParams = null;
+  }
+
+  const scopeIdFromParams = (
+    typeof parsedParams?.scope_id === 'string' && /^[a-fA-F0-9]{24}$/.test(parsedParams.scope_id)
+      ? parsedParams.scope_id
+      : (paramsSummary.match(/"scope_id"\s*:\s*"([a-fA-F0-9]{24})"/)?.[1] || '')
+  );
+  const taskIdFromParams = (
+    typeof parsedParams?.task_id === 'string' && /^[a-fA-F0-9]{24}$/.test(parsedParams.task_id)
+      ? parsedParams.task_id
+      : (paramsSummary.match(/"task_id"\s*:\s*"([a-fA-F0-9]{24})"/)?.[1] || '')
+  );
+
   let taskId = '';
-  if (OBJECT_ID_RE.test(target) && ['get_task_status', 'stop_scan_task', 'get_asset_profile', 'get_enterprise_profile'].includes(toolName)) {
+  if (taskIdFromParams) {
+    taskId = taskIdFromParams;
+  } else if (OBJECT_ID_RE.test(target) && ['get_task_status', 'stop_scan_task', 'get_asset_profile', 'get_enterprise_profile'].includes(toolName)) {
     taskId = target.match(OBJECT_ID_RE)[1];
   } else if (OBJECT_ID_RE.test(summary)) {
     taskId = summary.match(OBJECT_ID_RE)[1];
-  } else if (OBJECT_ID_RE.test(paramsSummary)) {
+  } else if (!scopeIdFromParams && OBJECT_ID_RE.test(paramsSummary)) {
     taskId = paramsSummary.match(OBJECT_ID_RE)[1];
   }
 
   let assetQuery = null;
-  if (target && !/^[a-fA-F0-9]{24}$/.test(target)) {
+  if (scopeIdFromParams && (toolName === 'search_assets' || toolName === 'list_asset_groups' || toolName === 'get_attack_surface_summary')) {
+    assetQuery = { path: '/groupAssetsManagement/groupAssetsDetail', query: { scope_id: scopeIdFromParams, view: 'asm' } };
+  } else if (toolName === 'list_asset_groups') {
+    assetQuery = { path: '/group', query: target ? { name: target } : {} };
+  } else if (toolName === 'list_tasks') {
+    assetQuery = { path: '/taskList', query: target ? { tab: 'task', target } : { tab: 'task' } };
+  } else if (toolName === 'list_enterprises') {
+    assetQuery = { path: '/taskList', query: target ? { tab: 'icp', target } : { tab: 'icp' } };
+  } else if (target && !/^[a-fA-F0-9]{24}$/.test(target)) {
     if (toolName === 'get_asset_profile') {
       if (IPV4_RE.test(target)) {
         assetQuery = { path: '/asset-search', query: { tab: 'ip', ip: target } };
@@ -174,18 +269,30 @@ export function extractAuditPivot(record = {}) {
         assetQuery = { path: '/asset-search', query: { tab: 'site', site: target } };
       }
     } else if (toolName === 'search_assets') {
+      const supportedTabs = ['site', 'domain', 'ip', 'vuln', 'service', 'fileleak', 'wih', 'url', 'cert', 'npoc_service'];
       let assetType = 'site';
-      try {
-        const parsed = JSON.parse(paramsSummary);
-        if (parsed && ['site', 'domain', 'ip', 'vuln'].includes(parsed.asset_type)) {
-          assetType = parsed.asset_type;
-        }
-      } catch {
-        const match = paramsSummary.match(/"asset_type"\s*:\s*"(site|domain|ip|vuln)"/);
+      if (parsedParams && supportedTabs.includes(parsedParams.asset_type)) {
+        assetType = parsedParams.asset_type;
+      } else {
+        const match = paramsSummary.match(/"asset_type"\s*:\s*"(site|domain|ip|vuln|service|fileleak|wih|url|cert|npoc_service)"/);
         if (match) assetType = match[1];
       }
-      const fieldMap = { site: 'site', domain: 'domain', ip: 'ip', vuln: 'vul_name' };
-      assetQuery = { path: '/asset-search', query: { tab: assetType, [fieldMap[assetType]]: target } };
+      const fieldMap = {
+        site: 'site',
+        domain: 'domain',
+        ip: 'ip',
+        vuln: 'vul_name',
+        service: 'service_name',
+        fileleak: 'url',
+        wih: 'content',
+        url: 'url',
+        cert: 'ip',
+        npoc_service: 'scheme',
+      };
+      const searchTab = ['site', 'domain', 'ip', 'vuln', 'service', 'fileleak', 'wih', 'url', 'cert', 'npoc_service'].includes(assetType)
+        ? assetType
+        : 'site';
+      assetQuery = { path: '/asset-search', query: { tab: searchTab, [fieldMap[searchTab] || 'site']: target } };
     } else if (toolName === 'get_enterprise_profile' && target.includes('.')) {
       assetQuery = { path: '/asset-search', query: { tab: 'site', site: target } };
     }

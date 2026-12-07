@@ -40,6 +40,7 @@ def dispatch(monkeypatch):
         fixture.revoke = celerytask.celery.control.revoke
         task.__dict__.update(utils=fixture.utils, ObjectId=ObjectId, logger=fixture.logger,
             TaskStatus=fixture.constants['TaskStatus'], celerytask=celerytask,
+            flush_task_statistic_safely=Mock(),
             ErrorMsg=types.SimpleNamespace(Success={'code': 200, 'message': 'success'},
                 Error={'code': 500}, NotFoundTask={'code': 404}, TaskIsDone={'code': 400}))
         load_nodes('app/routes/task.py', task.__dict__, ['stop_task'])

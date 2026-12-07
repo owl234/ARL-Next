@@ -1,9 +1,9 @@
 #coding: utf-8
 """
-ARL-Next 原生异步 MCP SSE 服务 (Model Context Protocol 2024-11-05 规范)
-- 异步高并发：基于 Python asyncio 标准库原生实现 HTTP/1.1 与 SSE 长连接，不占用 Web 线程池
-- 协议完整性：支持 GET /sse 建立长连接握手与 POST /message 消息上行
-- 双通道鉴权：支持 Header (Authorization: Bearer / Token) 与 URL Query (?token= / ?api_key=)
+ARL-Next 原生异步 MCP 服务 (支持 Streamable HTTP 2025-06-18 与 Legacy SSE 2024-11-05 规范)
+- 异步高并发：基于 Python asyncio 标准库原生实现 HTTP/1.1 Streamable HTTP 与 SSE 长连接，不占用 Web 线程池
+- 协议完整性：支持 POST/DELETE /mcp (Streamable HTTP) 及 GET /sse + POST /message (Legacy SSE)
+- 多通道鉴权：支持 Header (Authorization: Bearer / Token / X-API-Key) 与 URL Query (?token= / ?api_key=)
 - 渐进式工具集：发现和执行共用全局工具开关与 Key Scope；环境变量仅提供未配置时的默认值
 """
 
@@ -12,7 +12,6 @@ import hmac
 import json
 import logging
 import os
-import re
 import secrets
 import sys
 import time
@@ -26,18 +25,16 @@ try:
     from app.config import Config
     from app.mcp_asset import (
         MCP_SEARCH_DEFAULT_LIMIT,
-        MCP_TOOL_DEFINITIONS,
-        TOOL_CREATE_SCAN_TASK,
-        TOOL_GET_ASSET_PROFILE,
-        TOOL_GET_ENTERPRISE_PROFILE,
-        TOOL_GET_TASK_STATUS,
-        TOOL_SEARCH_ASSETS,
-        TOOL_STOP_SCAN_TASK,
         build_asset_profile,
         build_enterprise_profile,
         build_mcp_tool_definitions,
         create_mcp_scan_task,
+        get_mcp_attack_surface_summary,
         get_mcp_task_status,
+        list_mcp_asset_groups,
+        list_mcp_enterprises,
+        list_mcp_policies,
+        list_mcp_tasks,
         search_mcp_assets,
         stop_mcp_scan_task,
     )
@@ -48,18 +45,16 @@ except ImportError:
     from app.config import Config
     from app.mcp_asset import (
         MCP_SEARCH_DEFAULT_LIMIT,
-        MCP_TOOL_DEFINITIONS,
-        TOOL_CREATE_SCAN_TASK,
-        TOOL_GET_ASSET_PROFILE,
-        TOOL_GET_ENTERPRISE_PROFILE,
-        TOOL_GET_TASK_STATUS,
-        TOOL_SEARCH_ASSETS,
-        TOOL_STOP_SCAN_TASK,
         build_asset_profile,
         build_enterprise_profile,
         build_mcp_tool_definitions,
         create_mcp_scan_task,
+        get_mcp_attack_surface_summary,
         get_mcp_task_status,
+        list_mcp_asset_groups,
+        list_mcp_enterprises,
+        list_mcp_policies,
+        list_mcp_tasks,
         search_mcp_assets,
         stop_mcp_scan_task,
     )
@@ -77,8 +72,11 @@ if not logger.handlers:
 logger.setLevel(logging.INFO)
 
 PROTOCOL_VERSION = "2024-11-05"
+STREAMABLE_HTTP_PROTOCOL_VERSION = "2025-06-18"
+SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
+HTTP_SESSION_IDLE_TTL = 1800
 SERVER_NAME = "arl-next-remote"
-SERVER_VERSION = "2.0.0"
+SERVER_VERSION = "2.2.0"
 MAX_SESSIONS = 256
 MAX_PENDING_RPC = 64
 MAX_SESSION_RPC = 16
@@ -95,11 +93,13 @@ def json_value(value):
 
 
 class MCPSession:
-    """管理单客户端 SSE 长连接会话与消息下行队列"""
-    def __init__(self, session_id: str, auth_user: dict, credential=None):
+    """管理单客户端 MCP 会话（兼容 SSE 长连接与 Streamable HTTP 会话）"""
+    def __init__(self, session_id: str, auth_user: dict, credential=None, transport: str = "sse"):
         self.session_id = session_id
         self.auth_user = auth_user
         self.credential = auth_user.get('token', '') if credential is None else credential
+        self.transport = transport
+        self.protocol_version = STREAMABLE_HTTP_PROTOCOL_VERSION if transport == "http" else PROTOCOL_VERSION
         self.queue: asyncio.Queue = asyncio.Queue(maxsize=100)
         self.created_at = time.time()
         self.last_active = time.time()
@@ -115,15 +115,28 @@ class MCPSession:
 
 
 class MCPServer:
-    """标准库原生异步 MCP SSE 服务器"""
+    """标准库原生异步 MCP 服务器（同时支持 Streamable HTTP 与 Legacy SSE）"""
     def __init__(self, host: str = "0.0.0.0", port: int = 5005):
         self.host = host
         self.port = port
         self.sessions: Dict[str, MCPSession] = {}
+        self.http_sessions: Dict[str, MCPSession] = {}
         self.server: Optional[asyncio.AbstractServer] = None
         self.pending: set[asyncio.Task] = set()
         self.pending_count = 0
         self._dispatch_enabled = os.environ.get("ARL_MCP_ENABLE_DISPATCH", "").strip().lower() in ("true", "1", "yes")
+
+    def _prune_http_sessions(self):
+        """惰性清理已关闭或空闲超时的 Streamable HTTP 会话，避免长期连接堆积耗尽配额。"""
+        now = time.time()
+        expired = [
+            sid for sid, sess in self.http_sessions.items()
+            if sess.is_closed or (now - sess.last_active) > HTTP_SESSION_IDLE_TTL
+        ]
+        for sid in expired:
+            sess = self.http_sessions.pop(sid, None)
+            if sess:
+                sess.close()
 
     def get_supported_tools(self, user_info=None) -> list:
         policy = load_mcp_policy(self._dispatch_enabled)
@@ -140,20 +153,33 @@ class MCPServer:
     def authenticate_token(self, token: str) -> Optional[dict]:
         return authenticate_mcp_token(token, config=Config)
 
+    @staticmethod
+    def _opt_str(mapping: dict, key: str, default: str = "") -> str:
+        val = mapping.get(key)
+        if val is None:
+            return default
+        return str(val).strip()
+
     def _extract_token_from_request(self, headers: dict, query_params: dict) -> str:
-        """优先提取 Header（显式 Token 或非 Basic 的 Authorization），兜底提取 Query 参数"""
+        """优先提取 Header（非 Basic Authorization > Token > X-API-Key），兜底提取 Query 参数"""
+        def _strip_bearer(raw: str) -> str:
+            val = (raw or "").strip()
+            if val.lower().startswith("bearer "):
+                return val[7:].strip()
+            return val
+
         # 1. 优先从 Header 提取（跳过 Basic 认证头，避免反代网关的 Basic Auth 遮蔽 Token 或 ?token=）
-        explicit_token = (headers.get("token", "") or "").strip()
+        explicit_token = _strip_bearer(headers.get("token", ""))
         auth_header = (headers.get("authorization", "") or "").strip()
+        api_key_header = _strip_bearer(headers.get("x-api-key", ""))
         if auth_header and not auth_header.lower().startswith("basic "):
-            if auth_header.lower().startswith("bearer "):
-                token_val = auth_header[7:].strip()
-                if token_val:
-                    return token_val
-            else:
-                return auth_header
+            token_val = _strip_bearer(auth_header)
+            if token_val:
+                return token_val
         if explicit_token:
             return explicit_token
+        if api_key_header:
+            return api_key_header
 
         # 2. 兜底从 URL Query 提取 (供 EventSource 或浏览器 Agent 使用)
         q_token = query_params.get("token", "") or query_params.get("api_key", "")
@@ -164,18 +190,105 @@ class MCPServer:
 
         return ""
 
+    async def _read_http_body(self, reader: asyncio.StreamReader, headers: dict) -> Tuple[Optional[bytes], Optional[str]]:
+        """读取 HTTP 请求体，同时兼容标准 Content-Length 与 Transfer-Encoding: chunked 分块传输。"""
+        transfer_encoding = (headers.get("transfer-encoding", "") or "").lower()
+        if "chunked" in transfer_encoding:
+            chunks = bytearray()
+            while True:
+                try:
+                    size_line = await asyncio.wait_for(reader.readline(), timeout=30)
+                except asyncio.TimeoutError:
+                    return None, "Incomplete MCP message"
+                if not size_line:
+                    return None, "Incomplete MCP message"
+                size_token = size_line.decode("ascii", errors="replace").split(";", 1)[0].strip()
+                try:
+                    chunk_size = int(size_token, 16)
+                except ValueError:
+                    return None, "Invalid chunked encoding"
+                if chunk_size < 0:
+                    return None, "Invalid chunked encoding"
+                if chunk_size == 0:
+                    # 消费可选 trailer headers 直至空行
+                    while True:
+                        try:
+                            trailer = await asyncio.wait_for(reader.readline(), timeout=10)
+                        except asyncio.TimeoutError:
+                            break
+                        if not trailer or trailer in (b"\r\n", b"\n"):
+                            break
+                    break
+                if len(chunks) + chunk_size > MAX_MESSAGE_BYTES:
+                    return None, "Invalid MCP message size"
+                try:
+                    chunk_data = await asyncio.wait_for(reader.readexactly(chunk_size), timeout=30)
+                    crlf = await asyncio.wait_for(reader.readline(), timeout=10)
+                except (asyncio.TimeoutError, asyncio.IncompleteReadError):
+                    return None, "Incomplete MCP message"
+                if crlf not in (b"\r\n", b"\n"):
+                    return None, "Invalid chunked encoding"
+                chunks.extend(chunk_data)
+            if not chunks:
+                return None, "Invalid MCP message size"
+            return bytes(chunks), None
+
+        try:
+            content_len = int(headers.get("content-length", 0))
+        except ValueError:
+            return None, "Invalid Content-Length"
+        if content_len <= 0 or content_len > MAX_MESSAGE_BYTES:
+            return None, "Invalid MCP message size"
+        try:
+            body_bytes = await asyncio.wait_for(reader.readexactly(content_len), timeout=30)
+        except (asyncio.TimeoutError, asyncio.IncompleteReadError):
+            return None, "Incomplete MCP message"
+        return body_bytes, None
+
+    @staticmethod
+    def _normalize_jsonrpc_request(req_json) -> Tuple[Optional[dict], bool]:
+        """校验并规范化 JSON-RPC 请求，容忍 Go/ARTEX 客户端在无参调用时发送 null 的 params/arguments。"""
+        if not isinstance(req_json, dict):
+            return None, False
+        raw_params = req_json.get("params")
+        if raw_params is None:
+            req_json["params"] = {}
+        elif not isinstance(raw_params, dict):
+            return None, False
+        if req_json.get("method") == "tools/call":
+            raw_args = req_json["params"].get("arguments")
+            if raw_args is None:
+                req_json["params"]["arguments"] = {}
+            elif not isinstance(raw_args, dict):
+                return None, False
+        return req_json, True
+
     async def _record_audit_log(self, user_info, tool_name, target, args, result, is_err, duration_ms):
         await asyncio.to_thread(record_mcp_audit, user_info, tool_name, target, args, result, is_err, duration_ms)
 
-    async def handle_tool_call(self, name: str, args: dict, user_info: dict, *, quota_checked=False) -> Tuple[dict, bool]:
+    async def handle_tool_call(self, name: str, args: dict, user_info: dict, *, quota_checked=False, policy=None) -> Tuple[dict, bool]:
         """异步执行指定 Tool 并返回 (结果对象, is_error)，并记录审计日志"""
         start_time = time.time()
-        target = str(args.get("target", "") or args.get("query", "") or args.get("task_id", "") or args.get("name", "")).strip()
+        args = args if isinstance(args, dict) else {}
+        audit_tool_name = name if isinstance(name, str) else ""
+        target = (
+            self._opt_str(args, "target")
+            or self._opt_str(args, "query")
+            or self._opt_str(args, "task_id")
+            or self._opt_str(args, "scope_id")
+            or self._opt_str(args, "keyword")
+            or self._opt_str(args, "finger")
+            or self._opt_str(args, "service_name")
+            or self._opt_str(args, "record_type")
+            or self._opt_str(args, "port")
+            or self._opt_str(args, "name")
+        )
         result, is_err = {}, False
         audit_call = True
 
         try:
-            policy = await asyncio.to_thread(load_mcp_policy, self._dispatch_enabled)
+            if policy is None:
+                policy = await asyncio.to_thread(load_mcp_policy, self._dispatch_enabled)
             if not quota_checked:
                 await asyncio.to_thread(consume_mcp_quota, user_info, policy)
             authorize_tool(user_info, name, policy)
@@ -183,8 +296,8 @@ class MCPServer:
 
             # 3. 具体工具分流执行
             if name == "get_asset_profile":
-                target_param = str(args.get("target", "")).strip()
-                task_id = str(args.get("task_id", "")).strip()
+                target_param = self._opt_str(args, "target")
+                task_id = self._opt_str(args, "task_id")
                 if not target_param:
                     result, is_err = {"status": "error", "message": "Missing required parameter: target"}, True
                     return result, is_err
@@ -195,9 +308,9 @@ class MCPServer:
                 return result, is_err
 
             elif name == "get_enterprise_profile":
-                target_param = str(args.get("target", "")).strip()
-                category = str(args.get("category", "all")).strip()
-                task_id = str(args.get("task_id", "")).strip()
+                target_param = self._opt_str(args, "target")
+                category = self._opt_str(args, "category", "all") or "all"
+                task_id = self._opt_str(args, "task_id")
                 page = args.get("page", 1)
                 size = args.get("size", 20)
                 if not target_param and not task_id:
@@ -211,15 +324,71 @@ class MCPServer:
             elif name == "search_assets":
                 result, is_err = await asyncio.to_thread(
                     search_mcp_assets,
-                    args.get("query", ""),
-                    args.get("asset_type", "site"),
+                    self._opt_str(args, "query"),
+                    self._opt_str(args, "asset_type", "site") or "site",
                     args.get("limit", MCP_SEARCH_DEFAULT_LIMIT),
                     max_search_limit,
+                    self._opt_str(args, "task_id"),
+                    self._opt_str(args, "scope_id"),
+                    args.get("page", 1),
+                    self._opt_str(args, "finger"),
+                    args.get("status_code"),
+                    args.get("port"),
+                    self._opt_str(args, "service_name"),
+                    self._opt_str(args, "record_type"),
                 )
                 return result, is_err
 
             elif name == "get_task_status":
-                result, is_err = await asyncio.to_thread(get_mcp_task_status, args.get("task_id", ""))
+                result, is_err = await asyncio.to_thread(get_mcp_task_status, self._opt_str(args, "task_id"))
+                return result, is_err
+
+            elif name == "list_tasks":
+                result, is_err = await asyncio.to_thread(
+                    list_mcp_tasks,
+                    self._opt_str(args, "keyword"),
+                    self._opt_str(args, "status", "all") or "all",
+                    args.get("page", 1),
+                    args.get("size", 20),
+                )
+                return result, is_err
+
+            elif name == "list_asset_groups":
+                result, is_err = await asyncio.to_thread(
+                    list_mcp_asset_groups,
+                    self._opt_str(args, "keyword"),
+                    self._opt_str(args, "scope_type", "all") or "all",
+                    args.get("page", 1),
+                    args.get("size", 20),
+                )
+                return result, is_err
+
+            elif name == "list_policies":
+                result, is_err = await asyncio.to_thread(
+                    list_mcp_policies,
+                    self._opt_str(args, "keyword"),
+                    args.get("page", 1),
+                    args.get("size", 20),
+                )
+                return result, is_err
+
+            elif name == "get_attack_surface_summary":
+                result, is_err = await asyncio.to_thread(
+                    get_mcp_attack_surface_summary,
+                    self._opt_str(args, "scope_id"),
+                    self._opt_str(args, "task_id"),
+                    args.get("top_n", 15),
+                )
+                return result, is_err
+
+            elif name == "list_enterprises":
+                result, is_err = await asyncio.to_thread(
+                    list_mcp_enterprises,
+                    self._opt_str(args, "keyword"),
+                    self._opt_str(args, "status", "all") or "all",
+                    args.get("page", 1),
+                    args.get("size", 20),
+                )
                 return result, is_err
 
             elif name == "create_scan_task":
@@ -248,22 +417,33 @@ class MCPServer:
         finally:
             duration_ms = int((time.time() - start_time) * 1000)
             if audit_call:
-                asyncio.create_task(self._record_audit_log(user_info, name, target, args, result, is_err, duration_ms))
+                await self._record_audit_log(user_info, audit_tool_name, target, args, result, is_err, duration_ms)
 
-    async def handle_jsonrpc(self, req: dict, session: MCPSession, *, quota_checked=False, user_info=None) -> Optional[dict]:
+    async def handle_jsonrpc(self, req: dict, session: MCPSession, *, quota_checked=False, user_info=None, policy=None) -> Optional[dict]:
         """处理遵循 JSON-RPC 2.0 规范的 MCP 核心协议报文"""
         user_info = session.auth_user if user_info is None else user_info
         req_id = req.get("id")
         method = req.get("method", "")
-        params = req.get("params", {})
+        raw_params = req.get("params")
+        params = raw_params if isinstance(raw_params, dict) else {}
 
-        # 1. 协议初始化握手
+        # 1. 协议初始化握手（按客户端传入版本协商）
         if method == "initialize":
+            client_version = str(params.get("protocolVersion") or "").strip()
+            if client_version in SUPPORTED_PROTOCOL_VERSIONS:
+                negotiated_version = client_version
+            else:
+                negotiated_version = (
+                    STREAMABLE_HTTP_PROTOCOL_VERSION
+                    if getattr(session, "transport", "sse") == "http"
+                    else PROTOCOL_VERSION
+                )
+            session.protocol_version = negotiated_version
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
                 "result": {
-                    "protocolVersion": PROTOCOL_VERSION,
+                    "protocolVersion": negotiated_version,
                     "capabilities": {
                         "tools": {
                             "listChanged": False
@@ -301,9 +481,10 @@ class MCPServer:
         # 5. 调用工具
         if method == "tools/call":
             tool_name = params.get("name", "")
-            tool_args = params.get("arguments", {})
+            raw_args = params.get("arguments")
+            tool_args = raw_args if isinstance(raw_args, dict) else {}
             profile_data, is_err = await self.handle_tool_call(tool_name, tool_args, user_info,
-                                                             quota_checked=quota_checked)
+                                                             quota_checked=quota_checked, policy=policy)
             compact_json_str = json.dumps(profile_data, ensure_ascii=False, separators=(",", ":"), default=json_value)
             return {
                 "jsonrpc": "2.0",
@@ -331,14 +512,47 @@ class MCPServer:
             }
         return None
 
-    async def _http_error(self, writer, status, message, retry_after=None):
-        reasons = {400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden',
-                   404: 'Not Found', 429: 'Too Many Requests', 503: 'Service Unavailable'}
-        body = json.dumps({'code': status, 'message': message}, ensure_ascii=False).encode()
+    async def _http_error(self, writer, status, message, retry_after=None, extra_headers=None):
+        reasons = {
+            400: 'Bad Request',
+            401: 'Unauthorized',
+            403: 'Forbidden',
+            404: 'Not Found',
+            405: 'Method Not Allowed',
+            429: 'Too Many Requests',
+            503: 'Service Unavailable',
+        }
+        body = json.dumps({'code': status, 'message': message}, ensure_ascii=False).encode('utf-8')
+        extra = ''.join(f'{k}: {v}\r\n' for k, v in (extra_headers or {}).items())
         retry = f'Retry-After: {retry_after}\r\n' if retry_after is not None else ''
         writer.write((f'HTTP/1.1 {status} {reasons.get(status, "Error")}\r\n'
                       f'Content-Type: application/json; charset=utf-8\r\n'
-                      f'Content-Length: {len(body)}\r\n{retry}Connection: close\r\n\r\n').encode() + body)
+                      f'Content-Length: {len(body)}\r\n{retry}{extra}Connection: close\r\n\r\n').encode('utf-8') + body)
+        await writer.drain()
+        writer.close()
+        await writer.wait_closed()
+
+    async def _http_json(self, writer, status: int, payload: dict, extra_headers: Optional[dict] = None):
+        reasons = {200: 'OK', 400: 'Bad Request', 404: 'Not Found', 500: 'Internal Server Error'}
+        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=json_value).encode('utf-8')
+        extra = ''.join(f'{k}: {v}\r\n' for k, v in (extra_headers or {}).items())
+        writer.write((f'HTTP/1.1 {status} {reasons.get(status, "OK")}\r\n'
+                      f'Content-Type: application/json; charset=utf-8\r\n'
+                      f'Content-Length: {len(body)}\r\n{extra}Connection: close\r\n\r\n').encode('utf-8') + body)
+        await writer.drain()
+        writer.close()
+        await writer.wait_closed()
+
+    async def _http_empty(self, writer, status: int, reason: str, extra_headers: Optional[dict] = None, body: bytes = b""):
+        extra = ''.join(f'{k}: {v}\r\n' for k, v in (extra_headers or {}).items())
+        if status == 204:
+            header = f'HTTP/1.1 204 {reason}\r\n{extra}Connection: close\r\n\r\n'.encode('utf-8')
+            writer.write(header)
+        else:
+            ctype = 'Content-Type: text/plain; charset=utf-8\r\n' if body else ''
+            header = (f'HTTP/1.1 {status} {reason}\r\n{ctype}'
+                      f'Content-Length: {len(body)}\r\n{extra}Connection: close\r\n\r\n').encode('utf-8')
+            writer.write(header + body)
         await writer.drain()
         writer.close()
         await writer.wait_closed()
@@ -348,7 +562,15 @@ class MCPServer:
         peer_name = writer.get_extra_info("peername")
         reserved_session = None
         try:
-            raw_line = await reader.readline()
+            try:
+                raw_line = await asyncio.wait_for(reader.readline(), timeout=30)
+            except asyncio.TimeoutError:
+                writer.close()
+                await writer.wait_closed()
+                return
+            except ValueError:
+                await self._http_error(writer, 400, "Request line too long")
+                return
             if not raw_line:
                 writer.close()
                 await writer.wait_closed()
@@ -357,19 +579,33 @@ class MCPServer:
             line = raw_line.decode("utf-8", errors="replace").strip()
             parts = line.split(" ")
             if len(parts) < 3:
-                writer.write(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
+                writer.write(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                 await writer.drain()
                 writer.close()
+                await writer.wait_closed()
                 return
 
             method, path_raw, _ = parts[0], parts[1], parts[2]
 
-            # 解析 Headers
+            # 解析 Headers（设置超时与条目上限以防止慢速连接或头部泛洪）
             headers = {}
+            header_count = 0
             while True:
-                h_line = await reader.readline()
+                try:
+                    h_line = await asyncio.wait_for(reader.readline(), timeout=30)
+                except asyncio.TimeoutError:
+                    writer.close()
+                    await writer.wait_closed()
+                    return
+                except ValueError:
+                    await self._http_error(writer, 400, "Header line too long")
+                    return
                 if not h_line or h_line == b"\r\n" or h_line == b"\n":
                     break
+                header_count += 1
+                if header_count > 128:
+                    await self._http_error(writer, 400, "Too many HTTP headers")
+                    return
                 h_str = h_line.decode("utf-8", errors="replace").strip()
                 if ":" in h_str:
                     k, v = h_str.split(":", 1)
@@ -380,11 +616,14 @@ class MCPServer:
             query_params = urllib.parse.parse_qs(parsed_url.query)
 
             if method == "GET" and path in ("/health", "/mcp/health"):
+                self._prune_http_sessions()
                 health_body = json.dumps({
                     "status": "running",
                     "server": SERVER_NAME,
                     "version": SERVER_VERSION,
                     "sessions": len(self.sessions),
+                    "http_sessions": len(self.http_sessions),
+                    "transports": ["streamable-http", "sse"],
                 }, ensure_ascii=False).encode("utf-8")
                 writer.write(
                     f"HTTP/1.1 200 OK\r\n"
@@ -443,9 +682,152 @@ class MCPServer:
                 client_ip = peer_name[0] if peer_name and isinstance(peer_name, tuple) else ""
             auth_user["client_ip"] = client_ip
 
+            # ==================== 路由 0: Streamable HTTP (/mcp, /http, /mcp/http) ====================
+            if path in ("/mcp", "/http", "/mcp/http"):
+                self._prune_http_sessions()
+                if method == "GET":
+                    await self._http_error(
+                        writer,
+                        405,
+                        "GET is not supported on Streamable HTTP endpoint; use POST or DELETE",
+                        extra_headers={"Allow": "POST, DELETE"},
+                    )
+                    return
+
+                if method == "DELETE":
+                    incoming_sid = (headers.get("mcp-session-id", "") or "").strip()
+                    if incoming_sid and incoming_sid in self.http_sessions:
+                        http_sess = self.http_sessions[incoming_sid]
+                        if (http_sess.credential and token
+                                and not hmac.compare_digest(token.encode(), http_sess.credential.encode())):
+                            await self._http_error(writer, 401, "Credential does not match MCP session")
+                            return
+                        http_sess.close()
+                        self.http_sessions.pop(incoming_sid, None)
+                    await self._http_empty(writer, 204, "No Content")
+                    return
+
+                if method == "POST":
+                    body_bytes, read_err = await self._read_http_body(reader, headers)
+                    if read_err:
+                        await self._http_error(writer, 400, read_err)
+                        return
+                    try:
+                        req_json = json.loads(body_bytes.decode("utf-8"))
+                    except Exception:
+                        await self._http_json(
+                            writer,
+                            400,
+                            {"jsonrpc": "2.0", "error": {"code": -32700, "message": "Parse error"}},
+                        )
+                        return
+
+                    req_json, valid_rpc = self._normalize_jsonrpc_request(req_json)
+                    if not valid_rpc:
+                        await self._http_error(writer, 400, "Invalid JSON-RPC request")
+                        return
+
+                    rpc_method = str(req_json.get("method") or "")
+                    incoming_sid = (headers.get("mcp-session-id", "") or "").strip()
+                    is_notification = "id" not in req_json or req_json.get("id") is None
+                    if not is_notification and self.pending_count >= MAX_PENDING_RPC:
+                        await self._http_error(writer, 429, "MCP requests are still processing", 1)
+                        return
+
+                    if rpc_method == "initialize":
+                        if len(self.sessions) + len(self.http_sessions) >= MAX_SESSIONS:
+                            await self._http_error(writer, 503, "MCP session capacity reached", 1)
+                            return
+                        new_sid = secrets.token_urlsafe(24)
+                        http_session = MCPSession(new_sid, auth_user, credential=token, transport="http")
+                        self.http_sessions[new_sid] = http_session
+                    elif incoming_sid:
+                        http_session = self.http_sessions.get(incoming_sid)
+                        if not http_session or http_session.is_closed:
+                            await self._http_error(writer, 404, "Invalid or expired MCP session")
+                            return
+                        if (http_session.credential and token
+                                and not hmac.compare_digest(token.encode(), http_session.credential.encode())):
+                            await self._http_error(writer, 401, "Credential does not match MCP session")
+                            return
+                        http_session.auth_user = auth_user
+                        http_session.touch()
+                    else:
+                        # 兼容无状态单次 Streamable HTTP 调用
+                        http_session = MCPSession("", auth_user, credential=token, transport="http")
+
+                    req_proto = (headers.get("mcp-protocol-version", "") or "").strip()
+                    if req_proto in SUPPORTED_PROTOCOL_VERSIONS and rpc_method != "initialize":
+                        http_session.protocol_version = req_proto
+
+                    # JSON-RPC 通知报文（无 id，如 notifications/initialized）直接返回 202 Accepted
+                    if is_notification:
+                        await self.handle_jsonrpc(req_json, http_session, user_info=auth_user)
+                        resp_headers = {"MCP-Protocol-Version": http_session.protocol_version}
+                        if http_session.session_id:
+                            resp_headers["Mcp-Session-Id"] = http_session.session_id
+                        await self._http_empty(writer, 202, "Accepted", extra_headers=resp_headers)
+                        return
+
+                    if self.pending_count >= MAX_PENDING_RPC or http_session.pending_count >= MAX_SESSION_RPC:
+                        await self._http_error(writer, 429, "MCP requests are still processing", 1)
+                        return
+
+                    self.pending_count += 1
+                    http_session.pending_count += 1
+                    reserved_session = http_session
+                    quota_checked = False
+                    policy = None
+                    if rpc_method == "tools/call":
+                        raw_tool_name = req_json.get("params", {}).get("name", "")
+                        tool_name = raw_tool_name if isinstance(raw_tool_name, str) else ""
+                        try:
+                            policy = await asyncio.to_thread(load_mcp_policy, self._dispatch_enabled)
+                            await asyncio.to_thread(consume_mcp_quota, auth_user, policy)
+                            quota_checked = True
+                        except MCPRequestError as error:
+                            arguments = req_json.get("params", {}).get("arguments", {})
+                            target = (
+                                self._opt_str(arguments, "target")
+                                or self._opt_str(arguments, "query")
+                                or self._opt_str(arguments, "task_id")
+                                or self._opt_str(arguments, "scope_id")
+                                or self._opt_str(arguments, "keyword")
+                                or self._opt_str(arguments, "name")
+                            )
+                            if error.audit:
+                                await self._record_audit_log(
+                                    auth_user, tool_name, target, arguments,
+                                    {"status": "denied", "message": str(error)}, True, 0
+                                )
+                            await self._http_error(writer, error.status, str(error), error.retry_after)
+                            return
+
+                    http_session.touch()
+                    res = await self.handle_jsonrpc(
+                        req_json, http_session, quota_checked=quota_checked, user_info=auth_user, policy=policy
+                    )
+                    resp_headers = {"MCP-Protocol-Version": http_session.protocol_version}
+                    if http_session.session_id:
+                        resp_headers["Mcp-Session-Id"] = http_session.session_id
+                    if res is None:
+                        await self._http_empty(writer, 202, "Accepted", extra_headers=resp_headers)
+                    else:
+                        await self._http_json(writer, 200, res, extra_headers=resp_headers)
+                    return
+
+                await self._http_error(
+                    writer,
+                    405,
+                    f"Method {method} not allowed",
+                    extra_headers={"Allow": "POST, DELETE"},
+                )
+                return
+
             # ==================== 路由 1: GET /sse 或 /mcp/sse (建立 SSE 长连接) ====================
             if method == "GET" and path in ("/sse", "/mcp/sse"):
-                if len(self.sessions) >= MAX_SESSIONS:
+                self._prune_http_sessions()
+                if len(self.sessions) + len(self.http_sessions) >= MAX_SESSIONS:
                     await self._http_error(writer, 503, 'MCP session capacity reached', 1)
                     return
                 session_id = secrets.token_urlsafe(24)
@@ -547,33 +929,23 @@ class MCPServer:
                     await writer.wait_closed()
                     return
 
-                # 读取 Body
-                try:
-                    content_len = int(headers.get('content-length', 0))
-                except ValueError:
-                    await self._http_error(writer, 400, 'Invalid Content-Length')
-                    return
-                if content_len <= 0 or content_len > MAX_MESSAGE_BYTES:
-                    await self._http_error(writer, 400, 'Invalid MCP message size')
-                    return
-                try:
-                    body_bytes = await asyncio.wait_for(reader.readexactly(content_len), timeout=30)
-                except (asyncio.TimeoutError, asyncio.IncompleteReadError):
-                    await self._http_error(writer, 400, 'Incomplete MCP message')
+                # 读取 Body（兼容 Content-Length 与 Transfer-Encoding: chunked）
+                body_bytes, read_err = await self._read_http_body(reader, headers)
+                if read_err:
+                    await self._http_error(writer, 400, read_err)
                     return
                 try:
                     req_json = json.loads(body_bytes.decode("utf-8"))
-                except Exception as e:
-                    err_resp = json.dumps({"jsonrpc": "2.0", "error": {"code": -32700, "message": "Parse error"}})
-                    writer.write(f"HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {len(err_resp)}\r\n\r\n{err_resp}".encode("utf-8"))
-                    await writer.drain()
-                    writer.close()
-                    await writer.wait_closed()
+                except Exception:
+                    await self._http_json(
+                        writer,
+                        400,
+                        {"jsonrpc": "2.0", "error": {"code": -32700, "message": "Parse error"}},
+                    )
                     return
 
-                if (not isinstance(req_json, dict) or not isinstance(req_json.get('params', {}), dict)
-                        or (req_json.get('method') == 'tools/call'
-                            and not isinstance(req_json.get('params', {}).get('arguments', {}), dict))):
+                req_json, valid_rpc = self._normalize_jsonrpc_request(req_json)
+                if not valid_rpc:
                     await self._http_error(writer, 400, 'Invalid JSON-RPC request')
                     return
                 if self.pending_count >= MAX_PENDING_RPC or session.pending_count >= MAX_SESSION_RPC:
@@ -586,17 +958,25 @@ class MCPServer:
                 reserved_session = session
                 quota_checked = False
                 if req_json.get('method') == 'tools/call':
-                    tool_name = req_json.get('params', {}).get('name', '')
+                    raw_tool_name = req_json.get('params', {}).get('name', '')
+                    audit_tool_name = raw_tool_name if isinstance(raw_tool_name, str) else ''
                     try:
                         policy = await asyncio.to_thread(load_mcp_policy, self._dispatch_enabled)
                         await asyncio.to_thread(consume_mcp_quota, auth_user, policy)
-                        authorize_tool(auth_user, tool_name, policy)
+                        authorize_tool(auth_user, raw_tool_name, policy)
                         quota_checked = True
                     except MCPRequestError as error:
                         arguments = req_json.get('params', {}).get('arguments', {})
-                        target = str(arguments.get('target') or arguments.get('query') or arguments.get('task_id') or '')
+                        target = (
+                            self._opt_str(arguments, 'target')
+                            or self._opt_str(arguments, 'query')
+                            or self._opt_str(arguments, 'task_id')
+                            or self._opt_str(arguments, 'scope_id')
+                            or self._opt_str(arguments, 'keyword')
+                            or self._opt_str(arguments, 'name')
+                        )
                         if error.audit:
-                            await self._record_audit_log(auth_user, tool_name, target, arguments,
+                            await self._record_audit_log(auth_user, audit_tool_name, target, arguments,
                                 {'status': 'denied', 'message': str(error)}, True, 0)
                         await self._http_error(writer, error.status, str(error), error.retry_after)
                         return
@@ -628,20 +1008,12 @@ class MCPServer:
                     session.pending_count -= 1
                 pending.add_done_callback(finished)
                 reserved_session = None
-                # 立即向客户端返回 202 Accepted 确认投递
-                resp_ack = b"HTTP/1.1 202 Accepted\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 8\r\n\r\nAccepted"
-                writer.write(resp_ack)
-                await writer.drain()
-                writer.close()
-                await writer.wait_closed()
-
+                # 立即向客户端返回 202 Accepted 确认投递，显式声明 Connection: close 规避 Go net/http 连接池复用 EOF
+                await self._http_empty(writer, 202, "Accepted", body=b"Accepted")
                 return
 
             # 未识别路由
-            writer.write(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
-            await writer.drain()
-            writer.close()
-            await writer.wait_closed()
+            await self._http_empty(writer, 404, "Not Found")
 
         except Exception as ex:
             logger.error(f"Error handling request from {peer_name}: {ex}", exc_info=True)

@@ -402,7 +402,7 @@ rules:
 
 ## 6. MCP 协议端点约定 (Model Context Protocol)
 
-ARL-Next 集成了 Model Context Protocol (MCP 2024-11-05 规范)，支持 AI 协同分析与外部智能体对接。系统提供**远程原生 SSE** 与 **本地 Stdio 桥接** 双模支持。
+ARL-Next 集成了 Model Context Protocol，同时支持 **Streamable HTTP (`2025-06-18` / `2025-03-26`)**、**Legacy SSE (`2024-11-05`)** 与 **本地 Stdio 桥接** 三种接入通道，适配 ARTEX、Cursor、Claude Code、Antigravity 等标准 MCP 客户端。
 
 > [!NOTE]
 > 详细的渗透测试实战用例体系与全维可观测性验证方案参见 [MCP 渗透测试实战用例体系](./MCP_PENTEST_TEST_CASES.md)。配套自动化测试套件位于 [verify_mcp_pentest.py](../tools/verify_mcp_pentest.py)。
@@ -411,18 +411,25 @@ ARL-Next 集成了 Model Context Protocol (MCP 2024-11-05 规范)，支持 AI �
 
 | 访问路径 | 协议与动词 | 说明 | 鉴权通道 |
 | :--- | :--- | :--- | :--- |
-| `/mcp/sse` | HTTP GET (`text/event-stream`) | 远程 MCP SSE 握手端点，维持长连接并推送 `endpoint` 与消息事件 | `Authorization: Bearer <TOKEN>`、`Token: <TOKEN>` 或 `?token=<TOKEN>` |
-| `/mcp/message` | HTTP POST (`application/json`) | 远程 MCP 消息上行端点，接收 JSON-RPC 2.0 请求（需携带 `?sessionId=`） | 同上 |
-| `/api/mcp/tools` | HTTP GET (`application/json`) | 按当前凭据 Scope 与全局开关交集返回可用 MCP 工具列表与参数 Schema | `Token: <TOKEN>` 或 `Authorization: Bearer <TOKEN>` |
-| `/api/mcp/asset_profile` | HTTP GET (`application/json`) | 原生多维资产画像聚合接口，跨集合提取网络/Web/证书/漏洞/泄露情报 | `Token: <TOKEN>` 或 `Authorization: Bearer <TOKEN>` |
-| `/api/mcp/enterprise_profile` | HTTP GET (`application/json`) | 原生企业生态资产画像聚合接口，自适应解析企业、提供概览统计与分维度下钻 | `Token: <TOKEN>` 或 `Authorization: Bearer <TOKEN>` |
-| `/api/mcp/search_assets` | HTTP GET (`application/json`) | 多维资产条件检索接口（支持 `site`/`domain`/`ip`/`vuln`，受 `max_search_limit` 约束） | `Token: <TOKEN>` 或 `Authorization: Bearer <TOKEN>` |
-| `/api/mcp/task_status` | HTTP GET (`application/json`) | 查询指定 24 位扫描任务执行进度、状态与资产发现统计摘要 | `Token: <TOKEN>` 或 `Authorization: Bearer <TOKEN>` |
-| `/api/mcp/create_scan_task` | HTTP POST (`application/json`) | 受控创建资产扫描任务（需 `task:dispatch` Scope 且全局工具开关启用） | `Token: <TOKEN>` 或 `Authorization: Bearer <TOKEN>` |
-| `/api/mcp/stop_scan_task` | HTTP POST (`application/json`) | 受控终止排队中或进行中的资产扫描任务（需 `task:dispatch` Scope 且全局工具开关启用） | `Token: <TOKEN>` 或 `Authorization: Bearer <TOKEN>` |
+| `/mcp`（及 `/mcp/http`） | HTTP POST / DELETE (`application/json`) | 远程 MCP Streamable HTTP 端点（`POST` 处理 JSON-RPC 2.0 请求与通知并经 `Mcp-Session-Id` 维护会话，`DELETE` 关闭会话，`GET` 返回 `405`） | `Authorization: Bearer <TOKEN>`、`Token: <TOKEN>`、`X-API-Key: <TOKEN>` 或 `?token=<TOKEN>` |
+| `/mcp/sse` | HTTP GET (`text/event-stream`) | 远程 MCP Legacy SSE 握手端点，维持长连接并推送 `endpoint` 与消息事件 | 同上 |
+| `/mcp/message` | HTTP POST (`application/json`) | 远程 MCP Legacy SSE 消息上行端点，接收 JSON-RPC 2.0 请求（需携带 `?sessionId=`，兼容 `chunked` 编码与 `null` 参数） | 同上 |
+| `/api/mcp/tools` | HTTP GET (`application/json`) | 按当前凭据 Scope 与全局开关交集返回可用 MCP 工具列表与参数 Schema | `Token: <TOKEN>`、`Authorization: Bearer <TOKEN>` 或 `X-API-Key: <TOKEN>` |
+| `/api/mcp/asset_profile` | HTTP GET (`application/json`) | 原生多维资产画像聚合接口，跨集合提取网络/Web/证书（含 `asset_cert` 兜底）/漏洞/泄露情报，并自动隔离同 IP 共享 CDN/WAF 旁站至 `same_ip_sites` | 同上 |
+| `/api/mcp/attack_surface_summary` | HTTP GET (`application/json`) | 攻击面全局鸟瞰聚合接口（`scope_id` 或 `task_id` 二选一，`top_n` 1–50），单次返回 13 维计数、Top 指纹/非标端口/服务/WIH/C 段/NPoC 与漏洞摘要 | 同上 |
+| `/api/mcp/enterprise_profile` | HTTP GET (`application/json`) | 原生企业生态资产画像聚合接口，自适应解析企业、提供概览统计与分维度下钻 | 同上 |
+| `/api/mcp/enterprises` | HTTP GET (`application/json`) | 分页列出全部企业全景测绘任务（`icp_task`，含未创建资产组的企业），支持 `keyword`/`status`/`page`/`size` | 同上 |
+| `/api/mcp/search_assets` | HTTP GET (`application/json`) | 10 类资产分页条件检索接口（支持 `query`、`task_id`、`scope_id`、`asset_type`、`finger`、`status_code`、`port`、`service_name`、`record_type`、`page`、`limit`；`scope_id` 切换至 `asset_*` 集合，非法 `asset_type` 返回 400） | 同上 |
+| `/api/mcp/task_status` | HTTP GET (`application/json`) | 查询指定 24 位扫描任务执行进度、状态与资产发现统计摘要 | 同上 |
+| `/api/mcp/tasks` | HTTP GET (`application/json`) | 分页列出扫描任务（支持 `keyword`、`status` 聚合筛选与 `page`/`size`，上限 50 条/页） | 同上 |
+| `/api/mcp/asset_groups` | HTTP GET (`application/json`) | 分页列出资产组（支持 `scope_type`: `all`/`domain`/`ip`/`mixed`，含 `scope_id`、范围预览与 13 维精确资产计数） | 同上 |
+| `/api/mcp/policies` | HTTP GET (`application/json`) | 分页列出扫描策略模板（含 `policy_id`、是否默认与核心能力摘要） | 同上 |
+| `/api/mcp/create_scan_task` | HTTP POST (`application/json`) | 受控创建资产扫描任务（需 `task:dispatch` Scope 且全局工具开关启用） | 同上 |
+| `/api/mcp/stop_scan_task` | HTTP POST (`application/json`) | 受控终止排队中或进行中的资产扫描任务（需 `task:dispatch` Scope 且全局工具开关启用） | 同上 |
 | `/api/mcp/export_server` | HTTP GET / POST (`text/x-python`) | 导出客户端脚本；专用 Key 使用 POST JSON 的 `raw_key`，GET 仅使用当前登录凭据 | 登录 Token 或系统 API Key |
+| `/api/mcp/export_artex_skill` | HTTP GET (`text/markdown` / `application/zip`) | 导出 ARTEX 配套技能文件（默认返回 `SKILL.md`，传 `?format=zip` 返回 `arl-next-mcp.zip`） | 登录 Token 或系统 API Key |
 | `/api/mcp/task_detail_export`| HTTP GET (`text/csv`) | 任务详情分维度安全 CSV 数据导出（内置公式注入防御） | `Token: <TOKEN>` |
-| `/api/mcp/overview` | HTTP GET (`application/json`) | MCP 治理中心大盘与调用统计概览（调用量、活跃 Key、异常数、SSE 实时连通探活 `sse_status`/`sse_sessions`） | `Token: <TOKEN>` |
+| `/api/mcp/overview` | HTTP GET (`application/json`) | MCP 治理中心大盘与调用统计概览（调用量、活跃 Key、异常数、异步服务实时探活 `sse_status`/`sse_sessions`/`http_sessions`） | `Token: <TOKEN>` |
 | `/api/mcp/keys` | HTTP GET / POST (`application/json`) | MCP 专用 API Key 列表查询（支持 `keyword` 与 `status`: active/expired/revoked 筛选及 `is_expired` 状态计算）与签发 | `Token: <TOKEN>` |
 | `/api/mcp/logs` | HTTP GET (`application/json`) | MCP 调用审计日志分页查询（支持 `time_range`：today/24h/7d，`status`：success/error/denied/abnormal） | `Token: <TOKEN>` |
 | `/api/mcp/logs/export` | HTTP GET (`text/csv`) | 导出符合筛选条件的审计日志 CSV 文件 | `Token: <TOKEN>` |
@@ -432,17 +439,22 @@ ARL-Next 集成了 Model Context Protocol (MCP 2024-11-05 规范)，支持 AI �
 
 | 工具名称 | 类别 | 核心入参 | 功能说明 | 启用条件 |
 | :--- | :--- | :--- | :--- | :--- |
-| `get_asset_profile` | 只读画像 | `target` (必填), `task_id` (可选) | 综合资产情报关联（IP/端口/服务/Web指纹/证书/漏洞/泄露） | 默认启用 |
+| `get_asset_profile` | 只读画像 | `target` (必填), `task_id` (可选) | 综合资产情报关联（IP/端口/服务/Web指纹/证书含 `asset_cert` 兜底/漏洞/泄露，按域名查询隔离同 IP 旁站到 `same_ip_sites`） | 默认启用 |
+| `get_attack_surface_summary` | 只读鸟瞰 | `scope_id` 或 `task_id` (二选一互斥), `top_n` (可选，1–50，默认 15) | 一跳汇总 13 维精确计数、Top Web 指纹、Top 非标端口与服务、WIH 类别（含高危凭据拆分）、Top C 段、NPoC 协议与漏洞摘要 | 默认启用 |
 | `get_enterprise_profile` | 只读画像 | `target` (必填), `category`, `page`, `size`, `task_id` | 企业全景生态资产画像与组织架构（工商背景、ICP备案、APP、小程序、快应用、公众号、微博、投资关系） | 默认启用 |
-| `search_assets` | 只读检索 | `query` (必填), `asset_type`, `limit` | 依条件检索站点、IP、域名或已知漏洞记录 | 默认启用 |
+| `list_enterprises` | 只读发现 | `keyword`, `status`, `page`, `size` (均可选) | 分页枚举全部企业全景测绘任务（`icp_task`，含未创建资产组的企业）及关联资产组状态 | 默认启用 |
+| `search_assets` | 只读检索 | `asset_type`（10 类），及 `query`/`task_id`/`scope_id`/`finger`/`status_code`/`port`/`service_name`/`record_type`（至少一项），`page`, `limit` | 跨 10 类集合（`site`/`domain`/`ip`/`vuln`[PoC+Nuclei]/`service`/`fileleak`/`wih`/`url`/`cert`/`npoc_service`）分页检索，返回精简条目与精确 `total_matched` | 默认启用 |
 | `get_task_status` | 只读状态 | `task_id` (必填) | 查询任务执行状态、进度与统计数据 | 默认启用 |
+| `list_tasks` | 只读发现 | `keyword`, `status`, `page`, `size` (均可选) | 分页枚举扫描任务，沿用任务列表聚合状态口径（`active` / `abnormal` 等）与标准中文状态文案 | 默认启用 |
+| `list_asset_groups` | 只读发现 | `keyword`, `scope_type` (`all`/`domain`/`ip`/`mixed`), `page`, `size` (均可选) | 分页枚举资产组、纳管范围预览及 13 维精确资产计数（`site`/`domain`/`ip`/`service`/`vuln`/`nuclei_result`/`fileleak`/`wih`/`url`/`stat_finger`/`cert`/`cip`/`npoc_service`） | 默认启用 |
+| `list_policies` | 只读发现 | `keyword`, `page`, `size` (均可选) | 分页枚举扫描策略模板及核心能力摘要 | 默认启用 |
 | `create_scan_task` | 受控调度 | `name`, `target`, `policy_id` | 通过标准目标校验与轻重队列投递扫描任务 | 管理台启用工具且 Key 具有 `task:dispatch` |
 | `stop_scan_task` | 受控调度 | `task_id` (必填) | 撤销 Celery 任务并记录停止状态 | 管理台启用工具且 Key 具有 `task:dispatch` |
 
 - `tools/list` 和执行入口使用相同的全局开关及 Key Scope。数据库中的显式开关优先；没有保存开关时，`ARL_MCP_ENABLE_DISPATCH` 作为写工具的默认值。
-- `max_search_limit` 仅约束 `search_assets` 单次返回上限，可配置范围为 `1–1000`（默认 `50`，未传 `limit` 时默认返回 `10` 条；`get_enterprise_profile` 仍保持单页最大 `100` 条）。SSE `tools/list` 与 `GET /api/mcp/tools` 会按当前策略动态生成 `search_assets.inputSchema.properties.limit` 的 `maximum` 与说明。`search_assets` 响应包含 `items`、`total`（当前返回条数，非全库匹配总数）、`type`、`limit`（实际生效条数上限）、`max_search_limit`（当前策略上限）与 `truncated`（基于 `limit + 1` 探针判定是否仍有更多匹配记录）；`site` 集合检索自动排除 `favicon.data`、`body`、`header` 与 `headers`。
-- SSE 每条上行消息重新校验握手凭据；吊销、删除、到期或轮换凭据后，旧 `sessionId` 不能继续调用。显式请求头必须与握手凭据一致。有效期统一按 UTC 判断。
-- Stdio 专用 Key 可通过 `/api/mcp/tools` 动态发现可用工具，并按 Scope 与全局开关访问对应工具端点（只读 `asset:read` 对应 `/api/mcp/asset_profile`、`/api/mcp/enterprise_profile`、`/api/mcp/search_assets`、`/api/mcp/task_status`；受控调度 `task:dispatch` 对应 `/api/mcp/create_scan_task`、`/api/mcp/stop_scan_task`），不具备其他管理 REST 接口权限。SSE 和上述 6 个 REST 工具端点共用每个凭据的固定分钟限额；被权限或开关拒绝的调用同样计入限额；超限返回 HTTP `429` 和 `Retry-After`，每分钟仅记录首次超限审计，配额存储不可用时返回 `503`。
+- `max_search_limit` 仅约束 `search_assets` 单页返回上限，可配置范围为 `1–1000`（默认 `50`，未传 `limit` 时默认返回 `10` 条；`get_enterprise_profile` 单页上限 `100` 条，`list_tasks`/`list_asset_groups`/`list_policies`/`list_enterprises` 单页上限 `50` 条）。Streamable HTTP / SSE `tools/list` 与 `GET /api/mcp/tools` 会按当前策略动态生成 `search_assets.inputSchema.properties.limit` 的 `maximum` 与说明。`search_assets` 严格校验 `asset_type`（非法类别直接返回 HTTP `400`），响应包含 `items`、`total`（兼容字段，当前页返回条数）、`returned`（当前页返回条数）、`total_matched`（全库精确匹配总数）、`type`、`page`、`limit`（实际生效每页上限）、`max_search_limit`（当前策略上限）、`has_more` 与 `truncated`（兼容别名）；传入 `task_id` 或 `scope_id` 时额外返回对应作用域 ID 与查询集合 `collection`（`vuln` 返回 `vuln+nuclei_result` 或 `asset_vuln+asset_nuclei_result`）；各集合响应自动裁剪大体积字段（如 `site` 排除 `favicon.data`、`body`、`header`、`headers`、`screenshot`、`simhash`、`update_diff` 并将 `finger` 扁平化为 `fingerprints` 字符串数组）。
+- Streamable HTTP 与 SSE 每次上行请求均重新校验凭据及会话归属；吊销、删除、到期或轮换凭据后，既有会话立即失效。显式请求头必须与会话绑定凭据一致，有效期统一按 UTC 判断。
+- Stdio 专用 Key 可通过 `/api/mcp/tools` 动态发现可用工具，并按 Scope 与全局开关访问对应工具端点（只读 `asset:read` 对应 9 个只读工具端点；受控调度 `task:dispatch` 对应 `/api/mcp/create_scan_task`、`/api/mcp/stop_scan_task`），不具备其他管理 REST 接口权限。Streamable HTTP、SSE 和全部 11 个 REST 工具端点共用每个凭据的固定分钟限额；超限返回 HTTP `429` 和 `Retry-After`，每分钟仅记录首次超限审计，配额存储不可用时返回 `503`。
 - 管理台生成配置需要完整 Key。新建 Key 的明文仅保留在当前页面；再次打开页面时需粘贴先前保存的完整值，不能使用列表中的脱敏前缀。导出脚本使用 `POST /api/mcp/export_server`，JSON 为 `{"host":"https://arl.example","raw_key":"<完整 MCP Key>"}`；账号凭据仍放在 `Token` 请求头。GET 不接受 `raw_key`。
 - `create_scan_task` 对混合目标可能创建多个任务，响应通过 `task_ids` 返回全部 ID，兼容字段 `task_id` 为第一个 ID。策略绑定的资产范围仍在提交前统一校验。
 

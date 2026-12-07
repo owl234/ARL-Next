@@ -5,19 +5,20 @@
   </p>
 </div>
 
-# ARL-Next MCP Server (v2.0)
+# ARL-Next MCP Server (v2.1)
 
-> **让 AI Agent 原生接入企业级网络资产测绘与漏洞情报能力**<br>
-> 遵循 Model Context Protocol (2024-11-05) 标准规范，支持 **Cursor、Claude Desktop、Claude Code、Antigravity、Windsurf** 等全主流客户端。
+> **让 AI Agent 原生接入网络资产测绘与漏洞情报能力**<br>
+> 支持 Model Context Protocol **Streamable HTTP (`2025-06-18`)**、**Legacy SSE (`2024-11-05`)** 与 **Local Stdio** 三通道，兼容 **ARTEX、Cursor、Claude Desktop、Claude Code、Antigravity、Windsurf** 等标准 MCP 客户端。
 
 <p align="center">
+  <a href="#artex"><b>🎯 ARTEX 接入</b></a> •
   <a href="#cursor"><b>⚡ Cursor 接入</b></a> •
   <a href="#claude-desktop"><b>🖥️ Claude Desktop</b></a> •
   <a href="#claude-code"><b>💻 Claude Code CLI</b></a> •
   <a href="#antigravity-windsurf"><b>🚀 Antigravity / Windsurf</b></a> •
   <a href="#tools"><b>🧩 工具能力与实战</b></a> •
   <a href="../docs/MCP_PENTEST_TEST_CASES.md"><b>🎯 渗透测试实战用例库</b></a> •
-  <a href="#faq"><b>🚨 故障排查与自愈</b></a> •
+  <a href="#faq"><b>🚨 故障排查</b></a> •
   <a href="#architecture"><b>⚙️ 架构与进阶</b></a>
 </p>
 
@@ -32,15 +33,41 @@
   <img src="../img/mcp-center.png" alt="MCP 服务治理中心" width="850">
 </p>
 
-### <span id="cursor"></span>1. Cursor
+### <span id="artex"></span>1. ARTEX（AI 自主渗透系统）
+
+在 ARTEX 控制台进入 **系统 → MCP → 添加 MCP**，支持以下全部三种传输方式（推荐首选 Streamable HTTP）：
+
+- **方式 A：Streamable HTTP（推荐）**
+  - **名称 (`name`)**：`arl-next`（与配套技能 `mcps: arl-next` 保持同名以支持按需自动解锁）
+  - **传输方式 (`transport`)**：`http`
+  - **远程 URL (`url`)**：`https://arl.example.com:5173/mcp`
+  - **请求头 / 环境变量 (`env`)**：`Authorization=Bearer <从 ARL MCP 中心签发的 Key>`（同时兼容 `Token=<Key>` 与 `X-API-Key=<Key>`）
+  - **跳过 TLS 证书校验 (`insecure`)**：如 ARL-Next 使用内网 IP 或自签证书，直接勾选即可
+- **方式 B：Legacy SSE（兼容旧版流式连接）**
+  - **传输方式 (`transport`)**：`sse`
+  - **远程 URL (`url`)**：`https://arl.example.com:5173/mcp/sse`
+  - 请求头与自签证书勾选项同上
+- **方式 C：Local Stdio（本地 Python 子进程）**
+  - 在 ARL-Next **「MCP 中心」** 导出 `arl_mcp.py` 至本地路径
+  - **传输方式 (`transport`)**：`stdio`
+  - **命令 (`command`)**：`python3`
+  - **参数 (`args`)**：`/绝对路径/arl_mcp.py`（请勿填写带空格的内联 `-c` 表达式，避免被 ARTEX 参数表单按空格拆分）
+  - **环境变量 (`env`)**：`ARL_HOST=https://192.0.2.100:5173`、`ARL_TOKEN=<Key>`、`ARL_CA_BUNDLE=/绝对路径/arl.crt`（临时自签测试可设 `ARL_TLS_VERIFY=false`）
+- **导入 ARTEX 配套技能（推荐）**：
+  - 在 ARL-Next **「MCP 中心」→ ARTEX 页签** 直接点击 **「下载 ZIP (直接上传)」**（或访问 `GET /api/mcp/export_artex_skill?format=zip`），在 ARTEX **系统 → 技能 → 上传技能包** 上传 `arl-next-mcp.zip`；或将 [`artex-skill/SKILL.md`](./artex-skill/SKILL.md) 放入 ARTEX 的 `skills/arl-next-mcp/SKILL.md`。
+  - 为目标 Agent 开启 `arl-next` MCP 与 `arl-next-mcp` 技能可见性后，ARTEX 将按需加载技能说明并自动解锁 `mcp__arl-next__*` 全部工具。
+
+---
+
+### <span id="cursor"></span>2. Cursor
 
 - **配置文件路径**：项目根目录 `.cursor/mcp.json` 或 全局设置（Features ➔ MCP Servers）
-- **首选配置：远程直连 (Remote SSE)** *(适用于公网域名或合规证书)*：
+- **首选配置：远程直连 (Streamable HTTP / Remote SSE)** *(适用于公网域名或合规证书；支持 Streamable HTTP 的客户端优先使用 `/mcp`，旧版客户端可使用 `/mcp/sse`)*：
   ```json
   {
     "mcpServers": {
       "arl-next": {
-        "url": "https://arl.example.com:5173/mcp/sse",
+        "url": "https://arl.example.com:5173/mcp",
         "headers": {
           "Authorization": "Bearer <从 ARL 控制台复制的 Token>"
         }
@@ -48,7 +75,7 @@
     }
   }
   ```
-  *(注：若客户端不支持自定义 Headers，仅建议使用最小权限的 MCP 专用密钥配合 `"url": "https://arl.example.com:5173/mcp/sse?token=<MCP_Key>"`，优先仍推荐使用请求头避免凭据进入网关日志)*
+  *(注：若客户端仅支持旧版 SSE，请将 `url` 改为 `https://arl.example.com:5173/mcp/sse`；若不支持自定义 Headers，仅建议使用最小权限的 MCP 专用密钥配合 `?token=<MCP_Key>`，优先仍推荐使用请求头避免凭据进入网关日志)*
 - **备选配置：私网 IP / 自签证书环境 (Stdio 桥接)** *(复制服务端 `certs/arl.crt` 到本地并配置 `ARL_CA_BUNDLE`，在保留证书链校验的同时规避 Node.js TLS 拦截)*：
   ```json
   {
@@ -68,7 +95,7 @@
 
 ---
 
-### <span id="claude-desktop"></span>2. Claude Desktop
+### <span id="claude-desktop"></span>3. Claude Desktop
 
 - **配置文件路径**：
   - **macOS**：`~/Library/Application Support/Claude/claude_desktop_config.json`
@@ -105,11 +132,17 @@
 
 ---
 
-### <span id="claude-code"></span>3. Claude Code CLI
+### <span id="claude-code"></span>4. Claude Code CLI
 
-无需创建虚拟环境或下载第三方依赖，在终端中直接执行一行命令完成用户级全局注册：
+无需创建虚拟环境或下载第三方依赖，在终端中直接执行一行命令完成用户级全局注册（远程 Streamable HTTP 或本地 Stdio 任选其一）：
 
 ```bash
+# 方式 1：远程 Streamable HTTP
+claude mcp add -s user --transport http arl-next \
+  "https://arl.example.com:5173/mcp" \
+  --header "Authorization: Bearer <从 ARL 控制台「MCP 中心」获取的 Token>"
+
+# 方式 2：本地 Stdio 脚本
 claude mcp add -s user arl-next \
   python3 "$(pwd)/mcp-server/server.py" \
   --env ARL_HOST="https://arl.example.com:5173" \
@@ -118,7 +151,7 @@ claude mcp add -s user arl-next \
 
 ---
 
-### <span id="antigravity-windsurf"></span>4. Antigravity / Windsurf
+### <span id="antigravity-windsurf"></span>5. Antigravity / Windsurf
 
 - **配置文件路径**：
   - **Windsurf**：`~/.codeium/windsurf/mcp_config.json`
@@ -129,18 +162,23 @@ claude mcp add -s user arl-next \
 
 ## <span id="tools"></span>🧩 核心能力与 Agent 交互实战
 
-ARL-Next MCP 注册了 6 项核心标准化工具，默认开启只读情报查询，敏感调度严格受控：
+ARL-Next MCP 注册了 11 项标准化工具，默认开启 9 项只读情报、鸟瞰与发现工具，2 项扫描调度工具严格受控：
 
 ### 1. 工具矩阵清单
 
 | 工具名称 | 核心职责 | 默认权限 | 典型应用场景 |
 | :--- | :--- | :--- | :--- |
-| `get_asset_profile` | 五维资产画像下钻 | **只读（开放）** | 查询指定域名、IP 或 URL 的端口服务、Web 指纹、证书、历史漏洞及敏感泄露 |
+| `get_asset_profile` | 五维资产画像下钻 | **只读（开放）** | 查询指定域名、IP 或 URL 的端口服务、Web 指纹、证书（含 `asset_cert` 兜底）、历史漏洞及敏感泄露；按域名查询时自动隔离同 IP CDN/WAF 旁站到 `same_ip_sites` |
+| `get_attack_surface_summary` | 攻击面全局鸟瞰 | **只读（开放）** | 按 `scope_id` 或 `task_id` 一跳获取 13 维资产精确计数、Top Web 指纹（`stat_finger`）、Top 非标端口与服务、WIH 高危凭据类别、Top C 段（`cip`）、NPoC 协议分布及漏洞摘要 |
 | `get_enterprise_profile` | 企业全景生态画像 | **只读（开放）** | 查询企业组织架构、ICP 备案域名、移动 APP、小程序、快应用、公众号、微博及投资控股关系 |
-| `search_assets` | 条件资产检索 | **只读（开放）** | 按关键字在指定单类集合（`site`/`domain`/`ip`/`vuln`）中检索匹配资产（受 `max_search_limit` 截断上限约束） |
-| `get_task_status` | 任务状态跟踪 | **只读（开放）** | 查询指定 24 位任务 ID 的执行状态、起止时间与资产统计摘要 |
-| `create_scan_task` | 下发扫描任务 | **受控（需授权开启）** | 驱动 ARL 创建常规资产扫描或风险巡航任务 |
-| `stop_scan_task` | 终止扫描任务 | **受控（需授权开启）** | 终止排队中或进行中的特定任务 |
+| `list_enterprises` | 企业全景任务发现 | **只读（开放）** | 分页列出全部企业测绘任务（`icp_task`，含尚未建立资产组的企业），获取 `task_id`、测绘状态及关联资产组信息 |
+| `search_assets` | 10 类资产分页条件检索 | **只读（开放）** | 跨 `site`/`domain`/`ip`/`vuln`（含 Nuclei）/`service`/`fileleak`/`wih`/`url`/`cert`/`npoc_service` 检索；支持 `finger`/`status_code`/`port`/`service_name`/`record_type`/`page` 筛选与精确 `total_matched` 计数 |
+| `get_task_status` | 单任务状态跟踪 | **只读（开放）** | 查询指定 24 位任务 ID 的执行状态、起止时间与资产统计摘要 |
+| `list_tasks` | 扫描任务分页发现 | **只读（开放）** | 按名称/目标关键词与运行状态筛选任务列表，获取 `task_id` 与产出统计 |
+| `list_asset_groups` | 资产组分页发现 | **只读（开放）** | 枚举资产组 `scope_id`、范围预览及 13 维精确资产计数（支持 `all`/`domain`/`ip`/`mixed`） |
+| `list_policies` | 扫描策略模板发现 | **只读（开放）** | 列出可用扫描策略 `policy_id`、默认标记与核心能力摘要，辅助选择发扫策略 |
+| `create_scan_task` | 下发扫描任务 | **受控（需授权开启）** | 驱动 ARL 创建常规资产扫描任务并进入调度队列 |
+| `stop_scan_task` | 终止扫描任务 | **受控（需授权开启）** | 请求终止排队中或进行中的特定任务 |
 
 ### 2. 典型 Agent 交互指令示例
 

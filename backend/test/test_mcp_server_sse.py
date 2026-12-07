@@ -42,6 +42,11 @@ class TestMCPServerSSE(unittest.IsolatedAsyncioTestCase):
             self.assertIn("get_enterprise_profile", tool_names)
             self.assertIn("search_assets", tool_names)
             self.assertIn("get_task_status", tool_names)
+            self.assertIn("list_tasks", tool_names)
+            self.assertIn("list_asset_groups", tool_names)
+            self.assertIn("list_policies", tool_names)
+            self.assertIn("get_attack_surface_summary", tool_names)
+            self.assertIn("list_enterprises", tool_names)
             self.assertNotIn("create_scan_task", tool_names)
             self.assertNotIn("stop_scan_task", tool_names)
 
@@ -114,6 +119,17 @@ class TestMCPServerSSE(unittest.IsolatedAsyncioTestCase):
         # 3. Header 优先于 Query
         t3 = self.server._extract_token_from_request({"token": "prioritized-header"}, {"token": ["fallback-query"]})
         self.assertEqual(t3, "prioritized-header")
+
+        # 4. X-API-Key 支持（兼容 ARTEX / ScopeSentry 配置习惯）
+        t4 = self.server._extract_token_from_request({"x-api-key": "artex-api-key"}, {})
+        self.assertEqual(t4, "artex-api-key")
+
+        # 5. 跳过 Basic Auth 认证头，不遮蔽 X-API-Key
+        t5 = self.server._extract_token_from_request(
+            {"authorization": "Basic YWRtaW46cGFzcw==", "x-api-key": "real-mcp-key"},
+            {},
+        )
+        self.assertEqual(t5, "real-mcp-key")
 
     async def test_jsonrpc_initialize(self):
         """测试 JSON-RPC initialize 握手报文"""
@@ -226,6 +242,8 @@ class TestMCPServerSSE(unittest.IsolatedAsyncioTestCase):
 
             post_status = await r_post.readline()
             self.assertIn(b"202 Accepted", post_status)
+            post_headers_raw = await r_post.read()
+            self.assertIn(b"Connection: close", post_headers_raw)
             w_post.close()
             await w_post.wait_closed()
 
@@ -242,6 +260,145 @@ class TestMCPServerSSE(unittest.IsolatedAsyncioTestCase):
             await w_sse.wait_closed()
             tcp_server.close()
             await tcp_server.wait_closed()
+
+    async def test_streamable_http_full_lifecycle_and_edge_cases(self):
+        """端到端测试原生 Streamable HTTP (/mcp)：版本协商、会话、chunked、null 参数、GET 405 与 DELETE 204"""
+        with patch.object(self.server, "authenticate_token", return_value=self.mock_user), \
+             patch("app.mcp_server.list_mcp_tasks", return_value=({"status": "success", "items": [], "pagination": {"page": 1, "size": 20, "total": 0, "has_more": False}}, False)):
+            tcp_server = await asyncio.start_server(self.server.handle_client, "127.0.0.1", 0)
+            host, port = tcp_server.sockets[0].getsockname()
+
+            async def raw_exchange(raw_req: bytes) -> bytes:
+                r, w = await asyncio.open_connection(host, port)
+                w.write(raw_req)
+                await w.drain()
+                resp = await r.read()
+                w.close()
+                await w.wait_closed()
+                return resp
+
+            try:
+                # 1. GET /mcp -> 405 Method Not Allowed with Allow: POST, DELETE
+                get_resp = await raw_exchange(
+                    f"GET /mcp HTTP/1.1\r\nHost: {host}:{port}\r\nAuthorization: Bearer valid-token\r\n\r\n".encode()
+                )
+                self.assertIn(b"405 Method Not Allowed", get_resp)
+                self.assertIn(b"Allow: POST, DELETE", get_resp)
+                self.assertIn(b"Connection: close", get_resp)
+
+                # 2. POST /mcp initialize (2025-06-18) -> 200 OK + Mcp-Session-Id + MCP-Protocol-Version
+                init_body = json.dumps({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "artex", "version": "0.2"}},
+                }).encode()
+                init_resp = await raw_exchange(
+                    f"POST /mcp HTTP/1.1\r\nHost: {host}:{port}\r\nAuthorization: Bearer valid-token\r\n"
+                    f"Content-Type: application/json\r\nContent-Length: {len(init_body)}\r\n\r\n".encode() + init_body
+                )
+                head_raw, body_raw = init_resp.split(b"\r\n\r\n", 1)
+                self.assertIn(b"200 OK", head_raw)
+                self.assertIn(b"Connection: close", head_raw)
+                self.assertIn(b"MCP-Protocol-Version: 2025-06-18", head_raw)
+                sid = ""
+                for hline in head_raw.decode().splitlines():
+                    if hline.lower().startswith("mcp-session-id:"):
+                        sid = hline.split(":", 1)[1].strip()
+                self.assertTrue(sid)
+                self.assertIn(sid, self.server.http_sessions)
+                init_json = json.loads(body_raw.decode())
+                self.assertEqual(init_json["result"]["protocolVersion"], "2025-06-18")
+
+                # 3. POST /mcp notifications/initialized (无 id) -> 202 Accepted
+                notif_body = json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}}).encode()
+                notif_resp = await raw_exchange(
+                    f"POST /mcp HTTP/1.1\r\nHost: {host}:{port}\r\nX-API-Key: valid-token\r\n"
+                    f"Mcp-Session-Id: {sid}\r\nContent-Type: application/json\r\nContent-Length: {len(notif_body)}\r\n\r\n".encode() + notif_body
+                )
+                self.assertIn(b"202 Accepted", notif_resp)
+                self.assertIn(b"Connection: close", notif_resp)
+
+                # 4. POST /mcp tools/call with Transfer-Encoding: chunked AND arguments: null (ARTEX Go client behavior)
+                call_body = json.dumps({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {"name": "list_tasks", "arguments": None},
+                }).encode()
+                part1, part2 = call_body[:30], call_body[30:]
+                chunked_payload = (
+                    f"{len(part1):x}\r\n".encode() + part1 + b"\r\n"
+                    + f"{len(part2):x}\r\n".encode() + part2 + b"\r\n"
+                    + b"0\r\n\r\n"
+                )
+                call_resp = await raw_exchange(
+                    f"POST /mcp HTTP/1.1\r\nHost: {host}:{port}\r\nAuthorization: Bearer valid-token\r\n"
+                    f"Mcp-Session-Id: {sid}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n".encode() + chunked_payload
+                )
+                c_head, c_body = call_resp.split(b"\r\n\r\n", 1)
+                self.assertIn(b"200 OK", c_head)
+                call_json = json.loads(c_body.decode())
+                self.assertEqual(call_json["id"], 2)
+                self.assertFalse(call_json["result"]["isError"])
+
+                # 5. Concurrent Streamable HTTP calls on the same session + explicit null optional fields
+                with patch("app.mcp_server.build_enterprise_profile", return_value={"status": "success", "enterprise_info": {"name": "ACME"}}) as mock_ent:
+                    c1_body = json.dumps({
+                        "jsonrpc": "2.0", "id": 21, "method": "tools/call",
+                        "params": {"name": "get_enterprise_profile", "arguments": {"target": "ACME", "category": None, "task_id": None}},
+                    }).encode()
+                    c2_body = json.dumps({
+                        "jsonrpc": "2.0", "id": 22, "method": "tools/call",
+                        "params": {"name": "list_tasks", "arguments": {"keyword": None, "status": None}},
+                    }).encode()
+                    r1, r2 = await asyncio.gather(
+                        raw_exchange(
+                            f"POST /mcp HTTP/1.1\r\nHost: {host}:{port}\r\nAuthorization: Bearer valid-token\r\n"
+                            f"Mcp-Session-Id: {sid}\r\nContent-Type: application/json\r\nContent-Length: {len(c1_body)}\r\n\r\n".encode() + c1_body
+                        ),
+                        raw_exchange(
+                            f"POST /mcp HTTP/1.1\r\nHost: {host}:{port}\r\nAuthorization: Bearer valid-token\r\n"
+                            f"Mcp-Session-Id: {sid}\r\nContent-Type: application/json\r\nContent-Length: {len(c2_body)}\r\n\r\n".encode() + c2_body
+                        ),
+                    )
+                    self.assertIn(b"200 OK", r1)
+                    self.assertIn(b"200 OK", r2)
+                    self.assertFalse(json.loads(r1.split(b"\r\n\r\n", 1)[1])["result"]["isError"])
+                    self.assertFalse(json.loads(r2.split(b"\r\n\r\n", 1)[1])["result"]["isError"])
+                    mock_ent.assert_called_once_with("ACME", "all", 1, 20, "")
+
+                # 6. DELETE /mcp closes session and returns 204 No Content
+                del_resp = await raw_exchange(
+                    f"DELETE /mcp HTTP/1.1\r\nHost: {host}:{port}\r\nAuthorization: Bearer valid-token\r\n"
+                    f"Mcp-Session-Id: {sid}\r\n\r\n".encode()
+                )
+                self.assertIn(b"204 No Content", del_resp)
+                self.assertNotIn(sid, self.server.http_sessions)
+
+                # 7. Using closed session id returns 404
+                stale_body = json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": None}).encode()
+                stale_resp = await raw_exchange(
+                    f"POST /mcp HTTP/1.1\r\nHost: {host}:{port}\r\nAuthorization: Bearer valid-token\r\n"
+                    f"Mcp-Session-Id: {sid}\r\nContent-Type: application/json\r\nContent-Length: {len(stale_body)}\r\n\r\n".encode() + stale_body
+                )
+                self.assertIn(b"404 Not Found", stale_resp)
+
+                # 8. initialize rejected at MAX_PENDING_RPC must not leak a session
+                prev_pending = self.server.pending_count
+                self.server.pending_count = 64
+                try:
+                    busy_resp = await raw_exchange(
+                        f"POST /mcp HTTP/1.1\r\nHost: {host}:{port}\r\nAuthorization: Bearer valid-token\r\n"
+                        f"Content-Type: application/json\r\nContent-Length: {len(init_body)}\r\n\r\n".encode() + init_body
+                    )
+                    self.assertIn(b"429 Too Many Requests", busy_resp)
+                    self.assertEqual(len(self.server.http_sessions), 0)
+                finally:
+                    self.server.pending_count = prev_pending
+            finally:
+                tcp_server.close()
+                await tcp_server.wait_closed()
 
 
     def test_authenticate_token_mcp_key_active(self):

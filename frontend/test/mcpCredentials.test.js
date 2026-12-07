@@ -135,6 +135,54 @@ test('buildClientConfigSnippet generates client-tailored SSE, Claude Code CLI, a
   assert.match(cliStdio, /^claude mcp add -s user arl-next -- python -c /);
   assert.ok(cliStdio.includes('~/tools/arl_mcp.py'));
 
+  const cliHttp = buildClientConfigSnippet({
+    client: 'claude_code',
+    mode: 'http',
+    host: 'https://arl.example.test:5173',
+    token: key,
+  });
+  assert.match(cliHttp, /^claude mcp add -s user --transport http arl-next /);
+  assert.ok(cliHttp.includes('https://arl.example.test:5173/mcp'));
+  assert.ok(cliHttp.includes(`Bearer ${key}`));
+
+  const artexHttp = buildClientConfigSnippet({
+    client: 'artex',
+    mode: 'http',
+    host: 'https://arl.example.test:5173/',
+    token: key,
+  });
+  assert.ok(artexHttp.includes('传输方式 (transport): http'));
+  assert.ok(artexHttp.includes('远程 URL (url): https://arl.example.test:5173/mcp'));
+  assert.ok(artexHttp.includes(`Authorization=Bearer ${key}`));
+  // Ensure no comment line carries '=' that would poison ARTEX parseEnv()
+  for (const line of artexHttp.split('\n')) {
+    if (line.trim().startsWith('#')) assert.equal(line.includes('='), false, line);
+  }
+
+  const artexStdio = buildClientConfigSnippet({
+    client: 'artex',
+    mode: 'stdio',
+    host: 'https://arl.example.test:5173',
+    token: key,
+    scriptPath: '/opt/tools/arl_mcp.py',
+  });
+  assert.ok(artexStdio.includes('传输方式 (transport): stdio'));
+  assert.ok(artexStdio.includes('参数 (args，路径请勿含空格): /opt/tools/arl_mcp.py'));
+  assert.equal(artexStdio.includes('-c '), false);
+  assert.equal(artexStdio.includes('ARL_CA_BUNDLE=/绝对路径/arl.crt'), false);
+  for (const line of artexStdio.split('\n')) {
+    if (line.trim().startsWith('#')) assert.equal(line.includes('='), false, line);
+  }
+
+  const artexStdioSpaces = buildClientConfigSnippet({
+    client: 'artex',
+    mode: 'stdio',
+    host: 'https://arl.example.test:5173',
+    token: key,
+    scriptPath: '/Users/me/My Scripts/arl_mcp.py',
+  });
+  assert.ok(artexStdioSpaces.includes('不含空格'));
+
   const sdkEnv = buildClientConfigSnippet({
     client: 'sdk_env',
     host: 'https://arl.example.test:5173/',
@@ -142,14 +190,20 @@ test('buildClientConfigSnippet generates client-tailored SSE, Claude Code CLI, a
   });
   assert.ok(sdkEnv.includes('ARL_HOST=https://arl.example.test:5173'));
   assert.ok(sdkEnv.includes(`ARL_TOKEN=${key}`));
+  assert.ok(sdkEnv.includes('MCP_HTTP_URL=https://arl.example.test:5173/mcp'));
 });
 
 test('evaluateToolAccess computes effective availability across global switches and key scopes', () => {
   const switches = {
     get_asset_profile: true,
+    get_attack_surface_summary: true,
     get_enterprise_profile: true,
+    list_enterprises: true,
     search_assets: false,
     get_task_status: true,
+    list_tasks: true,
+    list_asset_groups: true,
+    list_policies: true,
     create_scan_task: true,
     stop_scan_task: false,
   };
@@ -158,6 +212,11 @@ test('evaluateToolAccess computes effective availability across global switches 
       .map(item => [item.name, item])
   );
   assert.equal(roMatrix.get_asset_profile.allowed, true);
+  assert.equal(roMatrix.get_attack_surface_summary.allowed, true);
+  assert.equal(roMatrix.list_enterprises.allowed, true);
+  assert.equal(roMatrix.list_tasks.allowed, true);
+  assert.equal(roMatrix.list_asset_groups.allowed, true);
+  assert.equal(roMatrix.list_policies.allowed, true);
   assert.equal(roMatrix.search_assets.reason, 'policy_disabled');
   assert.equal(roMatrix.create_scan_task.reason, 'missing_scope');
   assert.equal(roMatrix.stop_scan_task.reason, 'policy_disabled');
@@ -170,8 +229,8 @@ test('evaluateToolAccess computes effective availability across global switches 
   assert.equal(dispatchMatrix.stop_scan_task.allowed, false);
 
   const roSummary = summarizeToolCapabilities(Object.values(roMatrix));
-  assert.equal(roSummary.readAllowed, 3);
-  assert.equal(roSummary.readTotal, 4);
+  assert.equal(roSummary.readAllowed, 8);
+  assert.equal(roSummary.readTotal, 9);
   assert.equal(roSummary.writeAllowed, 0);
   assert.equal(roSummary.writeTotal, 2);
   assert.equal(roSummary.hasMissingScope, true);
@@ -181,6 +240,7 @@ test('evaluateToolAccess computes effective availability across global switches 
 
 test('extractAuditPivot extracts task_id and asset search routes for one-click drilldown', () => {
   const tid = '670000000000000000000001';
+  const sid = '670000000000000000000021';
   const createPivot = extractAuditPivot({
     tool_name: 'create_scan_task',
     target: 'example.com',
@@ -200,4 +260,52 @@ test('extractAuditPivot extracts task_id and asset search routes for one-click d
     params_summary: '{"query": "shiro", "asset_type": "vuln"}',
   });
   assert.deepEqual(searchVulnPivot.assetRoute, { path: '/asset-search', query: { tab: 'vuln', vul_name: 'shiro' } });
+
+  const scopeSearchPivot = extractAuditPivot({
+    tool_name: 'search_assets',
+    target: sid,
+    params_summary: JSON.stringify({ scope_id: sid, asset_type: 'site' }),
+  });
+  assert.equal(scopeSearchPivot.taskRoute, null);
+  assert.deepEqual(scopeSearchPivot.assetRoute, { path: '/groupAssetsManagement/groupAssetsDetail', query: { scope_id: sid, view: 'asm' } });
+
+  const truncatedScopePivot = extractAuditPivot({
+    tool_name: 'search_assets',
+    target: 'long-query',
+    params_summary: `{"scope_id": "${sid}", "query": "${'a'.repeat(180)}...`,
+  });
+  assert.equal(truncatedScopePivot.taskRoute, null);
+  assert.deepEqual(truncatedScopePivot.assetRoute, { path: '/groupAssetsManagement/groupAssetsDetail', query: { scope_id: sid, view: 'asm' } });
+
+  const listTasksPivot = extractAuditPivot({
+    tool_name: 'list_tasks',
+    target: 'alpha',
+  });
+  assert.deepEqual(listTasksPivot.assetRoute, { path: '/taskList', query: { tab: 'task', target: 'alpha' } });
+
+  const listGroupsPivot = extractAuditPivot({
+    tool_name: 'list_asset_groups',
+    target: 'Core',
+  });
+  assert.deepEqual(listGroupsPivot.assetRoute, { path: '/group', query: { name: 'Core' } });
+
+  const summaryPivot = extractAuditPivot({
+    tool_name: 'get_attack_surface_summary',
+    target: sid,
+    params_summary: JSON.stringify({ scope_id: sid, top_n: 15 }),
+  });
+  assert.deepEqual(summaryPivot.assetRoute, { path: '/groupAssetsManagement/groupAssetsDetail', query: { scope_id: sid, view: 'asm' } });
+
+  const enterprisesPivot = extractAuditPivot({
+    tool_name: 'list_enterprises',
+    target: 'Demo',
+  });
+  assert.deepEqual(enterprisesPivot.assetRoute, { path: '/taskList', query: { tab: 'icp', target: 'Demo' } });
+
+  const serviceSearchPivot = extractAuditPivot({
+    tool_name: 'search_assets',
+    target: 'kibana',
+    params_summary: JSON.stringify({ query: 'kibana', asset_type: 'service' }),
+  });
+  assert.deepEqual(serviceSearchPivot.assetRoute, { path: '/asset-search', query: { tab: 'service', service_name: 'kibana' } });
 });

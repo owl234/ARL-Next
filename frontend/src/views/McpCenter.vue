@@ -258,6 +258,7 @@
           <div class="setup-field-group">
             <span class="field-label">{{ pageText('pages.mcpAccessMode') }}:</span>
             <a-radio-group v-model:value="mcpMode" button-style="solid" size="small" @change="updateConfigPreview">
+              <a-radio-button value="http">{{ pageText('pages.mcpModeStreamableHttp') }}</a-radio-button>
               <a-radio-button value="sse">{{ pageText('pages.mcpModeRemoteSse') }}</a-radio-button>
               <a-radio-button value="stdio">{{ pageText('pages.mcpModeLocalStdio') }}</a-radio-button>
             </a-radio-group>
@@ -375,7 +376,7 @@
 
         <!-- 通道异常或自签证书告警 -->
         <a-alert
-          v-if="mcpMode === 'sse' && overviewData.sse_status === 'offline' && !isCheckingOverview"
+          v-if="(mcpMode === 'http' || mcpMode === 'sse') && overviewData.sse_status === 'offline' && !isCheckingOverview"
           type="warning"
           show-icon
           style="margin-top: 12px;"
@@ -390,7 +391,16 @@
         </a-alert>
 
         <a-alert
-          v-else-if="mcpMode === 'sse' && isIpAccess"
+          v-else-if="(mcpMode === 'http' || mcpMode === 'sse') && isIpAccess && selectedClient === 'artex'"
+          type="info"
+          show-icon
+          style="margin-top: 12px;"
+          :message="pageText('pages.mcpArtexTlsTipTitle')"
+          :description="pageText('pages.mcpArtexTlsTipDesc')"
+        />
+
+        <a-alert
+          v-else-if="(mcpMode === 'http' || mcpMode === 'sse') && isIpAccess"
           type="warning"
           show-icon
           style="margin-top: 12px;"
@@ -421,6 +431,26 @@
         <a-col :xs="24" :lg="14">
           <a-card size="small" :title="pageText('pages.mcpClientSectionTitle')" class="mcp-surface-card mcp-full-height">
             <a-tabs v-model:activeKey="selectedClient" type="card" size="small" class="arl-detail-tabs">
+              <a-tab-pane key="artex" tab="ARTEX">
+                <div class="client-desc">
+                  {{ pageText('pages.mcpArtexGuideDesc') }}
+                </div>
+                <div class="artex-skill-bar">
+                  <span class="field-hint-label">{{ pageText('pages.mcpArtexSkillLabel') }}:</span>
+                  <a-button size="small" :loading="isExportingArtexSkill" @click="handleDownloadArtexSkill('zip')">
+                    <template #icon><DownloadOutlined /></template>
+                    {{ pageText('pages.mcpDownloadArtexSkillZip') }}
+                  </a-button>
+                  <a-button size="small" :loading="isExportingArtexSkill" @click="handleDownloadArtexSkill('md')">
+                    <template #icon><DownloadOutlined /></template>
+                    {{ pageText('pages.mcpDownloadArtexSkillMd') }}
+                  </a-button>
+                  <a-button size="small" type="link" @click="handleCopyArtexSkill">
+                    <template #icon><CopyOutlined /></template>
+                    {{ pageText('pages.mcpCopyArtexSkill') }}
+                  </a-button>
+                </div>
+              </a-tab-pane>
               <a-tab-pane key="cursor" tab="Cursor / Windsurf">
                 <div class="client-desc">
                   {{ pageText('pages.mcpCursorGuideDesc') }} <code>mcp.json</code> / <code>mcp_config.json</code>:
@@ -508,9 +538,14 @@
                     <a-form-item :label="pageText('pages.mcpPlaygroundToolLabel')" style="margin-bottom: 10px;">
                       <a-select v-model:value="playgroundForm.tool">
                         <a-select-option value="get_asset_profile">get_asset_profile</a-select-option>
+                        <a-select-option value="get_attack_surface_summary">get_attack_surface_summary</a-select-option>
                         <a-select-option value="get_enterprise_profile">get_enterprise_profile</a-select-option>
+                        <a-select-option value="list_enterprises">list_enterprises</a-select-option>
                         <a-select-option value="search_assets">search_assets</a-select-option>
                         <a-select-option value="get_task_status">get_task_status</a-select-option>
+                        <a-select-option value="list_tasks">list_tasks</a-select-option>
+                        <a-select-option value="list_asset_groups">list_asset_groups</a-select-option>
+                        <a-select-option value="list_policies">list_policies</a-select-option>
                       </a-select>
                     </a-form-item>
                   </a-col>
@@ -534,10 +569,21 @@
                           <a-select-option value="domain">domain</a-select-option>
                           <a-select-option value="ip">ip</a-select-option>
                           <a-select-option value="vuln">vuln</a-select-option>
+                          <a-select-option value="service">service</a-select-option>
+                          <a-select-option value="fileleak">fileleak</a-select-option>
+                          <a-select-option value="wih">wih</a-select-option>
+                          <a-select-option value="url">url</a-select-option>
+                          <a-select-option value="cert">cert</a-select-option>
+                          <a-select-option value="npoc_service">npoc_service</a-select-option>
                         </a-select>
                       </a-form-item>
                     </a-col>
-                    <a-col :xs="12" :sm="6">
+                    <a-col :xs="6" :sm="3">
+                      <a-form-item label="page" style="margin-bottom: 10px;">
+                        <a-input-number v-model:value="playgroundForm.page" :min="1" :precision="0" style="width: 100%;" />
+                      </a-form-item>
+                    </a-col>
+                    <a-col :xs="6" :sm="3">
                       <a-form-item :label="pageText('pages.mcpPlaygroundLimitLabel')" style="margin-bottom: 10px;">
                         <a-input-number
                           v-model:value="playgroundForm.limit"
@@ -548,10 +594,86 @@
                         />
                       </a-form-item>
                     </a-col>
+                    <a-col :xs="24" :sm="12">
+                      <a-form-item :label="pageText('pages.mcpPlaygroundTaskIdLabel')" style="margin-bottom: 10px;">
+                        <a-input v-model:value="playgroundForm.task_id" allow-clear placeholder="24-hex task_id" />
+                      </a-form-item>
+                    </a-col>
+                    <a-col :xs="24" :sm="12">
+                      <a-form-item :label="pageText('pages.mcpPlaygroundScopeIdLabel')" style="margin-bottom: 10px;">
+                        <a-input v-model:value="playgroundForm.scope_id" allow-clear placeholder="24-hex scope_id" />
+                      </a-form-item>
+                    </a-col>
+                    <a-col v-if="playgroundForm.asset_type === 'site'" :xs="12" :sm="6">
+                      <a-form-item label="finger" style="margin-bottom: 10px;">
+                        <a-input v-model:value="playgroundForm.finger" allow-clear placeholder="Tengine / Spring" />
+                      </a-form-item>
+                    </a-col>
+                    <a-col v-if="['site', 'fileleak', 'url'].includes(playgroundForm.asset_type)" :xs="12" :sm="6">
+                      <a-form-item label="status_code" style="margin-bottom: 10px;">
+                        <a-input-number v-model:value="playgroundForm.status_code" :min="100" :max="599" :precision="0" placeholder="200" style="width: 100%;" />
+                      </a-form-item>
+                    </a-col>
+                    <a-col v-if="['ip', 'service', 'cert', 'npoc_service'].includes(playgroundForm.asset_type)" :xs="12" :sm="6">
+                      <a-form-item label="port" style="margin-bottom: 10px;">
+                        <a-input-number v-model:value="playgroundForm.port" :min="1" :max="65535" :precision="0" placeholder="5601" style="width: 100%;" />
+                      </a-form-item>
+                    </a-col>
+                    <a-col v-if="['ip', 'service', 'npoc_service'].includes(playgroundForm.asset_type)" :xs="12" :sm="6">
+                      <a-form-item label="service_name" style="margin-bottom: 10px;">
+                        <a-input v-model:value="playgroundForm.service_name" allow-clear placeholder="ssh / mysql" />
+                      </a-form-item>
+                    </a-col>
+                    <a-col v-if="['wih', 'domain'].includes(playgroundForm.asset_type)" :xs="12" :sm="6">
+                      <a-form-item label="record_type" style="margin-bottom: 10px;">
+                        <a-input v-model:value="playgroundForm.record_type" allow-clear placeholder="password / A" />
+                      </a-form-item>
+                    </a-col>
+                  </template>
+                  <template v-else-if="playgroundForm.tool === 'get_attack_surface_summary'">
+                    <a-col :xs="12" :sm="4">
+                      <a-form-item label="top_n" style="margin-bottom: 10px;">
+                        <a-input-number v-model:value="playgroundForm.top_n" :min="1" :max="50" :precision="0" style="width: 100%;" />
+                      </a-form-item>
+                    </a-col>
+                    <a-col :xs="24" :sm="10">
+                      <a-form-item :label="pageText('pages.mcpPlaygroundScopeIdLabel')" style="margin-bottom: 10px;">
+                        <a-input v-model:value="playgroundForm.scope_id" allow-clear placeholder="24-hex scope_id" />
+                      </a-form-item>
+                    </a-col>
+                    <a-col :xs="24" :sm="10">
+                      <a-form-item :label="pageText('pages.mcpPlaygroundTaskIdLabel')" style="margin-bottom: 10px;">
+                        <a-input v-model:value="playgroundForm.task_id" allow-clear placeholder="24-hex task_id" />
+                      </a-form-item>
+                    </a-col>
                   </template>
                   <a-col v-else-if="playgroundForm.tool === 'get_asset_profile'" :xs="24" :sm="12">
                     <a-form-item :label="pageText('pages.mcpPlaygroundTaskIdLabel')" style="margin-bottom: 10px;">
                       <a-input v-model:value="playgroundForm.task_id" allow-clear placeholder="24-hex" />
+                    </a-form-item>
+                  </a-col>
+                  <a-col v-else-if="playgroundForm.tool === 'list_tasks' || playgroundForm.tool === 'list_enterprises'" :xs="24" :sm="12">
+                    <a-form-item :label="pageText('pages.mcpPlaygroundTaskStatusLabel')" style="margin-bottom: 10px;">
+                      <a-select v-model:value="playgroundForm.task_status">
+                        <a-select-option value="all">all</a-select-option>
+                        <a-select-option value="active">active</a-select-option>
+                        <a-select-option value="running">running</a-select-option>
+                        <a-select-option value="waiting">waiting</a-select-option>
+                        <a-select-option value="done">done</a-select-option>
+                        <a-select-option value="stop">stop</a-select-option>
+                        <a-select-option value="error">error</a-select-option>
+                        <a-select-option value="abnormal">abnormal</a-select-option>
+                      </a-select>
+                    </a-form-item>
+                  </a-col>
+                  <a-col v-else-if="playgroundForm.tool === 'list_asset_groups'" :xs="24" :sm="12">
+                    <a-form-item :label="pageText('pages.mcpPlaygroundScopeTypeLabel')" style="margin-bottom: 10px;">
+                      <a-select v-model:value="playgroundForm.scope_type">
+                        <a-select-option value="all">all</a-select-option>
+                        <a-select-option value="domain">domain</a-select-option>
+                        <a-select-option value="ip">ip</a-select-option>
+                        <a-select-option value="mixed">mixed</a-select-option>
+                      </a-select>
                     </a-form-item>
                   </a-col>
                 </a-row>
@@ -559,7 +681,7 @@
                 <div class="playground-run-row">
                   <a-input
                     v-model:value="playgroundForm.target"
-                    :placeholder="playgroundForm.tool === 'get_task_status' ? '24-hex task_id' : pageText('pages.mcpPlaygroundTargetPlaceholder')"
+                    :placeholder="playgroundTargetPlaceholder"
                     allow-clear
                     @pressEnter="runPlaygroundTest"
                   />
@@ -1330,7 +1452,10 @@ import {
   UndoOutlined,
   CheckOutlined,
   PlayCircleOutlined,
-  GlobalOutlined
+  GlobalOutlined,
+  UnorderedListOutlined,
+  AppstoreOutlined,
+  ControlOutlined
 } from '@ant-design/icons-vue';
 import request from '@/utils/request';
 import { copyText } from '@/utils/clipboard';
@@ -1375,14 +1500,15 @@ const hostname = window.location.hostname;
 const isIpAccess = ref(/^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(hostname) || hostname === 'localhost' || hostname === '127.0.0.1');
 
 // 2. 接入与联调 (Tab: setup)
-const mcpMode = ref(isIpAccess.value ? 'stdio' : 'sse');
+const mcpMode = ref(isIpAccess.value ? 'stdio' : 'http');
 const showCertGuide = ref(false);
 const selectedKeyId = ref('current_session');
 const keySecrets = reactive({});
-const selectedClient = ref('cursor');
+const selectedClient = ref('artex');
 const stdioScriptPath = ref('~/Downloads/arl_mcp.py');
 const stdioPythonBin = ref('python3');
 const isDownloadingScript = ref(false);
+const isExportingArtexSkill = ref(false);
 const promptDrawerVisible = ref(false);
 
 const switchToStdioMode = () => {
@@ -1398,12 +1524,35 @@ const playgroundForm = reactive({
   tool: 'get_asset_profile',
   target: '',
   task_id: '',
+  scope_id: '',
   category: 'all',
   asset_type: 'site',
+  task_status: 'all',
+  scope_type: 'all',
+  finger: '',
+  status_code: null,
+  port: null,
+  service_name: '',
+  record_type: '',
+  page: 1,
+  top_n: 15,
   limit: 10
 });
 const isPlaygroundRunning = ref(false);
 const playgroundResult = ref(null);
+const playgroundTargetPlaceholder = computed(() => {
+  if (playgroundForm.tool === 'get_task_status') return '24-hex task_id';
+  if (playgroundForm.tool === 'get_attack_surface_summary') {
+    return pageText('pages.mcpPlaygroundSummaryTargetPlaceholder');
+  }
+  if (['list_tasks', 'list_asset_groups', 'list_policies', 'list_enterprises'].includes(playgroundForm.tool)) {
+    return pageText('pages.mcpPlaygroundOptionalKeywordPlaceholder');
+  }
+  if (playgroundForm.tool === 'search_assets') {
+    return pageText('pages.mcpPlaygroundSearchTargetPlaceholder');
+  }
+  return pageText('pages.mcpPlaygroundTargetPlaceholder');
+});
 
 // 3. 密钥管理 (Tab: keys)
 const keySearchKeyword = ref('');
@@ -1444,7 +1593,8 @@ const overviewData = reactive({
   error_calls_24h: 0,
   service_status: 'running',
   sse_status: 'offline',
-  sse_sessions: 0
+  sse_sessions: 0,
+  http_sessions: 0
 });
 
 const activeMetricFilter = ref('');
@@ -1483,7 +1633,12 @@ const toolSwitches = reactive({
   get_asset_profile: true,
   get_enterprise_profile: true,
   search_assets: true,
+  get_attack_surface_summary: true,
+  list_enterprises: true,
   get_task_status: true,
+  list_tasks: true,
+  list_asset_groups: true,
+  list_policies: true,
   create_scan_task: false,
   stop_scan_task: false
 });
@@ -1494,9 +1649,14 @@ const policyForm = reactive({
 
 const toolSwitchConfigs = computed(() => [
   { key: 'get_asset_profile', desc: pageText('pages.mcpToolDescProfile'), isDangerous: false },
+  { key: 'get_attack_surface_summary', desc: pageText('pages.mcpToolDescAttackSurfaceSummary'), isDangerous: false },
   { key: 'get_enterprise_profile', desc: pageText('pages.mcpToolDescEnterprise'), isDangerous: false },
+  { key: 'list_enterprises', desc: pageText('pages.mcpToolDescListEnterprises'), isDangerous: false },
   { key: 'search_assets', desc: pageText('pages.mcpToolDescSearch'), isDangerous: false },
   { key: 'get_task_status', desc: pageText('pages.mcpToolDescTask'), isDangerous: false },
+  { key: 'list_tasks', desc: pageText('pages.mcpToolDescListTasks'), isDangerous: false },
+  { key: 'list_asset_groups', desc: pageText('pages.mcpToolDescListAssetGroups'), isDangerous: false },
+  { key: 'list_policies', desc: pageText('pages.mcpToolDescListPolicies'), isDangerous: false },
   { key: 'create_scan_task', desc: pageText('pages.mcpToolDescCreate'), isDangerous: true },
   { key: 'stop_scan_task', desc: pageText('pages.mcpToolDescStop'), isDangerous: true }
 ]);
@@ -1519,7 +1679,10 @@ const healthLabelText = computed(() => {
 const healthTooltipText = computed(() => {
   if (isCheckingOverview.value) return pageText('pages.mcpHealthChecking');
   return overviewData.sse_status === 'online'
-    ? pageText('pages.mcpHealthAllOnlineTip', { sessions: overviewData.sse_sessions || 0 })
+    ? pageText('pages.mcpHealthAllOnlineTip', {
+      httpSessions: overviewData.http_sessions || 0,
+      sessions: overviewData.sse_sessions || 0
+    })
     : pageText('pages.mcpHealthRestOnlyTip');
 });
 
@@ -1561,18 +1724,19 @@ const configSnippet = computed(() => {
   const scriptPathArg = typeof stdioScriptPath !== 'undefined' && stdioScriptPath.value ? stdioScriptPath.value : undefined;
   const pyArg = typeof stdioPythonBin !== 'undefined' && stdioPythonBin.value ? stdioPythonBin.value : undefined;
 
-  if (mcpMode.value === 'sse') {
-    const sseConfig = {
+  if (mcpMode.value === 'http' || mcpMode.value === 'sse') {
+    const endpointPath = mcpMode.value === 'http' ? '/mcp' : '/mcp/sse';
+    const remoteConfig = {
       mcpServers: {
         'arl-next': {
-          url: `${host}/mcp/sse`,
+          url: `${host}${endpointPath}`,
           headers: {
             Authorization: `Bearer ${token}`
           }
         }
       }
     };
-    return JSON.stringify(sseConfig, null, 2);
+    return JSON.stringify(remoteConfig, null, 2);
   }
   const stdioConfig = {
     mcpServers: {
@@ -1628,9 +1792,14 @@ const isScopeDenied = (errMsg = '') => {
 const getToolMeta = (toolName) => {
   const metaMap = {
     get_asset_profile: { icon: AimOutlined, color: 'cyan', desc: pageText('pages.mcpToolDescProfile') },
+    get_attack_surface_summary: { icon: DashboardOutlined, color: 'cyan', desc: pageText('pages.mcpToolDescAttackSurfaceSummary') },
     get_enterprise_profile: { icon: BankOutlined, color: 'purple', desc: pageText('pages.mcpToolDescEnterprise') },
+    list_enterprises: { icon: BankOutlined, color: 'purple', desc: pageText('pages.mcpToolDescListEnterprises') },
     search_assets: { icon: SearchOutlined, color: 'blue', desc: pageText('pages.mcpToolDescSearch') },
     get_task_status: { icon: DashboardOutlined, color: 'geekblue', desc: pageText('pages.mcpToolDescTask') },
+    list_tasks: { icon: UnorderedListOutlined, color: 'blue', desc: pageText('pages.mcpToolDescListTasks') },
+    list_asset_groups: { icon: AppstoreOutlined, color: 'cyan', desc: pageText('pages.mcpToolDescListAssetGroups') },
+    list_policies: { icon: ControlOutlined, color: 'geekblue', desc: pageText('pages.mcpToolDescListPolicies') },
     create_scan_task: { icon: ThunderboltOutlined, color: 'orange', desc: pageText('pages.mcpToolDescCreate') },
     stop_scan_task: { icon: StopOutlined, color: 'red', desc: pageText('pages.mcpToolDescStop') }
   };
@@ -2048,8 +2217,19 @@ const runPlaygroundTest = async () => {
   }
   const targetVal = playgroundForm.target.trim();
   const taskIdVal = playgroundForm.task_id.trim();
-  if (!targetVal && !(playgroundForm.tool === 'get_enterprise_profile' && taskIdVal)) {
-    message.warning(pageText('pages.mcpPlaygroundTargetPlaceholder'));
+  const scopeIdVal = playgroundForm.scope_id.trim();
+  const fingerVal = playgroundForm.finger.trim();
+  const serviceNameVal = playgroundForm.service_name.trim();
+  const recordTypeVal = playgroundForm.record_type.trim();
+  const hasStatusCode = playgroundForm.status_code !== null && playgroundForm.status_code !== '' && playgroundForm.status_code !== undefined;
+  const hasPort = playgroundForm.port !== null && playgroundForm.port !== '' && playgroundForm.port !== undefined;
+  const isDiscoveryTool = ['list_tasks', 'list_asset_groups', 'list_policies', 'list_enterprises'].includes(playgroundForm.tool);
+  const searchHasFilter = playgroundForm.tool === 'search_assets' && Boolean(
+    targetVal || taskIdVal || scopeIdVal || fingerVal || serviceNameVal || recordTypeVal || hasStatusCode || hasPort
+  );
+  const summaryHasFilter = playgroundForm.tool === 'get_attack_surface_summary' && Boolean(scopeIdVal || taskIdVal || targetVal);
+  if (!isDiscoveryTool && !searchHasFilter && !summaryHasFilter && !targetVal && !(playgroundForm.tool === 'get_enterprise_profile' && taskIdVal)) {
+    message.warning(playgroundTargetPlaceholder.value);
     return;
   }
 
@@ -2058,20 +2238,63 @@ const runPlaygroundTest = async () => {
   if (playgroundForm.tool === 'get_asset_profile') {
     query.set('target', targetVal);
     if (taskIdVal) query.set('task_id', taskIdVal);
+  } else if (playgroundForm.tool === 'get_attack_surface_summary') {
+    endpoint = '/api/mcp/attack_surface_summary';
+    if (scopeIdVal) query.set('scope_id', scopeIdVal);
+    else if (taskIdVal) query.set('task_id', taskIdVal);
+    else if (targetVal) query.set('scope_id', targetVal);
+    query.set('top_n', String(Math.min(50, Math.max(1, Math.trunc(Number(playgroundForm.top_n) || 15)))));
   } else if (playgroundForm.tool === 'get_enterprise_profile') {
     endpoint = '/api/mcp/enterprise_profile';
     if (targetVal) query.set('target', targetVal);
     if (taskIdVal) query.set('task_id', taskIdVal);
     query.set('category', playgroundForm.category || 'all');
+  } else if (playgroundForm.tool === 'list_enterprises') {
+    endpoint = '/api/mcp/enterprises';
+    if (targetVal) query.set('keyword', targetVal);
+    if (playgroundForm.task_status && playgroundForm.task_status !== 'all') {
+      query.set('status', playgroundForm.task_status);
+    }
+    query.set('page', '1');
+    query.set('size', '20');
   } else if (playgroundForm.tool === 'search_assets') {
     endpoint = '/api/mcp/search_assets';
-    query.set('query', targetVal);
+    if (targetVal) query.set('query', targetVal);
+    if (taskIdVal) query.set('task_id', taskIdVal);
+    if (scopeIdVal) query.set('scope_id', scopeIdVal);
+    if (fingerVal) query.set('finger', fingerVal);
+    if (hasStatusCode) query.set('status_code', String(Math.trunc(Number(playgroundForm.status_code))));
+    if (hasPort) query.set('port', String(Math.trunc(Number(playgroundForm.port))));
+    if (serviceNameVal) query.set('service_name', serviceNameVal);
+    if (recordTypeVal) query.set('record_type', recordTypeVal);
     query.set('asset_type', playgroundForm.asset_type || 'site');
+    query.set('page', String(Math.max(1, Math.trunc(Number(playgroundForm.page) || 1))));
     const playgroundLimit = Math.min(effectiveMaxSearchLimit.value, Math.max(1, Math.trunc(Number(playgroundForm.limit) || 10)));
     query.set('limit', String(playgroundLimit));
   } else if (playgroundForm.tool === 'get_task_status') {
     endpoint = '/api/mcp/task_status';
     query.set('task_id', targetVal);
+  } else if (playgroundForm.tool === 'list_tasks') {
+    endpoint = '/api/mcp/tasks';
+    if (targetVal) query.set('keyword', targetVal);
+    if (playgroundForm.task_status && playgroundForm.task_status !== 'all') {
+      query.set('status', playgroundForm.task_status);
+    }
+    query.set('page', '1');
+    query.set('size', '20');
+  } else if (playgroundForm.tool === 'list_asset_groups') {
+    endpoint = '/api/mcp/asset_groups';
+    if (targetVal) query.set('keyword', targetVal);
+    if (playgroundForm.scope_type && playgroundForm.scope_type !== 'all') {
+      query.set('scope_type', playgroundForm.scope_type);
+    }
+    query.set('page', '1');
+    query.set('size', '20');
+  } else if (playgroundForm.tool === 'list_policies') {
+    endpoint = '/api/mcp/policies';
+    if (targetVal) query.set('keyword', targetVal);
+    query.set('page', '1');
+    query.set('size', '20');
   }
 
   isPlaygroundRunning.value = true;
@@ -2174,9 +2397,14 @@ const resetPolicyChanges = () => {
 const applyPolicyPreset = (mode) => {
   const enableDispatch = mode === 'full';
   toolSwitches.get_asset_profile = true;
+  toolSwitches.get_attack_surface_summary = true;
   toolSwitches.get_enterprise_profile = true;
+  toolSwitches.list_enterprises = true;
   toolSwitches.search_assets = true;
   toolSwitches.get_task_status = true;
+  toolSwitches.list_tasks = true;
+  toolSwitches.list_asset_groups = true;
+  toolSwitches.list_policies = true;
   toolSwitches.create_scan_task = enableDispatch;
   toolSwitches.stop_scan_task = enableDispatch;
 };
@@ -2284,6 +2512,57 @@ const handleDownloadScript = async () => {
     message.error(pageText('pages.failed'));
   } finally {
     isDownloadingScript.value = false;
+  }
+};
+
+const handleDownloadArtexSkill = async (format = 'zip') => {
+  isExportingArtexSkill.value = true;
+  try {
+    const token = localStorage.getItem('token') || '';
+    const isZip = format === 'zip';
+    let res = await fetch(`/api/mcp/export_artex_skill?format=${isZip ? 'zip' : 'md'}`, {
+      headers: { Token: token }
+    });
+    if (!res.ok && !isZip) {
+      res = await fetch('/mcp/artex-skill/SKILL.md');
+    }
+    if (!res.ok) {
+      message.error(pageText('pages.failed'));
+      return;
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = isZip ? 'arl-next-mcp.zip' : 'SKILL.md';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    message.success(pageText('pages.exportSuccess'));
+  } catch (e) {
+    message.error(pageText('pages.failed'));
+  } finally {
+    isExportingArtexSkill.value = false;
+  }
+};
+
+const handleCopyArtexSkill = async () => {
+  try {
+    const token = localStorage.getItem('token') || '';
+    let res = await fetch('/api/mcp/export_artex_skill?format=md', {
+      headers: { Token: token }
+    });
+    if (!res.ok) {
+      res = await fetch('/mcp/artex-skill/SKILL.md');
+    }
+    if (!res.ok) {
+      message.error(pageText('pages.failed'));
+      return;
+    }
+    const text = await res.text();
+    const ok = await copyText(text);
+    if (ok) message.success(pageText('pages.copySuccess'));
+  } catch (e) {
+    message.error(pageText('pages.failed'));
   }
 };
 
@@ -2538,7 +2817,8 @@ onUnmounted(() => {
   color: var(--arl-text-secondary);
 }
 
-.stdio-options-bar {
+.stdio-options-bar,
+.artex-skill-bar {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
