@@ -21,6 +21,7 @@ def dispatch(monkeypatch):
         monkeypatch.setitem(sys.modules, 'app.config', cfg)
         load_source(monkeypatch, 'app.helpers.policy', 'app/helpers/policy.py')
         load_source(monkeypatch, 'app.mcp_asset', 'app/mcp_asset.py')
+        load_source(monkeypatch, 'app.mcp_scopesentry', 'app/mcp_scopesentry.py')
         load_source(monkeypatch, 'app.mcp_security', 'app/mcp_security.py')
         mcp = load_source(monkeypatch, 'app.mcp_server', 'app/mcp_server.py')
         fixture.server = mcp.MCPServer()

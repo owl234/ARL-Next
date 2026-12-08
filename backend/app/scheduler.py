@@ -622,7 +622,7 @@ def cleanup_zombie_tasks(
         PLACEHOLDER_CELERY_ID,
         build_recovery_dispatch,
         claim_and_dispatch_task,
-        collect_worker_in_flight_ids,
+        collect_worker_inspect_snapshot,
         evaluate_queue_group,
         get_max_recovery_attempts,
         infer_target_queue,
@@ -664,9 +664,11 @@ def cleanup_zombie_tasks(
         responding_workers = set()
         try:
             inspector = celery_app.control.inspect(timeout=5.0) if celery_app else None
-            active_celery_ids, reserved_celery_ids, responding_workers, _ = collect_worker_in_flight_ids(
-                inspector, logger=logger
-            )
+            snap = collect_worker_inspect_snapshot(inspector, logger=logger)
+            active_celery_ids = snap["active_ids"]
+            reserved_celery_ids = snap["reserved_ids"]
+            # 运行中任务已离开 waiting，同代际快收敛以 active() 响应为准（in_flight_ids 仍含 reserved_ids 兜底保护）
+            responding_workers = snap["active_workers"]
             logger.info(
                 f"Celery inspect found {len(active_celery_ids)} active, {len(reserved_celery_ids)} reserved tasks "
                 f"across {len(responding_workers)} responding workers (queue_probe={queue_probe_status})"
@@ -926,10 +928,12 @@ def reconcile_orphan_waiting_tasks(
         build_recovery_dispatch,
         claim_and_dispatch_task,
         collect_worker_in_flight_ids,
+        count_responding_workers_for_queue,
         evaluate_queue_group,
         get_waiting_requeue_grace_seconds,
         infer_target_queue,
         probe_broker_queues,
+        queue_group_for_target,
     )
 
     waiting_docs = []
@@ -949,6 +953,12 @@ def reconcile_orphan_waiting_tasks(
         probe_status = _snapshot.get("queue_probe_status")
         active_ids = set(_snapshot.get("active_ids") or ())
         reserved_ids = set(_snapshot.get("reserved_ids") or ())
+        raw_workers = (
+            _snapshot.get("verified_workers")
+            if "verified_workers" in _snapshot
+            else _snapshot.get("responding_workers")
+        )
+        responding_workers = set(raw_workers or ())
         inspect_ok = bool(_snapshot.get("inspect_ok"))
     else:
         queue_stats, probe_status = probe_broker_queues(celery_app, logger=logger)
@@ -956,7 +966,9 @@ def reconcile_orphan_waiting_tasks(
             return 0
         try:
             inspector = celery_app.control.inspect(timeout=5.0) if celery_app else None
-            active_ids, reserved_ids, _, inspect_ok = collect_worker_in_flight_ids(inspector, logger=logger)
+            active_ids, reserved_ids, responding_workers, inspect_ok = collect_worker_in_flight_ids(
+                inspector, logger=logger
+            )
         except Exception as exc:
             logger.warning(f"reconcile_orphan_waiting_tasks inspect failed: {exc}")
             return 0
@@ -990,6 +1002,24 @@ def reconcile_orphan_waiting_tasks(
         target_queue = infer_target_queue(doc, collection=col_name)
         qinfo = evaluate_queue_group(queue_stats, target_queue)
         if not (qinfo["known"] and qinfo["consuming"] > 0 and qinfo["ready"] == 0):
+            continue
+
+        # 必须确认目标队列组内全部在线消费者均同时响应了 active() 与 reserved()，
+        # 否则已 prefetch (unacknowledged) 的工单不在 ready 中，可能被误判为孤儿重复入队。
+        missing_worker_queue = None
+        for gq in queue_group_for_target(target_queue):
+            gq_consuming = queue_stats[gq]["consuming"]
+            if gq_consuming > 0:
+                matched_workers = count_responding_workers_for_queue(responding_workers, gq)
+                if matched_workers < gq_consuming:
+                    missing_worker_queue = (gq, matched_workers, gq_consuming)
+                    break
+        if missing_worker_queue is not None:
+            gq, matched_workers, gq_consuming = missing_worker_queue
+            logger.debug(
+                f"Deferring waiting task {col_name}/{task_id} on queue '{target_queue}' "
+                f"(group member '{gq}': responding_workers={matched_workers} < consuming={gq_consuming})"
+            )
             continue
 
         ref_ts = _get_waiting_reference_timestamp(doc)
@@ -1054,7 +1084,7 @@ def reconcile_task_queues(window_seconds=1800, waiting_grace_seconds=None, max_r
     """
     from app.helpers.task_recovery import (
         TERMINAL_TASK_STATUSES,
-        collect_worker_in_flight_ids,
+        collect_worker_inspect_snapshot,
         probe_broker_queues,
     )
 
@@ -1081,12 +1111,16 @@ def reconcile_task_queues(window_seconds=1800, waiting_grace_seconds=None, max_r
     active_ids = set()
     reserved_ids = set()
     responding_workers = set()
+    verified_workers = set()
     inspect_ok = False
     try:
         inspector = celery_app.control.inspect(timeout=5.0) if celery_app else None
-        active_ids, reserved_ids, responding_workers, inspect_ok = collect_worker_in_flight_ids(
-            inspector, logger=logger
-        )
+        snap = collect_worker_inspect_snapshot(inspector, logger=logger)
+        active_ids = snap["active_ids"]
+        reserved_ids = snap["reserved_ids"]
+        responding_workers = snap["active_workers"]
+        verified_workers = snap["verified_workers"]
+        inspect_ok = snap["inspect_ok"]
     except Exception as exc:
         logger.warning(f"reconcile_task_queues inspect failed: {exc}")
 
@@ -1096,6 +1130,7 @@ def reconcile_task_queues(window_seconds=1800, waiting_grace_seconds=None, max_r
         "active_ids": active_ids,
         "reserved_ids": reserved_ids,
         "responding_workers": responding_workers,
+        "verified_workers": verified_workers,
         "inspect_ok": inspect_ok,
     }
 

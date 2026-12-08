@@ -13,8 +13,10 @@ import functools
 import hmac
 import json
 import logging
+import math
 import os
 import secrets
+import signal
 import sys
 import time
 import urllib.parse
@@ -64,6 +66,7 @@ except ImportError:
 from app.mcp_scopesentry import (
     SCOPESENTRY_COMPAT_TOOL_NAMES,
     SCOPESENTRY_TOOL_DEFINITIONS,
+    SCOPESENTRY_TOOL_SWITCH_MAP,
     dispatch_scopesentry_tool,
 )
 from app.mcp_security import (
@@ -114,6 +117,7 @@ class MCPSession:
         self.created_at = time.time()
         self.last_active = time.time()
         self.is_closed = False
+        self._closed_event: asyncio.Event = asyncio.Event()
         self.pending: set[asyncio.Task] = set()
         self.pending_count = 0
 
@@ -122,6 +126,7 @@ class MCPSession:
 
     def close(self):
         self.is_closed = True
+        self._closed_event.set()
 
 
 class MCPServer:
@@ -133,6 +138,7 @@ class MCPServer:
         self.http_sessions: Dict[str, MCPSession] = {}
         self.server: Optional[asyncio.AbstractServer] = None
         self.pending: set[asyncio.Task] = set()
+        self._inflight_http_tasks: set[asyncio.Task] = set()
         self.pending_count = 0
         self._audit_tasks: set[asyncio.Task] = set()
         self._dispatch_enabled = os.environ.get("ARL_MCP_ENABLE_DISPATCH", "").strip().lower() in ("true", "1", "yes")
@@ -165,8 +171,11 @@ class MCPServer:
 
     async def flush_audit_logs(self):
         """等待所有在途异步审计日志落盘完成（优雅停机与单测使用）。"""
-        if self._audit_tasks:
-            await asyncio.gather(*list(self._audit_tasks), return_exceptions=True)
+        while True:
+            pending = [t for t in list(self._audit_tasks) if not t.done()]
+            if not pending:
+                break
+            await asyncio.gather(*pending, return_exceptions=True)
 
     def _prune_http_sessions(self):
         """惰性清理已关闭或空闲超时的 Streamable HTTP 会话，避免长期连接堆积耗尽配额。"""
@@ -180,13 +189,28 @@ class MCPServer:
             if sess:
                 sess.close()
 
+    @staticmethod
+    def _authorize_scopesentry_tool(user_info: dict, name, policy: dict):
+        if not isinstance(name, str) or name not in SCOPESENTRY_COMPAT_TOOL_NAMES:
+            raise MCPRequestError(f"Tool '{name}' not found", 404)
+        if "asset:read" not in user_info.get("scopes", ["asset:read"]):
+            raise MCPRequestError("Permission denied: key lacks 'asset:read' scope", 403)
+        mapped_switch = SCOPESENTRY_TOOL_SWITCH_MAP.get(name)
+        if not mapped_switch or not policy["tool_switches"].get(mapped_switch):
+            raise MCPRequestError(f"Tool '{name}' is currently disabled in system settings", 403)
+
     def get_supported_tools(self, user_info=None, *, flavor: str = "standard") -> list:
         user_info = user_info or {'scopes': ['asset:read', 'task:dispatch']}
-        if flavor == "scopesentry":
-            if 'asset:read' not in user_info.get('scopes', ['asset:read']):
-                return []
-            return list(SCOPESENTRY_TOOL_DEFINITIONS)
         policy = load_mcp_policy(self._dispatch_enabled)
+        if flavor == "scopesentry":
+            tools = []
+            for tool in SCOPESENTRY_TOOL_DEFINITIONS:
+                try:
+                    self._authorize_scopesentry_tool(user_info, tool['name'], policy)
+                except MCPRequestError:
+                    continue
+                tools.append(tool)
+            return tools
         tools = []
         for tool in build_mcp_tool_definitions(policy['max_search_limit']):
             try:
@@ -205,6 +229,46 @@ class MCPServer:
         if val is None:
             return default
         return str(val).strip()
+
+    @classmethod
+    def _extract_audit_meta(cls, raw_tool_name, args, *, flavor: str = "standard") -> Tuple[str, str]:
+        """统一生成审计 tool_name（含 scopesentry: 前缀）与 target，避免 200/403/429 分支漂移。"""
+        safe_args = args if isinstance(args, dict) else {}
+        name_str = raw_tool_name if isinstance(raw_tool_name, str) else ""
+        if flavor == "scopesentry":
+            audit_tool_name = f"scopesentry:{name_str}" if name_str else "scopesentry:unknown"
+            flt = safe_args.get("filter") if isinstance(safe_args.get("filter"), dict) else {}
+            flt_target = ""
+            for fk in ("project", "task"):
+                fv = flt.get(fk)
+                if isinstance(fv, list) and fv:
+                    first = next((str(item).strip() for item in fv if item is not None and str(item).strip()), "")
+                    if first:
+                        flt_target = first
+                        break
+                elif isinstance(fv, str) and fv.strip():
+                    flt_target = fv.strip()
+                    break
+            target = (
+                cls._opt_str(safe_args, "id")
+                or flt_target
+                or cls._opt_str(safe_args, "search")
+                or cls._opt_str(safe_args, "asset_type")
+            )
+            return audit_tool_name, target
+        target = (
+            cls._opt_str(safe_args, "target")
+            or cls._opt_str(safe_args, "query")
+            or cls._opt_str(safe_args, "task_id")
+            or cls._opt_str(safe_args, "scope_id")
+            or cls._opt_str(safe_args, "keyword")
+            or cls._opt_str(safe_args, "finger")
+            or cls._opt_str(safe_args, "service_name")
+            or cls._opt_str(safe_args, "record_type")
+            or cls._opt_str(safe_args, "port")
+            or cls._opt_str(safe_args, "name")
+        )
+        return name_str, target
 
     def _extract_token_from_request(self, headers: dict, query_params: dict) -> str:
         """优先提取 Header（非 Basic Authorization > Token > X-API-Key），兜底提取 Query 参数"""
@@ -296,6 +360,9 @@ class MCPServer:
         """校验并规范化 JSON-RPC 请求，容忍 Go/ARTEX 客户端在无参调用时发送 null 的 params/arguments。"""
         if not isinstance(req_json, dict):
             return None, False
+        raw_method = req_json.get("method")
+        if isinstance(raw_method, str):
+            req_json["method"] = raw_method.strip()
         raw_params = req_json.get("params")
         if raw_params is None:
             req_json["params"] = {}
@@ -327,19 +394,7 @@ class MCPServer:
         """异步执行指定 Tool 并返回 (结果对象, is_error)，并记录审计日志"""
         start_time = time.time()
         args = args if isinstance(args, dict) else {}
-        audit_tool_name = name if isinstance(name, str) else ""
-        target = (
-            self._opt_str(args, "target")
-            or self._opt_str(args, "query")
-            or self._opt_str(args, "task_id")
-            or self._opt_str(args, "scope_id")
-            or self._opt_str(args, "keyword")
-            or self._opt_str(args, "finger")
-            or self._opt_str(args, "service_name")
-            or self._opt_str(args, "record_type")
-            or self._opt_str(args, "port")
-            or self._opt_str(args, "name")
-        )
+        audit_tool_name, target = self._extract_audit_meta(name, args, flavor="standard")
         result, is_err = {}, False
         audit_call = True
 
@@ -490,23 +545,7 @@ class MCPServer:
         """执行 ScopeSentry 兼容只读资产同步工具，并复用统一权限校验、限流配额与审计日志。"""
         start_time = time.time()
         args = args if isinstance(args, dict) else {}
-        audit_tool_name = f"scopesentry:{name}" if isinstance(name, str) and name else "scopesentry:unknown"
-        flt = args.get("filter") if isinstance(args.get("filter"), dict) else {}
-        flt_target = ""
-        for fk in ("project", "task"):
-            fv = flt.get(fk)
-            if isinstance(fv, list) and fv:
-                flt_target = str(fv[0]).strip()
-                break
-            if isinstance(fv, str) and fv.strip():
-                flt_target = fv.strip()
-                break
-        target = (
-            self._opt_str(args, "id")
-            or flt_target
-            or self._opt_str(args, "search")
-            or self._opt_str(args, "asset_type")
-        )
+        audit_tool_name, target = self._extract_audit_meta(name, args, flavor="scopesentry")
         result, is_err = {}, False
         audit_call = True
         try:
@@ -514,10 +553,7 @@ class MCPServer:
                 policy = await self._run_blocking(load_mcp_policy, self._dispatch_enabled)
             if not quota_checked:
                 await self._run_blocking(consume_mcp_quota, user_info, policy)
-            if not isinstance(name, str) or name not in SCOPESENTRY_COMPAT_TOOL_NAMES:
-                raise MCPRequestError(f"Tool '{name}' not found", 404)
-            if "asset:read" not in user_info.get("scopes", ["asset:read"]):
-                raise MCPRequestError("Permission denied: key lacks 'asset:read' scope", 403)
+            self._authorize_scopesentry_tool(user_info, name, policy)
             result, is_err = await self._run_blocking(dispatch_scopesentry_tool, name, args)
             return result, is_err
         except MCPRequestError as e:
@@ -683,6 +719,7 @@ class MCPServer:
         """处理 HTTP/1.1 原生长连接与请求路由"""
         peer_name = writer.get_extra_info("peername")
         reserved_session = None
+        tracked_http_task = None
         try:
             try:
                 raw_line = await asyncio.wait_for(reader.readline(), timeout=30)
@@ -853,9 +890,36 @@ class MCPServer:
                         await self._http_error(writer, 400, "Invalid JSON-RPC request")
                         return
 
-                    rpc_method = str(req_json.get("method") or "")
+                    raw_method = req_json.get("method")
+                    if not isinstance(raw_method, str) or not raw_method.strip():
+                        await self._http_error(writer, 400, "Invalid JSON-RPC request")
+                        return
+                    rpc_method = raw_method.strip()
+                    req_json["method"] = rpc_method
+
+                    raw_id = req_json.get("id")
+                    has_id = "id" in req_json and raw_id is not None
+                    if has_id:
+                        if (
+                            isinstance(raw_id, bool)
+                            or not isinstance(raw_id, (str, int, float))
+                            or (isinstance(raw_id, float) and not math.isfinite(raw_id))
+                        ):
+                            await self._http_error(writer, 400, "Invalid JSON-RPC request")
+                            return
+
                     incoming_sid = (headers.get("mcp-session-id", "") or "").strip()
-                    is_notification = "id" not in req_json or req_json.get("id") is None
+                    is_notification = not has_id
+                    # 仅允许 notifications/<event> 按 JSON-RPC 通知返回 202；
+                    # initialize / tools/list / tools/call 等请求缺 id 或 id: null 一律拒收 400，防止绕过并发上限或泄露会话
+                    is_valid_notification_method = (
+                        rpc_method.startswith("notifications/")
+                        and len(rpc_method) > len("notifications/")
+                    )
+                    if is_notification and not is_valid_notification_method:
+                        await self._http_error(writer, 400, "Invalid JSON-RPC request")
+                        return
+
                     if not is_notification and self.pending_count >= MAX_PENDING_RPC:
                         await self._http_error(writer, 429, "MCP requests are still processing", 1)
                         return
@@ -886,9 +950,8 @@ class MCPServer:
                     if req_proto in SUPPORTED_PROTOCOL_VERSIONS and rpc_method != "initialize":
                         http_session.protocol_version = req_proto
 
-                    # JSON-RPC 通知报文（无 id，如 notifications/initialized）直接返回 202 Accepted
+                    # JSON-RPC 通知报文（仅 notifications/* 且无有效 id）直接返回 202 Accepted，不进入阻塞线程池
                     if is_notification:
-                        await self.handle_jsonrpc(req_json, http_session, user_info=auth_user)
                         resp_headers = {"MCP-Protocol-Version": http_session.protocol_version}
                         if http_session.session_id:
                             resp_headers["Mcp-Session-Id"] = http_session.session_id
@@ -902,37 +965,39 @@ class MCPServer:
                     self.pending_count += 1
                     http_session.pending_count += 1
                     reserved_session = http_session
+                    curr_task = asyncio.current_task()
+                    if curr_task is not None:
+                        self._inflight_http_tasks.add(curr_task)
+                        tracked_http_task = curr_task
                     quota_checked = False
                     policy = None
                     if rpc_method == "tools/call":
                         raw_tool_name = req_json.get("params", {}).get("name", "")
-                        tool_name = raw_tool_name if isinstance(raw_tool_name, str) else ""
                         try:
                             policy = await self._run_blocking(load_mcp_policy, self._dispatch_enabled)
                             await self._run_blocking(consume_mcp_quota, auth_user, policy)
                             quota_checked = True
                         except MCPRequestError as error:
                             arguments = req_json.get("params", {}).get("arguments", {})
-                            target = (
-                                self._opt_str(arguments, "target")
-                                or self._opt_str(arguments, "query")
-                                or self._opt_str(arguments, "task_id")
-                                or self._opt_str(arguments, "scope_id")
-                                or self._opt_str(arguments, "keyword")
-                                or self._opt_str(arguments, "name")
+                            audit_tool_name, target = self._extract_audit_meta(
+                                raw_tool_name, arguments, flavor=req_flavor
                             )
                             if error.audit:
                                 await self._schedule_audit_log(
-                                    auth_user, tool_name, target, arguments,
+                                    auth_user, audit_tool_name, target, arguments,
                                     {"status": "denied", "message": str(error)}, True, 0
                                 )
                             await self._http_error(writer, error.status, str(error), error.retry_after)
                             return
 
                     http_session.touch()
-                    res = await self.handle_jsonrpc(
-                        req_json, http_session, quota_checked=quota_checked, user_info=auth_user, policy=policy
-                    )
+                    try:
+                        res = await self.handle_jsonrpc(
+                            req_json, http_session, quota_checked=quota_checked, user_info=auth_user, policy=policy
+                        )
+                    except MCPRequestError as error:
+                        await self._http_error(writer, error.status, str(error), error.retry_after)
+                        return
                     resp_headers = {"MCP-Protocol-Version": http_session.protocol_version}
                     if http_session.session_id:
                         resp_headers["Mcp-Session-Id"] = http_session.session_id
@@ -1011,9 +1076,10 @@ class MCPServer:
 
                 send_task = asyncio.create_task(_send_events())
                 watch_task = asyncio.create_task(_watch_disconnect())
+                close_task = asyncio.create_task(sse_session._closed_event.wait())
                 try:
                     await asyncio.wait(
-                        [send_task, watch_task],
+                        [send_task, watch_task, close_task],
                         return_when=asyncio.FIRST_COMPLETED
                     )
                 except Exception:
@@ -1022,6 +1088,8 @@ class MCPServer:
                     sse_session.close()
                     send_task.cancel()
                     watch_task.cancel()
+                    close_task.cancel()
+                    await asyncio.gather(send_task, watch_task, close_task, return_exceptions=True)
                     self.sessions.pop(session_id, None)
                     logger.info(f"SSE Client disconnected: session={session_id}")
                     try:
@@ -1083,23 +1151,22 @@ class MCPServer:
                 session.pending_count += 1
                 reserved_session = session
                 quota_checked = False
+                policy = None
                 if req_json.get('method') == 'tools/call':
                     raw_tool_name = req_json.get('params', {}).get('name', '')
-                    audit_tool_name = raw_tool_name if isinstance(raw_tool_name, str) else ''
+                    sess_flavor = getattr(session, 'flavor', 'standard')
                     try:
                         policy = await self._run_blocking(load_mcp_policy, self._dispatch_enabled)
                         await self._run_blocking(consume_mcp_quota, auth_user, policy)
-                        authorize_tool(auth_user, raw_tool_name, policy)
+                        if sess_flavor == 'scopesentry':
+                            self._authorize_scopesentry_tool(auth_user, raw_tool_name, policy)
+                        else:
+                            authorize_tool(auth_user, raw_tool_name, policy)
                         quota_checked = True
                     except MCPRequestError as error:
                         arguments = req_json.get('params', {}).get('arguments', {})
-                        target = (
-                            self._opt_str(arguments, 'target')
-                            or self._opt_str(arguments, 'query')
-                            or self._opt_str(arguments, 'task_id')
-                            or self._opt_str(arguments, 'scope_id')
-                            or self._opt_str(arguments, 'keyword')
-                            or self._opt_str(arguments, 'name')
+                        audit_tool_name, target = self._extract_audit_meta(
+                            raw_tool_name, arguments, flavor=sess_flavor
                         )
                         if error.audit:
                             await self._schedule_audit_log(auth_user, audit_tool_name, target, arguments,
@@ -1111,7 +1178,10 @@ class MCPServer:
                 # 异步处理 JSON-RPC 逻辑并将结果推入该 session 的下行队列
                 async def _dispatch_rpc():
                     try:
-                        res = await self.handle_jsonrpc(req_json, session, quota_checked=quota_checked, user_info=auth_user)
+                        res = await self.handle_jsonrpc(req_json, session, quota_checked=quota_checked, user_info=auth_user, policy=policy)
+                    except MCPRequestError as error:
+                        res = {'jsonrpc': '2.0', 'id': req_json.get('id'),
+                               'error': {'code': -32000, 'message': str(error), 'data': {'status': error.status}}}
                     except Exception:
                         logger.exception('MCP request processing failed')
                         res = {'jsonrpc': '2.0', 'id': req_json.get('id'),
@@ -1149,6 +1219,8 @@ class MCPServer:
             except Exception:
                 pass
         finally:
+            if tracked_http_task is not None:
+                self._inflight_http_tasks.discard(tracked_http_task)
             if reserved_session is not None:
                 self.pending_count -= 1
                 reserved_session.pending_count -= 1
@@ -1163,11 +1235,63 @@ class MCPServer:
             f"(thread_workers={self._thread_workers}, async_audit={self._async_audit_enabled})"
         )
         logger.info(f"Supported tools: {[t['name'] for t in self.get_supported_tools()]}")
+        stop_event = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        registered_signals = []
+
+        def _request_shutdown(sig_name: str):
+            if not stop_event.is_set():
+                logger.info(f"Received {sig_name}, shutting down MCP server gracefully...")
+                stop_event.set()
+
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            try:
+                loop.add_signal_handler(sig, _request_shutdown, sig.name)
+                registered_signals.append(sig)
+            except (NotImplementedError, RuntimeError, ValueError):
+                pass
+
+        # asyncio.start_server 默认 start_serving=True；避免取消 serve_forever() 在 Python 3.12+ 中
+        # 触发无超时的 server.wait_closed()，防止活跃 SSE/空闲 TCP 连接在 SIGTERM 时死锁阻塞审计落盘。
         try:
-            async with self.server:
-                await self.server.serve_forever()
+            await stop_event.wait()
         finally:
-            await self.flush_audit_logs()
+            for sig in registered_signals:
+                try:
+                    loop.remove_signal_handler(sig)
+                except (NotImplementedError, RuntimeError, ValueError):
+                    pass
+            if self.server is not None:
+                self.server.close()
+            for sess in list(self.sessions.values()):
+                sess.close()
+            for sess in list(self.http_sessions.values()):
+                sess.close()
+            inflight_tasks = list(self.pending | self._inflight_http_tasks)
+            if inflight_tasks:
+                try:
+                    await asyncio.wait_for(
+                        asyncio.gather(*inflight_tasks, return_exceptions=True),
+                        timeout=4.0,
+                    )
+                except asyncio.TimeoutError:
+                    remaining = len(self.pending | self._inflight_http_tasks)
+                    logger.warning(f"Timed out waiting for {remaining} pending RPC task(s)")
+            try:
+                await asyncio.wait_for(self.flush_audit_logs(), timeout=4.0)
+            except asyncio.TimeoutError:
+                logger.warning(f"Timed out flushing {len(self._audit_tasks)} pending audit log(s)")
+            if self.server is not None:
+                close_clients = getattr(self.server, "close_clients", None)
+                if callable(close_clients):
+                    close_clients()
+                try:
+                    await asyncio.wait_for(self.server.wait_closed(), timeout=1.5)
+                except asyncio.TimeoutError:
+                    abort_clients = getattr(self.server, "abort_clients", None)
+                    if callable(abort_clients):
+                        abort_clients()
+                self.server = None
             self.close_executor()
 
 

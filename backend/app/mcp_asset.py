@@ -27,6 +27,9 @@ _PROFILE_CACHE_LOCK = threading.Lock()
 _PROFILE_CACHE: dict[tuple, tuple[float, dict]] = {}
 _PROFILE_CACHE_MAX_SIZE = 256
 MCP_DISPATCH_DEDUP_WINDOW_SECONDS = 600
+MCP_MAX_PAGE = 10_000
+MCP_MAX_SKIP = 1_000_000
+MCP_VULN_FALLBACK_MAX_SCAN = 10_000
 
 
 def _get_summary_cache_ttl() -> float:
@@ -87,6 +90,8 @@ def build_asset_profile(target: str, task_id: str = "", scope_id: str = ""):
         return {"code": 400, "message": "Target parameter is required"}
     if task_id and scope_id:
         return {"code": 400, "status": "error", "message": "scope_id and task_id cannot be specified together"}
+    if task_id and (len(task_id) != 24 or not ObjectId.is_valid(task_id)):
+        return {"code": 400, "status": "error", "message": "Invalid 24-character task_id"}
     if scope_id and (len(scope_id) != 24 or not ObjectId.is_valid(scope_id)):
         return {"code": 400, "status": "error", "message": "Invalid 24-character scope_id"}
 
@@ -869,7 +874,7 @@ def build_enterprise_profile(target: str, category: str = "all", page: int = 1, 
     query_cond = {"task_id": resolved_task_id, "query_type": category}
     total = utils.conn_db('icp_asset').count_documents(query_cond)
     skip = (page - 1) * size
-    cursor = utils.conn_db('icp_asset').find(query_cond).skip(skip).limit(size)
+    cursor = [] if skip >= total else utils.conn_db('icp_asset').find(query_cond).skip(skip).limit(size)
 
     items = []
     for raw in cursor:
@@ -1365,6 +1370,10 @@ def _format_task_status_label(raw_status: str) -> str:
     return f"进行中 · {status_val}"
 
 
+def _max_page_for_size(bounded_size: int) -> int:
+    return min(MCP_MAX_PAGE, (MCP_MAX_SKIP // max(1, bounded_size)) + 1)
+
+
 def _parse_pagination(page, size, max_size: int = 50, default_size: int = 20):
     if isinstance(page, bool):
         return None, None, "Invalid integer parameter: page"
@@ -1378,8 +1387,9 @@ def _parse_pagination(page, size, max_size: int = 50, default_size: int = 20):
         parsed_size = default_size if size in (None, "") else int(size)
     except (TypeError, ValueError, OverflowError):
         return None, None, "Invalid integer parameter: size"
-    bounded_page = min(2_147_483_647, max(1, parsed_page))
     bounded_size = min(max_size, max(1, parsed_size))
+    max_page = _max_page_for_size(bounded_size)
+    bounded_page = min(max_page, max(1, parsed_page))
     return bounded_page, bounded_size, None
 
 
@@ -1774,14 +1784,6 @@ def search_mcp_assets(
     if sid and (len(sid) != 24 or not ObjectId.is_valid(sid)):
         return {"status": "error", "message": "Invalid 24-character scope_id"}, True
 
-    if isinstance(page, bool):
-        return {"status": "error", "message": "Invalid integer parameter: page"}, True
-    try:
-        parsed_page = 1 if page in (None, "") else int(page)
-    except (TypeError, ValueError, OverflowError):
-        return {"status": "error", "message": "Invalid integer parameter: page"}, True
-    bounded_page = min(2_147_483_647, max(1, parsed_page))
-
     if isinstance(limit, bool):
         return {"status": "error", "message": "Invalid integer parameter: limit"}, True
     try:
@@ -1794,6 +1796,15 @@ def search_mcp_assets(
         parsed_max = MCP_MAX_SEARCH_LIMIT_DEFAULT
     effective_max = min(MCP_MAX_SEARCH_LIMIT_MAX, max(MCP_MAX_SEARCH_LIMIT_MIN, parsed_max))
     bounded_limit = min(max(requested_limit, MCP_MAX_SEARCH_LIMIT_MIN), effective_max)
+
+    if isinstance(page, bool):
+        return {"status": "error", "message": "Invalid integer parameter: page"}, True
+    try:
+        parsed_page = 1 if page in (None, "") else int(page)
+    except (TypeError, ValueError, OverflowError):
+        return {"status": "error", "message": "Invalid integer parameter: page"}, True
+    max_page = _max_page_for_size(bounded_limit)
+    bounded_page = min(max_page, max(1, parsed_page))
     skip = (bounded_page - 1) * bounded_limit
 
     clauses = []
@@ -1802,7 +1813,11 @@ def search_mcp_assets(
     if sid:
         clauses.append({"scope_id": sid})
 
-    query_port_int = int(raw_query) if (raw_query.isdigit() and 1 <= int(raw_query) <= 65535) else None
+    query_port_int = None
+    if raw_query.isascii() and raw_query.isdigit():
+        parsed_q_port = int(raw_query)
+        if 1 <= parsed_q_port <= 65535:
+            query_port_int = parsed_q_port
 
     if coll_name == "site":
         if raw_query:
@@ -2067,8 +2082,14 @@ def search_mcp_assets(
                     items.append(cleaned)
             has_more = (skip + len(items)) < total_matched
         else:
-            poc_rows = list(poc_coll.find(filter_cond).sort("_id", -1).limit(skip + bounded_limit + 1))
-            nuc_rows = list(nuc_coll.find(filter_cond).sort("_id", -1).limit(skip + bounded_limit + 1))
+            if skip > MCP_VULN_FALLBACK_MAX_SCAN:
+                return {
+                    "status": "error",
+                    "message": f"Pagination offset exceeds limit ({MCP_VULN_FALLBACK_MAX_SCAN}) when exact count is unavailable",
+                }, True
+            fetch_cap = skip + bounded_limit + 1
+            poc_rows = list(poc_coll.find(filter_cond).sort("_id", -1).limit(fetch_cap))
+            nuc_rows = list(nuc_coll.find(filter_cond).sort("_id", -1).limit(fetch_cap))
             combined = [(d, "poc") for d in poc_rows] + [(d, "nuclei") for d in nuc_rows]
             has_more = len(combined) > (skip + bounded_limit)
             for doc, src in combined[skip:skip + bounded_limit]:
@@ -2105,11 +2126,15 @@ def search_mcp_assets(
             }
         coll = utils.conn_db(db_coll_label)
         exact_total = _safe_count(coll, filter_cond)
-        cursor = coll.find(filter_cond, proj).sort("_id", -1)
-        if skip > 0:
-            cursor = cursor.skip(skip)
-        rows = list(cursor.limit(bounded_limit + 1))
-        has_more = len(rows) > bounded_limit
+        if exact_total is not None and skip >= exact_total:
+            rows = []
+            has_more = False
+        else:
+            cursor = coll.find(filter_cond, proj).sort("_id", -1)
+            if skip > 0:
+                cursor = cursor.skip(skip)
+            rows = list(cursor.limit(bounded_limit + 1))
+            has_more = len(rows) > bounded_limit
         for doc in rows[:bounded_limit]:
             cleaned = _compact_search_item(
                 coll_name,
@@ -2126,6 +2151,8 @@ def search_mcp_assets(
         else:
             total_matched = (skip + len(items)) if not has_more else (skip + len(items) + 1)
 
+    raw_has_more = bool(has_more)
+    can_advance_page = raw_has_more and bounded_page < max_page
     payload = {
         "items": items,
         "total": len(items),
@@ -2135,8 +2162,8 @@ def search_mcp_assets(
         "page": bounded_page,
         "limit": bounded_limit,
         "max_search_limit": effective_max,
-        "has_more": has_more,
-        "truncated": has_more,
+        "has_more": can_advance_page,
+        "truncated": raw_has_more,
     }
     if tid:
         payload["task_id"] = tid
@@ -2196,7 +2223,7 @@ def list_mcp_tasks(keyword: str = "", status: str = "all", page: int = 1, size: 
         "end_time": 1,
         "statistic": 1,
     }
-    rows = list(coll.find(query, proj).sort("_id", -1).skip(skip).limit(bounded_size))
+    rows = [] if skip >= total else list(coll.find(query, proj).sort("_id", -1).skip(skip).limit(bounded_size))
 
     items = []
     for doc in rows:
@@ -2222,7 +2249,7 @@ def list_mcp_tasks(keyword: str = "", status: str = "all", page: int = 1, size: 
             "page": bounded_page,
             "size": bounded_size,
             "total": total,
-            "has_more": skip + len(items) < total,
+            "has_more": (skip + len(items) < total) and bounded_page < _max_page_for_size(bounded_size),
         },
     }, False
 
@@ -2272,7 +2299,7 @@ def list_mcp_asset_groups(keyword: str = "", scope_type: str = "all", page: int 
     coll = utils.conn_db("asset_scope")
     total = int(coll.count_documents(query))
     skip = (bounded_page - 1) * bounded_size
-    rows = list(coll.find(query).sort("_id", -1).skip(skip).limit(bounded_size))
+    rows = [] if skip >= total else list(coll.find(query).sort("_id", -1).skip(skip).limit(bounded_size))
 
     scope_ids = [str(doc["_id"]) for doc in rows if doc.get("_id") is not None]
     counts_by_key = {
@@ -2323,7 +2350,7 @@ def list_mcp_asset_groups(keyword: str = "", scope_type: str = "all", page: int 
             "page": bounded_page,
             "size": bounded_size,
             "total": total,
-            "has_more": skip + len(items) < total,
+            "has_more": (skip + len(items) < total) and bounded_page < _max_page_for_size(bounded_size),
         },
     }, False
 
@@ -2743,7 +2770,7 @@ def list_mcp_enterprises(keyword: str = "", status: str = "all", page: int = 1, 
         "start_time": 1,
         "end_time": 1,
     }
-    rows = list(coll.find(query, proj).sort("_id", -1).skip(skip).limit(bounded_size))
+    rows = [] if skip >= total else list(coll.find(query, proj).sort("_id", -1).skip(skip).limit(bounded_size))
 
     # 批量校验 synced_scope_id 是否仍存在于 asset_scope，避免已删除资产组的历史引用造成误判
     candidate_scope_oids = []
@@ -2795,7 +2822,7 @@ def list_mcp_enterprises(keyword: str = "", status: str = "all", page: int = 1, 
             "page": bounded_page,
             "size": bounded_size,
             "total": total,
-            "has_more": skip + len(items) < total,
+            "has_more": (skip + len(items) < total) and bounded_page < _max_page_for_size(bounded_size),
         },
     }, False
 
@@ -2820,7 +2847,7 @@ def list_mcp_policies(keyword: str = "", page: int = 1, size: int = 20):
     coll = utils.conn_db("policy")
     total = int(coll.count_documents(query))
     skip = (bounded_page - 1) * bounded_size
-    rows = list(coll.find(query).sort("_id", -1).skip(skip).limit(bounded_size))
+    rows = [] if skip >= total else list(coll.find(query).sort("_id", -1).skip(skip).limit(bounded_size))
 
     items = []
     for doc in rows:
@@ -2867,7 +2894,7 @@ def list_mcp_policies(keyword: str = "", page: int = 1, size: int = 20):
             "page": bounded_page,
             "size": bounded_size,
             "total": total,
-            "has_more": skip + len(items) < total,
+            "has_more": (skip + len(items) < total) and bounded_page < _max_page_for_size(bounded_size),
         },
     }, False
 

@@ -76,7 +76,7 @@
 * **Webhooks & Dedicated Nuclei Push**: Supports task completion callbacks plus a dedicated Nuclei vulnerability push channel with severity-level filtering.
 
 ### 4. Native AI Collaboration & MCP Governance
-* **Dual-Mode Client Integration**: Compliant with the Model Context Protocol (2024-11-05) specification, supporting both **Remote SSE direct connection** and **Local Stdio bridge** for Cursor, Claude Desktop, Claude Code, Windsurf, and Antigravity.
+* **Multi-Transport Client Integration**: Compliant with the Model Context Protocol specification across **Streamable HTTP (`2025-06-18` / `2025-03-26`, `/mcp`)**, **Legacy SSE (`2024-11-05`, `/mcp/sse`)**, and **Local Stdio bridge**, plus a read-only compatibility endpoint (`/mcp/scopesentry`) for native ARTEX asset sync, supporting ARTEX, Cursor, Claude Desktop, Claude Code, Windsurf, and Antigravity.
 * **Visual Access Governance**: Issue least-privilege scoped keys in **MCP Center** (`asset:read` read-only intelligence separated from `task:dispatch` scan control), toggle individual tools, enforce query-size and rate limits, and review call audit logs.
 
 ### 5. Multi-Protocol Proxy, Online Operations & Multilingual UI
@@ -331,7 +331,7 @@ Web sessions expire after 24 hours. For long-running API or MCP integrations, us
 
 ARL-Next provides standard interfaces for both **AI Agent workflows** and **traditional security automation**:
 
-* **🤖 AI Agent Integration (MCP 2.0)**: Open **MCP Center** in the left navigation bar to issue least-privilege scoped keys and copy or export client configs (supports Remote SSE at `/mcp/sse` and Local Stdio bridging). Ships 6 standard tools — 4 read-only intelligence tools enabled by default (`get_asset_profile`, `get_enterprise_profile`, `search_assets`, `get_task_status`) and 2 scan-control tools disabled by default and gated by scope (`create_scan_task`, `stop_scan_task`).
+* **🤖 AI Agent Integration (MCP)**: Open **MCP Center** in the left navigation bar to issue least-privilege scoped keys and copy or export client configs (supports Streamable HTTP at `/mcp` [`2025-06-18`], Legacy SSE at `/mcp/sse` [`2024-11-05`], and Local Stdio bridging; plus an isolated read-only `/mcp/scopesentry` endpoint for native ARTEX asset sync). Ships **11 standard tools** — 9 read-only intelligence and discovery tools enabled by default (`get_asset_profile`, `get_attack_surface_summary`, `get_enterprise_profile`, `search_assets`, `get_task_status`, `list_tasks`, `list_asset_groups`, `list_enterprises`, `list_policies`) and 2 scan-control tools disabled by default and gated by the `task:dispatch` scope (`create_scan_task`, `stop_scan_task`).
   * 📘 Setup guide: [MCP Configuration Guide (`mcp-server/README_en.md`)](./mcp-server/README_en.md)
   * 🎯 Prompt playbook: [MCP Pentest Prompt Cases (`docs/MCP_PENTEST_TEST_CASES_en.md`)](./docs/MCP_PENTEST_TEST_CASES_en.md)
 * **🔌 RESTful API & Automation**: Built for scripts, CI/CD pipelines, and SOAR orchestration.
@@ -350,7 +350,7 @@ Log in to ARL-Next ➔ Go to **"System settings"** ➔ **"System Ops"** ➔ **"U
 The host update daemon pulls the latest images, syncs orchestration scripts and version files, restarts containers, and runs readiness checks in the background.
 
 > [!WARNING]
-> Updating restarts the background Worker container, which **interrupts any running scan tasks** (marked as "Failed" after restart). Run updates during idle windows.
+> Updating restarts the background Worker container and **briefly interrupts running scan tasks**. With a pinned RabbitMQ node name (`rabbit@rabbitmq`), `task_acks_late` redelivery, and scheduler queue reconciliation, waiting and interrupted tasks are automatically verified against broker/worker state and re-queued in order (up to `2` automatic recovery attempts by default, configurable via `ARL_TASK_MAX_RECOVERY_ATTEMPTS`). Tasks exceeding the retry limit or missing recovery parameters retain already-stored partial assets and transition to "Failed". Running updates during idle windows is still recommended.
 
 <details>
 <summary><b>Option 2: Standard Terminal Upgrade</b></summary>

@@ -174,48 +174,53 @@ def consume_mcp_quota(user, policy):
 def record_mcp_audit(user, tool_name, target, args, result, is_error, duration_ms):
     """Both transports write the same audit fields without storing credentials."""
     try:
+        safe_args = args if isinstance(args, dict) else {}
+        safe_result = result if isinstance(result, dict) else {}
         status = 'error' if is_error else 'success'
-        if is_error and result.get('status') == 'denied':
+        if is_error and safe_result.get('status') == 'denied':
             status = 'denied'
-        search_total = result.get('total', 0)
-        search_matched = result.get('total_matched')
-        if isinstance(search_matched, int) and search_matched != search_total:
-            search_summary = f"命中 {search_total} / {search_matched} 条记录{'（已截断）' if result.get('truncated') else ''}"
-        else:
-            search_summary = f"命中 {search_total} 条记录{'（已截断）' if result.get('truncated') else ''}"
-        surface_counts = result.get('asset_counts') if isinstance(result.get('asset_counts'), dict) else {}
-        summaries = {
-            'get_asset_profile': f"状态: {result.get('status', 'ok')}",
-            'get_enterprise_profile': f"企业: {result.get('enterprise_name') or target} (状态: {result.get('status', 'ok')})",
-            'search_assets': search_summary,
-            'get_task_status': f"任务状态: {result.get('status', 'unknown')}",
-            'list_tasks': f"返回 {len(result.get('items', []))} / {result.get('pagination', {}).get('total', 0)} 条任务",
-            'list_asset_groups': f"返回 {len(result.get('items', []))} / {result.get('pagination', {}).get('total', 0)} 个资产组",
-            'list_policies': f"返回 {len(result.get('items', []))} / {result.get('pagination', {}).get('total', 0)} 条策略",
-            'get_attack_surface_summary': (
-                f"站点 {surface_counts.get('site', 0)} / 服务 {surface_counts.get('service', 0)} / "
-                f"漏洞 {surface_counts.get('vuln', 0) + surface_counts.get('nuclei_result', 0)}"
-            ),
-            'list_enterprises': f"返回 {len(result.get('items', []))} / {result.get('pagination', {}).get('total', 0)} 家企业",
-            'create_scan_task': (
-                f"命中幂等去重，复用任务 ID: {result.get('task_id', '')}"
-                if result.get('deduplicated')
-                else f"新任务 ID: {result.get('task_id', '')}"
-            ),
-            'stop_scan_task': f"已请求停止任务: {result.get('task_id', '')}",
-            'scopesentry:list_projects_data': f"同步项目列表: 返回 {len((result.get('result') or {}).get('All', []))} 个资产组",
-            'scopesentry:get_project': f"同步项目元数据: {result.get('name', target)}",
-            'scopesentry:list_tasks': f"同步任务列表: 返回 {len(result.get('list', []))} 条任务",
-            'scopesentry:list_assets': f"同步资产 ({args.get('asset_type', 'asset')}): 返回 {len(result.get('list', []))} 条记录",
-        }
+        summary_text = ''
+        if not is_error:
+            search_total = safe_result.get('total', 0)
+            search_matched = safe_result.get('total_matched')
+            if isinstance(search_matched, int) and search_matched != search_total:
+                search_summary = f"命中 {search_total} / {search_matched} 条记录{'（已截断）' if safe_result.get('truncated') else ''}"
+            else:
+                search_summary = f"命中 {search_total} 条记录{'（已截断）' if safe_result.get('truncated') else ''}"
+            surface_counts = safe_result.get('asset_counts') if isinstance(safe_result.get('asset_counts'), dict) else {}
+            summaries = {
+                'get_asset_profile': f"状态: {safe_result.get('status', 'ok')}",
+                'get_enterprise_profile': f"企业: {safe_result.get('enterprise_name') or target} (状态: {safe_result.get('status', 'ok')})",
+                'search_assets': search_summary,
+                'get_task_status': f"任务状态: {safe_result.get('status', 'unknown')}",
+                'list_tasks': f"返回 {len(safe_result.get('items', []))} / {safe_result.get('pagination', {}).get('total', 0)} 条任务",
+                'list_asset_groups': f"返回 {len(safe_result.get('items', []))} / {safe_result.get('pagination', {}).get('total', 0)} 个资产组",
+                'list_policies': f"返回 {len(safe_result.get('items', []))} / {safe_result.get('pagination', {}).get('total', 0)} 条策略",
+                'get_attack_surface_summary': (
+                    f"站点 {surface_counts.get('site', 0)} / 服务 {surface_counts.get('service', 0)} / "
+                    f"漏洞 {surface_counts.get('vuln', 0) + surface_counts.get('nuclei_result', 0)}"
+                ),
+                'list_enterprises': f"返回 {len(safe_result.get('items', []))} / {safe_result.get('pagination', {}).get('total', 0)} 家企业",
+                'create_scan_task': (
+                    f"命中幂等去重，复用任务 ID: {safe_result.get('task_id', '')}"
+                    if safe_result.get('deduplicated')
+                    else f"新任务 ID: {safe_result.get('task_id', '')}"
+                ),
+                'stop_scan_task': f"已请求停止任务: {safe_result.get('task_id', '')}",
+                'scopesentry:list_projects_data': f"同步项目列表: 返回 {len((safe_result.get('result') or {}).get('All', []))} 个资产组",
+                'scopesentry:get_project': f"同步项目元数据: {safe_result.get('name', target)}",
+                'scopesentry:list_tasks': f"同步任务列表: 返回 {len(safe_result.get('list', []))} 条任务",
+                'scopesentry:list_assets': f"同步资产 ({safe_args.get('asset_type', 'asset')}): 返回 {len(safe_result.get('list', []))} 条记录",
+            }
+            summary_text = summaries.get(tool_name, '')
         params = json.dumps(args, ensure_ascii=False)
         utils.conn_db('mcp_log').insert_one({
             'key_id': user.get('key_id', 'legacy'), 'key_name': user.get('key_name', '[Legacy Token]'),
             'client_ip': user.get('client_ip', ''), 'tool_name': tool_name, 'target': target,
             'params_summary': params[:200] + '...' if len(params) > 200 else params,
             'status': status, 'duration_ms': duration_ms,
-            'summary': '' if is_error else summaries.get(tool_name, ''),
-            'error_message': str(result.get('message', '')) if is_error else '',
+            'summary': summary_text,
+            'error_message': str(safe_result.get('message', '')) if is_error else '',
             'created_at': datetime.now(UTC),
         })
         if user.get('type') == 'mcp_key':

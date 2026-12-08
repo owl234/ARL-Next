@@ -124,6 +124,12 @@ class AssetSiteUpdateTask(CommonTask):
 def asset_site_update_task(task_id, scope_id, scheduler_id):
     from app.scheduler import update_scheduler_run
 
+    if ObjectId.is_valid(str(task_id or "")):
+        task_data = utils.conn_db('task').find_one({"_id": ObjectId(str(task_id))})
+        if isinstance(task_data, dict) and task_data.get("status") in (TaskStatus.DONE, TaskStatus.STOP, TaskStatus.ERROR):
+            logger.info(f"asset_site_update_task {task_id} already in terminal status ({task_data.get('status')}), skip")
+            return
+
     task = AssetSiteUpdateTask(task_id=task_id, scope_id=scope_id)
     try:
         update_scheduler_run(scheduler_id=scheduler_id)

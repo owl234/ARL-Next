@@ -117,6 +117,7 @@ def _make_fake_celery_mod(
     queue_map,
     active_map=None,
     reserved_map=None,
+    reserved_exc=None,
     apply_async_log=None,
     apply_async_exc=None,
     probe_exc=None,
@@ -145,7 +146,15 @@ def _make_fake_celery_mod(
 
     inspector = MagicMock()
     inspector.active.return_value = active_map if active_map is not None else {}
-    inspector.reserved.return_value = reserved_map if reserved_map is not None else {}
+    if reserved_exc is not None:
+        inspector.reserved.side_effect = reserved_exc
+    elif reserved_map is not None:
+        inspector.reserved.return_value = reserved_map
+    elif isinstance(active_map, dict):
+        # 真实 Celery inspector.reserved() 会为每个在线响应节点返回空列表 []
+        inspector.reserved.return_value = {w: [] for w in active_map}
+    else:
+        inspector.reserved.return_value = {}
 
     def _make_task_sender(attr_name):
         def _apply_async(kwargs=None, queue=None, task_id=None, **_extra):
@@ -222,6 +231,26 @@ class TestTaskQueuePersistenceAndRecovery(unittest.TestCase):
         self.assertIn("RABBITMQ_NODENAME=rabbit@rabbitmq", env_list)
         self.assertIn("rabbitmq_data:/var/lib/rabbitmq", rabbit.get("volumes") or [])
         self.assertIn("rabbitmq_data", data["volumes"])
+
+        # P2-7: 校验 arl-mcp 与 arl-worker 补齐 .env 环境变量透传（不改动任何持久化卷）
+        mcp_env = "\n".join(data["services"]["arl-mcp"].get("environment") or [])
+        for key in (
+            "ARL_MCP_THREAD_WORKERS",
+            "ARL_MCP_POLICY_CACHE_TTL",
+            "ARL_MCP_SUMMARY_CACHE_TTL",
+            "ARL_MCP_PROFILE_CACHE_TTL",
+            "ARL_MCP_ASYNC_AUDIT",
+            "ARL_MONGO_MAX_POOL_SIZE",
+        ):
+            self.assertIn(key, mcp_env)
+
+        worker_env = "\n".join(data["services"]["arl-worker"].get("environment") or [])
+        for key in (
+            "ARL_TASK_MAX_RECOVERY_ATTEMPTS",
+            "ARL_WAITING_REQUEUE_GRACE_SECONDS",
+            "ARL_MONGO_MAX_POOL_SIZE",
+        ):
+            self.assertIn(key, worker_env)
 
     def test_release_images_official_mirror_skips_existing_unless_forced(self):
         raw = RELEASE_WORKFLOW.read_text(encoding="utf-8")
@@ -684,6 +713,100 @@ exit 1
         self.assertEqual(gh_col.docs[g_paused]["celery_id"], "c-gh")
         self.assertEqual(task_col.docs[w_corrupt]["status"], TaskStatus.ERROR)
 
+    def test_orphan_waiting_defers_when_reserved_fails_or_target_worker_silent(self):
+        """P1-5: reserved() 失败/返回 None、目标队列 Worker 未响应、或 consuming>responding 时严禁误补发。"""
+        from app import scheduler
+        from app.helpers.task_recovery import count_responding_workers_for_queue
+
+        # 确认 legacy arltask 不会误匹配 arltask_light，且 legacy arltask 节点不得冒充 arltask_heavy 消费者
+        self.assertEqual(count_responding_workers_for_queue({"arltask_light"}, "arltask"), 0)
+        self.assertEqual(count_responding_workers_for_queue({"arltask_heavy"}, "arltask"), 1)
+        self.assertEqual(count_responding_workers_for_queue({"celery@arltask_heavy"}, "arltask_heavy"), 1)
+        self.assertEqual(count_responding_workers_for_queue({"celery@arltask"}, "arltask_heavy"), 0)
+        self.assertEqual(count_responding_workers_for_queue({"arltask-1@node1"}, "arltask"), 1)
+
+        w_heavy = _old_object_id(300)
+        w_light = _old_object_id(300)
+        base_docs = [
+            {"_id": w_heavy, "type": "domain", "task_tag": "task", "target": "heavy.example.com", "status": "waiting", "celery_id": "c-h"},
+            {"_id": w_light, "type": "fofa", "fofa_ip": ["192.0.2.8"], "target": "q", "status": "waiting", "celery_id": "c-l"},
+        ]
+        qmap = {"arltask_heavy": (0, 1), "arltask": (0, 1), "arltask_light": (0, 1)}
+
+        # Case 1: reserved() 抛异常 -> 全部暂缓
+        tc1 = FakeCollection(base_docs)
+        mod1 = _make_fake_celery_mod(qmap, active_map={"arltask_heavy": [], "arltask_light": []}, reserved_exc=TimeoutError("reserved timeout"))
+        with patch.object(scheduler, "conn", side_effect=lambda n: tc1 if n == "task" else FakeCollection()), \
+             patch.dict(sys.modules, {"app.celerytask": mod1}):
+            self.assertEqual(scheduler.reconcile_orphan_waiting_tasks(grace_seconds=60), 0)
+        self.assertEqual(mod1._dispatch_log, [])
+
+        # Case 2: reserved() 返回 None -> 全部暂缓
+        tc2 = FakeCollection(base_docs)
+        mod2 = _make_fake_celery_mod(qmap, active_map={"arltask_heavy": []})
+        mod2._inspector.reserved.return_value = None
+        with patch.object(scheduler, "conn", side_effect=lambda n: tc2 if n == "task" else FakeCollection()), \
+             patch.dict(sys.modules, {"app.celerytask": mod2}):
+            self.assertEqual(scheduler.reconcile_orphan_waiting_tasks(grace_seconds=60), 0)
+        self.assertEqual(mod2._dispatch_log, [])
+
+        # Case 3: 仅 arltask_light 响应，arltask_heavy 超时未响应 -> 跳过 heavy，仅补发 light
+        tc3 = FakeCollection(base_docs)
+        mod3 = _make_fake_celery_mod(qmap, active_map={"arltask_light": []}, reserved_map={"arltask_light": []})
+        with patch.object(scheduler, "conn", side_effect=lambda n: tc3 if n == "task" else FakeCollection()), \
+             patch.dict(sys.modules, {"app.celerytask": mod3}):
+            self.assertEqual(scheduler.reconcile_orphan_waiting_tasks(grace_seconds=60), 1)
+        self.assertEqual([d["queue"] for d in mod3._dispatch_log], ["arltask_light"])
+        self.assertEqual(tc3.docs[w_heavy]["celery_id"], "c-h")
+
+        # Case 4: arltask_heavy 响应了 active() 但 reserved() 超时未响应 -> 跳过 heavy
+        tc4 = FakeCollection([base_docs[0]])
+        mod4 = _make_fake_celery_mod(
+            qmap,
+            active_map={"arltask_heavy": [], "arltask_light": []},
+            reserved_map={"arltask_light": []},
+        )
+        with patch.object(scheduler, "conn", side_effect=lambda n: tc4 if n == "task" else FakeCollection()), \
+             patch.dict(sys.modules, {"app.celerytask": mod4}):
+            self.assertEqual(scheduler.reconcile_orphan_waiting_tasks(grace_seconds=60), 0)
+        self.assertEqual(mod4._dispatch_log, [])
+
+        # Case 5: 多消费者 consuming=2 但仅 1 个 heavy Worker 响应 -> 暂缓
+        tc5 = FakeCollection([base_docs[0]])
+        mod5 = _make_fake_celery_mod(
+            {"arltask_heavy": (0, 2), "arltask": (0, 2)},
+            active_map={"arltask_heavy-1@node1": []},
+            reserved_map={"arltask_heavy-1@node1": []},
+        )
+        with patch.object(scheduler, "conn", side_effect=lambda n: tc5 if n == "task" else FakeCollection()), \
+             patch.dict(sys.modules, {"app.celerytask": mod5}):
+            self.assertEqual(scheduler.reconcile_orphan_waiting_tasks(grace_seconds=60), 0)
+        self.assertEqual(mod5._dispatch_log, [])
+
+        # Case 6: 仅遗留 celery@arltask 响应而 arltask_heavy 静默 -> 不得误判 heavy 已响应
+        tc6 = FakeCollection([base_docs[0]])
+        mod6 = _make_fake_celery_mod(
+            {"arltask_heavy": (0, 1), "arltask": (0, 1)},
+            active_map={"celery@arltask": []},
+            reserved_map={"celery@arltask": []},
+        )
+        with patch.object(scheduler, "conn", side_effect=lambda n: tc6 if n == "task" else FakeCollection()), \
+             patch.dict(sys.modules, {"app.celerytask": mod6}):
+            self.assertEqual(scheduler.reconcile_orphan_waiting_tasks(grace_seconds=60), 0)
+        self.assertEqual(mod6._dispatch_log, [])
+
+        # Case 7: arltask_heavy(consuming=1) 已响应，但同组遗留 arltask(consuming=2) 仍有第 2 消费者静默 -> 暂缓
+        tc7 = FakeCollection([base_docs[0]])
+        mod7 = _make_fake_celery_mod(
+            {"arltask_heavy": (0, 1), "arltask": (0, 2)},
+            active_map={"celery@arltask_heavy": []},
+            reserved_map={"celery@arltask_heavy": []},
+        )
+        with patch.object(scheduler, "conn", side_effect=lambda n: tc7 if n == "task" else FakeCollection()), \
+             patch.dict(sys.modules, {"app.celerytask": mod7}):
+            self.assertEqual(scheduler.reconcile_orphan_waiting_tasks(grace_seconds=60), 0)
+        self.assertEqual(mod7._dispatch_log, [])
+
     def test_reconcile_task_queues_restores_running_then_waiting_in_single_sweep(self):
         from app import scheduler
 
@@ -816,6 +939,134 @@ exit 1
         self.assertEqual(gh_col.docs[gid]["status"], TaskStatus.ERROR)
         self.assertEqual(len(gh_res.docs), 2)
 
+    def test_terminal_redelivery_blocks_asset_update_and_preserves_task_data(self):
+        """P1-1: ADD_ASSET_SITE_TASK / ASSET_SITE_UPDATE / ASSET_WIH_UPDATE 终态重复投递严禁清数据或重跑。"""
+        from app import celerytask
+        from app.modules import CeleryAction, TaskStatus
+        from app.tasks import asset_site, asset_wih
+
+        for action, handler_attr in (
+            (CeleryAction.ADD_ASSET_SITE_TASK, "asset_site_add_task"),
+            (CeleryAction.ASSET_SITE_UPDATE, "asset_site_update"),
+            (CeleryAction.ASSET_WIH_UPDATE, "asset_wih_update_task"),
+        ):
+            for status in (TaskStatus.DONE, TaskStatus.STOP, TaskStatus.ERROR):
+                with self.subTest(action=action, status=status):
+                    oid = ObjectId()
+                    task_col = FakeCollection([{
+                        "_id": oid,
+                        "status": status,
+                        "celery_id": "same-cid",
+                        "recovery_attempts": 1,
+                    }])
+                    fake_current = SimpleNamespace(request=SimpleNamespace(id="same-cid", delivery_info={"redelivered": True}))
+                    with patch.object(celerytask.utils, "conn_db", side_effect=lambda n: task_col if n == "task" else FakeCollection()), \
+                         patch.object(celerytask.utils, "clean_task_data") as mock_clean, \
+                         patch.object(celerytask, "current_task", fake_current), \
+                         patch.object(celerytask, handler_attr) as mock_handler:
+                        celerytask.run_task({
+                            "celery_action": action,
+                            "data": {"task_id": str(oid), "name": "t", "target": "x", "options": {}},
+                        })
+                    mock_clean.assert_not_called()
+                    mock_handler.assert_not_called()
+
+        # 直接入口守卫：asset_site_update_task 与 asset_wih_update_task 亦拦截终态
+        for status in (TaskStatus.DONE, TaskStatus.STOP, TaskStatus.ERROR):
+            oid = ObjectId()
+            col = FakeCollection([{"_id": oid, "status": status}])
+            with patch.object(asset_site.utils, "conn_db", return_value=col), \
+                 patch.object(asset_site, "AssetSiteUpdateTask") as mock_site_cls:
+                asset_site.asset_site_update_task(str(oid), "scope1", "sch1")
+                mock_site_cls.assert_not_called()
+            with patch.object(asset_wih.utils, "conn_db", return_value=col), \
+                 patch.object(asset_wih, "AssetWihUpdateTask") as mock_wih_cls:
+                asset_wih.asset_wih_update_task(str(oid), "scope1", "sch1")
+                mock_wih_cls.assert_not_called()
+
+    def test_native_redelivery_cap_cleans_tmp_releases_lease_and_reschedules_monitor(self):
+        """P2-3: 原生 AMQP 重投熔断收敛 ERROR 时，补齐临时文件清理、发包租约释放与监控延后 (+60s)。"""
+        from app import celerytask
+        from app.modules import CeleryAction, TaskStatus
+
+        tid = ObjectId()
+        sch_id = ObjectId()
+        task_col = FakeCollection([{
+            "_id": tid,
+            "status": "port_scan",
+            "task_tag": "monitor",
+            "celery_id": "cid-mon",
+            "recovery_attempts": 2,
+            "options": {"scheduler_id": str(sch_id)},
+        }])
+        sch_col = FakeCollection([{"_id": sch_id, "next_run_time": 100}])
+        lease_col = FakeCollection([{"_id": "slot_0", "state": "busy", "task_id": str(tid)}])
+        syslog_col = FakeCollection()
+        fake_current = SimpleNamespace(request=SimpleNamespace(id="cid-mon", delivery_info={"redelivered": True}))
+
+        def fake_conn(name):
+            return {
+                "task": task_col,
+                "scheduler": sch_col,
+                "packet_phase_lease": lease_col,
+                "syslog": syslog_col,
+            }.get(name, FakeCollection())
+
+        before = int(time.time())
+        with patch.object(celerytask.utils, "conn_db", side_effect=fake_conn), \
+             patch.object(celerytask.utils, "clean_task_tmp_files") as mock_clean_tmp, \
+             patch.object(celerytask, "current_task", fake_current), \
+             patch.object(celerytask, "domain_exec") as mock_exec, \
+             patch.dict(os.environ, {"ARL_TASK_MAX_RECOVERY_ATTEMPTS": "2"}):
+            celerytask.run_task({
+                "celery_action": CeleryAction.DOMAIN_EXEC_TASK,
+                "data": {"task_id": str(tid), "domain": "example.com", "scheduler_id": str(sch_id)},
+            })
+        after = int(time.time())
+
+        mock_exec.assert_not_called()
+        mock_clean_tmp.assert_called_once_with(str(tid))
+        self.assertEqual(task_col.docs[tid]["status"], TaskStatus.ERROR)
+        self.assertEqual(lease_col.docs["slot_0"]["state"], "free")
+        self.assertGreaterEqual(sch_col.docs[sch_id]["next_run_time"], before + 60)
+        self.assertLessEqual(sch_col.docs[sch_id]["next_run_time"], after + 65)
+
+        # 并发竞态：若 update_one 时任务已被其他节点收敛为 ERROR/DONE/STOP (modified_count=0)，跳过重复副作用
+        race_tid = ObjectId()
+        race_sch_id = ObjectId()
+        race_sch_col = FakeCollection([{"_id": race_sch_id, "next_run_time": 100}])
+        race_syslog_col = FakeCollection()
+
+        class _RacingTaskCol(FakeCollection):
+            def update_one(self, query, update, upsert=False):
+                return SimpleNamespace(matched_count=0, modified_count=0)
+
+        race_task_col = _RacingTaskCol([{
+            "_id": race_tid,
+            "status": "port_scan",
+            "task_tag": "monitor",
+            "celery_id": "cid-race",
+            "recovery_attempts": 2,
+            "options": {"scheduler_id": str(race_sch_id)},
+        }])
+        race_current = SimpleNamespace(request=SimpleNamespace(id="cid-race", delivery_info={"redelivered": True}))
+        with patch.object(
+            celerytask.utils,
+            "conn_db",
+            side_effect=lambda n: {"task": race_task_col, "scheduler": race_sch_col, "syslog": race_syslog_col}.get(n, FakeCollection()),
+        ), patch.object(celerytask.utils, "clean_task_tmp_files") as mock_race_clean, \
+             patch.object(celerytask, "current_task", race_current), \
+             patch.object(celerytask, "domain_exec") as mock_race_exec, \
+             patch.dict(os.environ, {"ARL_TASK_MAX_RECOVERY_ATTEMPTS": "2"}):
+            celerytask.run_task({
+                "celery_action": CeleryAction.DOMAIN_EXEC_TASK,
+                "data": {"task_id": str(race_tid), "domain": "example.com", "scheduler_id": str(race_sch_id)},
+            })
+        mock_race_exec.assert_not_called()
+        mock_race_clean.assert_not_called()
+        self.assertEqual(race_sch_col.docs[race_sch_id]["next_run_time"], 100)
+        self.assertEqual(race_syslog_col.inserted, [])
+
     def test_poc_and_add_asset_site_allow_non_terminal_redelivery_and_block_terminal(self):
         from app.tasks import asset_site, poc
 
@@ -852,6 +1103,13 @@ if [ "$1" = "exec" ]; then
     cnt=0
     [ -f {str(probes)!r} ] && cnt=$(cat {str(probes)!r})
     echo $((cnt + 1)) > {str(probes)!r}
+    if [ "${{MOCK_PING_SLEEP:-0}}" != "0" ]; then
+        sleep "${{MOCK_PING_SLEEP}}"
+    fi
+    if [ -n "${{MOCK_PING_OK_ON:-}}" ] && [ "$((cnt + 1))" -ge "${{MOCK_PING_OK_ON}}" ]; then
+        echo "-> arltask_heavy: OK pong"
+        exit 0
+    fi
     if [ "${{MOCK_PING_OK:-0}}" = "1" ]; then
         echo "-> arltask_heavy: OK pong"
         exit 0
@@ -914,6 +1172,31 @@ exit 0
             })
             self.assertNotEqual(timeout_res.returncode, 0)
             self.assertIn("arl-rabbitmq-prod", timeout_res.stdout)
+
+            # 4. P2-6: Slow docker exec consumes wall-clock SECONDS budget instead of multiplying wait time
+            t0 = time.monotonic()
+            slow_timeout = _run({
+                "MOCK_PING_OK": "0",
+                "MOCK_PING_SLEEP": "2",
+                "MOCK_WORKER_STATUS": "running",
+                "ARL_WORKER_READY_TIMEOUT": "2",
+                "ARL_WORKER_READY_INTERVAL": "5",
+            })
+            elapsed = time.monotonic() - t0
+            self.assertNotEqual(slow_timeout.returncode, 0)
+            self.assertEqual(probes.read_text(encoding="utf-8").strip(), "1")
+            self.assertLess(elapsed, 4.5)
+
+            # 5. Sleeping to remaining deadline (interval == timeout) MUST run a final readiness probe instead of discarding the wait
+            final_probe_ok = _run({
+                "MOCK_PING_OK": "0",
+                "MOCK_PING_OK_ON": "2",
+                "MOCK_WORKER_STATUS": "running",
+                "ARL_WORKER_READY_TIMEOUT": "1",
+                "ARL_WORKER_READY_INTERVAL": "1",
+            })
+            self.assertEqual(final_probe_ok.returncode, 0, final_probe_ok.stdout + final_probe_ok.stderr)
+            self.assertEqual(probes.read_text(encoding="utf-8").strip(), "2")
 
 
 if __name__ == "__main__":

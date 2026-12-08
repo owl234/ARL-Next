@@ -147,9 +147,48 @@ def _resolve_draft_plugin_config(plugin: str, config: dict | None) -> dict:
     return stored if isinstance(stored, dict) else {}
 
 
+def _normalize_fofa_origin_key(raw_url: str) -> tuple:
+    parsed = urlparse(raw_url)
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").lower()
+    port = parsed.port
+    if port is None:
+        port = 443 if scheme == "https" else (80 if scheme == "http" else None)
+    return (
+        scheme,
+        parsed.username or "",
+        parsed.password or "",
+        host,
+        port,
+        (parsed.path or "").rstrip("/"),
+        parsed.params or "",
+        parsed.query or "",
+        parsed.fragment or "",
+    )
+
+
 def _probe_fofa(fofa_url: str | None, fofa_key: str | None, start_ts: float) -> dict:
-    base_url = (fofa_url if fofa_url is not None else getattr(Config, "FOFA_URL", "")) or "https://fofa.info"
+    stored_url = str(getattr(Config, "FOFA_URL", "") or "").strip().rstrip("/") or "https://fofa.info"
+    base_url = (fofa_url if fofa_url is not None else stored_url) or "https://fofa.info"
     base_url = str(base_url).strip().rstrip("/") or "https://fofa.info"
+
+    is_custom_url = False
+    if fofa_url is not None:
+        try:
+            is_custom_url = _normalize_fofa_origin_key(base_url) != _normalize_fofa_origin_key(stored_url)
+        except ValueError:
+            is_custom_url = base_url != stored_url
+
+    if fofa_key is None and is_custom_url:
+        return _build_plugin_result(
+            "fofa",
+            status="unconfigured",
+            message="使用自定义 FOFA URL 探测时需显式提供 FOFA API Key",
+            probe_mode="account",
+            consumes_quota=False,
+            start_ts=start_ts,
+        )
+
     key = str(fofa_key if fofa_key is not None else getattr(Config, "FOFA_KEY", "") or "").strip()
 
     if not key:
@@ -163,8 +202,11 @@ def _probe_fofa(fofa_url: str | None, fofa_key: str | None, start_ts: float) -> 
         )
 
     url = f"{base_url}/api/v1/info/my"
-    parsed_fofa = urlparse(url)
-    if parsed_fofa.scheme not in ("http", "https") or not parsed_fofa.hostname:
+    try:
+        parsed_fofa = urlparse(url)
+    except ValueError:
+        parsed_fofa = None
+    if parsed_fofa is None or parsed_fofa.scheme not in ("http", "https") or not parsed_fofa.hostname:
         return _build_plugin_result(
             "fofa",
             status="unreachable",
@@ -1423,9 +1465,13 @@ def _probe_bing_engine(cookie: str) -> dict:
 
     # 仅允许在 bing.com 域名内安全跟随一次常规重定向，并识别是否被跳离中文站或进入验证页
     if status_code in (301, 302, 303, 307, 308) and location:
-        next_url = urljoin(url, location)
-        parsed_next = urlparse(next_url)
-        next_host = (parsed_next.hostname or "").lower()
+        try:
+            next_url = urljoin(url, location)
+            parsed_next = urlparse(next_url)
+        except ValueError:
+            next_url = location
+            parsed_next = None
+        next_host = ((parsed_next.hostname if parsed_next else "") or "").lower()
         lower_loc = next_url.lower()
         if any(k in lower_loc for k in ("captcha", "challenge", "verify", "login", "account")):
             return {
@@ -1442,7 +1488,7 @@ def _probe_bing_engine(cookie: str) -> dict:
                 ),
                 "detail": {"http_status": status_code, "location": location[:160]},
             }
-        if next_host == "bing.com" or next_host.endswith(".bing.com"):
+        if parsed_next is not None and parsed_next.scheme == "https" and (next_host == "bing.com" or next_host.endswith(".bing.com")):
             try:
                 resp = utils.http_req(next_url, "get", headers=headers, proxy_domain="intel", timeout=PROBE_TIMEOUT)
                 status_code = resp.status_code

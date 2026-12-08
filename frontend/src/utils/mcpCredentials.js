@@ -230,34 +230,91 @@ export function extractAuditPivot(record = {}) {
     parsedParams = null;
   }
 
-  const scopeIdFromParams = (
-    typeof parsedParams?.scope_id === 'string' && /^[a-fA-F0-9]{24}$/.test(parsedParams.scope_id)
-      ? parsedParams.scope_id
-      : (paramsSummary.match(/"scope_id"\s*:\s*"([a-fA-F0-9]{24})"/)?.[1] || '')
-  );
-  const taskIdFromParams = (
-    typeof parsedParams?.task_id === 'string' && /^[a-fA-F0-9]{24}$/.test(parsedParams.task_id)
-      ? parsedParams.task_id
-      : (paramsSummary.match(/"task_id"\s*:\s*"([a-fA-F0-9]{24})"/)?.[1] || '')
-  );
+  const isObjectId = value => typeof value === 'string' && /^[a-fA-F0-9]{24}$/.test(value.trim());
+
+  const extractFirstFilterToken = field => {
+    const val = parsedParams?.filter?.[field];
+    if (Array.isArray(val)) {
+      const hit = val.find(item => typeof item === 'string' && item.trim());
+      return hit ? hit.trim() : '';
+    }
+    return typeof val === 'string' ? val.trim() : '';
+  };
+
+  let scopeIdFromParams = parsedParams
+    ? (isObjectId(parsedParams.scope_id) ? parsedParams.scope_id.trim() : '')
+    : (paramsSummary.match(/"scope_id"\s*:\s*"([a-fA-F0-9]{24})"/)?.[1] || '');
+  if (!scopeIdFromParams && toolName === 'scopesentry:get_project') {
+    if (parsedParams && isObjectId(parsedParams.id)) {
+      scopeIdFromParams = parsedParams.id.trim();
+    } else if (isObjectId(target)) {
+      scopeIdFromParams = target;
+    } else if (!parsedParams) {
+      scopeIdFromParams = paramsSummary.match(/"id"\s*:\s*"([a-fA-F0-9]{24})"/)?.[1] || '';
+    }
+  } else if (!scopeIdFromParams && toolName === 'scopesentry:list_assets') {
+    if (parsedParams) {
+      const projectToken = extractFirstFilterToken('project');
+      if (isObjectId(projectToken)) {
+        scopeIdFromParams = projectToken;
+      }
+    } else {
+      scopeIdFromParams = paramsSummary.match(/"project"\s*:\s*(?:\[\s*)?"([a-fA-F0-9]{24})"/)?.[1] || '';
+    }
+  }
+
+  let taskIdFromParams = parsedParams
+    ? (isObjectId(parsedParams.task_id) ? parsedParams.task_id.trim() : '')
+    : (paramsSummary.match(/"task_id"\s*:\s*"([a-fA-F0-9]{24})"/)?.[1] || '');
+  if (!taskIdFromParams && toolName === 'scopesentry:list_assets') {
+    if (parsedParams) {
+      const taskToken = extractFirstFilterToken('task');
+      if (isObjectId(taskToken)) {
+        taskIdFromParams = taskToken;
+      } else {
+        const suffixMatch = taskToken.match(/\[([a-fA-F0-9]{24})\]\s*$/);
+        if (suffixMatch) {
+          taskIdFromParams = suffixMatch[1];
+        }
+      }
+    } else {
+      const rawTaskMatch = paramsSummary.match(/"task"\s*:\s*(?:\[\s*)?"(?:[^"\\]*\[)?([a-fA-F0-9]{24})\]?"/);
+      if (rawTaskMatch) taskIdFromParams = rawTaskMatch[1];
+    }
+  }
+
+  const TASK_SUMMARY_TOOLS = ['create_scan_task', 'stop_scan_task', 'get_task_status'];
+  const TASK_TARGET_TOOLS = ['get_task_status', 'stop_scan_task', 'get_asset_profile', 'get_enterprise_profile'];
 
   let taskId = '';
   if (taskIdFromParams) {
     taskId = taskIdFromParams;
-  } else if (OBJECT_ID_RE.test(target) && ['get_task_status', 'stop_scan_task', 'get_asset_profile', 'get_enterprise_profile'].includes(toolName)) {
+  } else if (
+    OBJECT_ID_RE.test(target)
+    && TASK_TARGET_TOOLS.includes(toolName)
+    && target !== scopeIdFromParams
+  ) {
     taskId = target.match(OBJECT_ID_RE)[1];
-  } else if (OBJECT_ID_RE.test(summary)) {
+  } else if (TASK_SUMMARY_TOOLS.includes(toolName) && OBJECT_ID_RE.test(summary)) {
     taskId = summary.match(OBJECT_ID_RE)[1];
-  } else if (!scopeIdFromParams && OBJECT_ID_RE.test(paramsSummary)) {
-    taskId = paramsSummary.match(OBJECT_ID_RE)[1];
   }
 
   let assetQuery = null;
-  if (scopeIdFromParams && (toolName === 'search_assets' || toolName === 'list_asset_groups' || toolName === 'get_attack_surface_summary')) {
+  if (
+    scopeIdFromParams
+    && [
+      'search_assets',
+      'list_asset_groups',
+      'get_attack_surface_summary',
+      'get_asset_profile',
+      'scopesentry:get_project',
+      'scopesentry:list_assets',
+    ].includes(toolName)
+  ) {
     assetQuery = { path: '/groupAssetsManagement/groupAssetsDetail', query: { scope_id: scopeIdFromParams, view: 'asm' } };
-  } else if (toolName === 'list_asset_groups') {
+  } else if (toolName === 'list_asset_groups' || toolName === 'scopesentry:list_projects_data') {
     assetQuery = { path: '/group', query: target ? { name: target } : {} };
-  } else if (toolName === 'list_tasks') {
+  } else if (toolName === 'list_tasks' || toolName === 'scopesentry:list_tasks') {
     assetQuery = { path: '/taskList', query: target ? { tab: 'task', target } : { tab: 'task' } };
   } else if (toolName === 'list_enterprises') {
     assetQuery = { path: '/taskList', query: target ? { tab: 'icp', target } : { tab: 'icp' } };
@@ -277,22 +334,26 @@ export function extractAuditPivot(record = {}) {
         const match = paramsSummary.match(/"asset_type"\s*:\s*"(site|domain|ip|vuln|service|fileleak|wih|url|cert|npoc_service)"/);
         if (match) assetType = match[1];
       }
-      const fieldMap = {
-        site: 'site',
-        domain: 'domain',
-        ip: 'ip',
-        vuln: 'vul_name',
-        service: 'service_name',
-        fileleak: 'url',
-        wih: 'content',
-        url: 'url',
-        cert: 'ip',
-        npoc_service: 'scheme',
-      };
-      const searchTab = ['site', 'domain', 'ip', 'vuln', 'service', 'fileleak', 'wih', 'url', 'cert', 'npoc_service'].includes(assetType)
-        ? assetType
-        : 'site';
-      assetQuery = { path: '/asset-search', query: { tab: searchTab, [fieldMap[searchTab] || 'site']: target } };
+      if (assetType === 'npoc_service') {
+        // AssetSearch.vue 已将 npoc_service 归并至统一 service 页签（使用 service_name + sources=npoc，不识别 scheme）
+        assetQuery = { path: '/asset-search', query: { tab: 'service', service_name: target, sources: 'npoc' } };
+      } else {
+        const fieldMap = {
+          site: 'site',
+          domain: 'domain',
+          ip: 'ip',
+          vuln: 'vul_name',
+          service: 'service_name',
+          fileleak: 'url',
+          wih: 'content',
+          url: 'url',
+          cert: 'ip',
+        };
+        const searchTab = Object.prototype.hasOwnProperty.call(fieldMap, assetType)
+          ? assetType
+          : 'site';
+        assetQuery = { path: '/asset-search', query: { tab: searchTab, [fieldMap[searchTab] || 'site']: target } };
+      }
     } else if (toolName === 'get_enterprise_profile' && target.includes('.')) {
       assetQuery = { path: '/asset-search', query: { tab: 'site', site: target } };
     }

@@ -1464,11 +1464,16 @@ wait_worker_ready() {
     echo "⏳ 正在等待扫描任务 Worker (arl-worker-prod) 消费者就绪..."
     local max_wait="${ARL_WORKER_READY_TIMEOUT:-60}"
     local interval="${ARL_WORKER_READY_INTERVAL:-3}"
-    local wait_time=0
+    if ! [[ "$max_wait" =~ ^[0-9]+$ ]]; then
+        max_wait=60
+    fi
+    local start_sec="$SECONDS"
+    local elapsed=0
 
-    while [ "$wait_time" -lt "$max_wait" ]; do
+    while true; do
         if docker exec arl-worker-prod bash -c "cd /code/backend && /code/backend/.venv-docker/bin/celery -A app.celerytask.celery inspect -t 5 ping" > /dev/null 2>&1; then
-            echo "✅ 扫描任务 Worker 消费者已就绪 (耗时 ${wait_time} 秒)"
+            elapsed=$((SECONDS - start_sec))
+            echo "✅ 扫描任务 Worker 消费者已就绪 (耗时 ${elapsed} 秒)"
             return 0
         fi
 
@@ -1489,11 +1494,23 @@ wait_worker_ready() {
             return 1
         fi
 
-        if [ "$interval" -gt 0 ] 2>/dev/null; then
-            sleep "$interval"
+        elapsed=$((SECONDS - start_sec))
+        if [ "$elapsed" -ge "$max_wait" ]; then
+            break
         fi
-        wait_time=$((wait_time + interval))
-        echo "  ⏳ Worker 消费者探活中... (${wait_time} / ${max_wait} 秒)"
+
+        if [ "$interval" -gt 0 ] 2>/dev/null; then
+            local remain=$((max_wait - elapsed))
+            local sleep_sec="$interval"
+            if [ "$sleep_sec" -gt "$remain" ]; then
+                sleep_sec="$remain"
+            fi
+            sleep "$sleep_sec"
+        else
+            sleep 0.1 2>/dev/null || sleep 1
+        fi
+        elapsed=$((SECONDS - start_sec))
+        echo "  ⏳ Worker 消费者探活中... (${elapsed} / ${max_wait} 秒)"
     done
 
     echo ""

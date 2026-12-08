@@ -308,4 +308,79 @@ test('extractAuditPivot extracts task_id and asset search routes for one-click d
     params_summary: JSON.stringify({ query: 'kibana', asset_type: 'service' }),
   });
   assert.deepEqual(serviceSearchPivot.assetRoute, { path: '/asset-search', query: { tab: 'service', service_name: 'kibana' } });
+
+  // P2-4: policy_id on failed create_scan_task MUST NOT be mistaken for taskId
+  const pid = '670000000000000000000099';
+  const failedCreatePivot = extractAuditPivot({
+    tool_name: 'create_scan_task',
+    target: 'example.com',
+    summary: '',
+    params_summary: JSON.stringify({ name: 'test', target: 'example.com', policy_id: pid }),
+  });
+  assert.equal(failedCreatePivot.taskId, '');
+  assert.equal(failedCreatePivot.taskRoute, null);
+
+  // P2-4: scopesentry:get_project & scopesentry:list_assets(filter.project) map to scope_id, NOT taskId
+  const ssProjectPivot = extractAuditPivot({
+    tool_name: 'scopesentry:get_project',
+    target: sid,
+    summary: `同步项目元数据: ${sid}`,
+    params_summary: JSON.stringify({ id: sid }),
+  });
+  assert.equal(ssProjectPivot.taskId, '');
+  assert.equal(ssProjectPivot.taskRoute, null);
+  assert.deepEqual(ssProjectPivot.assetRoute, { path: '/groupAssetsManagement/groupAssetsDetail', query: { scope_id: sid, view: 'asm' } });
+
+  const ssAssetsScopePivot = extractAuditPivot({
+    tool_name: 'scopesentry:list_assets',
+    target: sid,
+    params_summary: JSON.stringify({ asset_type: 'asset', filter: { project: [sid] } }),
+  });
+  assert.equal(ssAssetsScopePivot.taskId, '');
+  assert.equal(ssAssetsScopePivot.taskRoute, null);
+  assert.deepEqual(ssAssetsScopePivot.assetRoute, { path: '/groupAssetsManagement/groupAssetsDetail', query: { scope_id: sid, view: 'asm' } });
+
+  const ssAssetsTaskPivot = extractAuditPivot({
+    tool_name: 'scopesentry:list_assets',
+    target: `Dup Scan [${tid}]`,
+    params_summary: JSON.stringify({ asset_type: 'subdomain', filter: { task: [`Dup Scan [${tid}]`] } }),
+  });
+  assert.equal(ssAssetsTaskPivot.taskId, tid);
+  assert.deepEqual(ssAssetsTaskPivot.taskRoute, { path: '/taskList/taskDetail', query: { task_id: tid } });
+
+  // P2-4: get_asset_profile with scope_id navigates to asset group ASM view (without fake taskId)
+  const scopedProfilePivot = extractAuditPivot({
+    tool_name: 'get_asset_profile',
+    target: 'api.example.com',
+    params_summary: JSON.stringify({ target: 'api.example.com', scope_id: sid }),
+  });
+  assert.equal(scopedProfilePivot.taskRoute, null);
+  assert.deepEqual(scopedProfilePivot.assetRoute, { path: '/groupAssetsManagement/groupAssetsDetail', query: { scope_id: sid, view: 'asm' } });
+
+  // P2-4: npoc_service navigates to unified service tab with service_name + sources=npoc (consistent with AssetSearch.vue)
+  const npocSearchPivot = extractAuditPivot({
+    tool_name: 'search_assets',
+    target: 'redis',
+    params_summary: JSON.stringify({ query: 'redis', asset_type: 'npoc_service' }),
+  });
+  assert.deepEqual(npocSearchPivot.assetRoute, {
+    path: '/asset-search',
+    query: { tab: 'service', service_name: 'redis', sources: 'npoc' },
+  });
+
+  // P2-4: valid (untruncated) JSON params_summary must NOT trigger raw regex match inside arbitrary string values
+  const embeddedLiteralPivot = extractAuditPivot({
+    tool_name: 'search_assets',
+    target: 'literal-search',
+    params_summary: JSON.stringify({
+      query: `"scope_id":"${sid}" "task_id":"${tid}"`,
+      asset_type: 'site',
+    }),
+  });
+  assert.equal(embeddedLiteralPivot.taskId, '');
+  assert.equal(embeddedLiteralPivot.taskRoute, null);
+  assert.deepEqual(embeddedLiteralPivot.assetRoute, {
+    path: '/asset-search',
+    query: { tab: 'site', site: 'literal-search' },
+  });
 });

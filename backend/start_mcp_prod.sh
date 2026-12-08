@@ -28,4 +28,4 @@ export ARL_MCP_ASYNC_AUDIT="${ARL_MCP_ASYNC_AUDIT:-true}"
 export ARL_MONGO_MAX_POOL_SIZE="${ARL_MONGO_MAX_POOL_SIZE:-64}"
 
 echo "🚀 正在启动 ARL-Next 原生异步 MCP 服务 (端口 5005, workers=${ARL_MCP_THREAD_WORKERS})..."
-python3 -m app.mcp_server --host 0.0.0.0 --port 5005
+exec python3 -m app.mcp_server --host 0.0.0.0 --port 5005

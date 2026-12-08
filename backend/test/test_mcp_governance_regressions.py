@@ -961,3 +961,270 @@ def test_asset_profile_scope_id_isolation_and_short_cache(app_env, mcp):
     ))
     assert is_err_conflict
     server.close_executor()
+
+
+def test_streamable_http_rejects_idless_requests_and_returns_503_on_tools_list(app_env, mcp):
+    """P1-3 & P2-2: 仅 notifications/* 允许缺 id 返回 202；其余请求缺 id/null 返回 400 且不建会话/不执行工具；tools/list 策略异常返回 503。"""
+    module, server = mcp
+    ro_token, _ = create_key(app_env, scopes=['asset:read'], suffix='n')
+    profile_mock = Mock(return_value={'target': 'example.test'})
+    app_env.monkeypatch.setattr(module, 'build_asset_profile', profile_mock)
+
+    async def send_http(path, payload, sid=None):
+        body = json.dumps(payload).encode()
+        sid_hdr = f'Mcp-Session-Id: {sid}\r\n' if sid else ''
+        raw_req = (
+            f'POST {path} HTTP/1.1\r\nHost: fixture\r\nAuthorization: Bearer {ro_token}\r\n'
+            f'{sid_hdr}Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n'
+        ).encode() + body
+        reader = asyncio.StreamReader()
+        reader.feed_data(raw_req)
+        reader.feed_eof()
+        writer = MemoryWriter()
+        await server.handle_client(reader, writer)
+        return bytes(writer.output)
+
+    async def scenario():
+        # 1. initialize / tools/list / tools/call / ping 缺 id 或 id=null 一律 400
+        for bad_payload in (
+            {'jsonrpc': '2.0', 'method': 'initialize', 'params': {'protocolVersion': '2025-06-18'}},
+            {'jsonrpc': '2.0', 'id': None, 'method': 'initialize', 'params': {'protocolVersion': '2025-06-18'}},
+            {'jsonrpc': '2.0', 'method': 'tools/list', 'params': {}},
+            {'jsonrpc': '2.0', 'id': None, 'method': 'tools/list', 'params': {}},
+            {'jsonrpc': '2.0', 'method': 'tools/call', 'params': {'name': 'get_asset_profile', 'arguments': {'target': 'example.test'}}},
+            {'jsonrpc': '2.0', 'id': None, 'method': 'tools/call', 'params': {'name': 'get_asset_profile', 'arguments': {'target': 'example.test'}}},
+            {'jsonrpc': '2.0', 'method': 'ping', 'params': {}},
+            {'jsonrpc': '2.0', 'id': True, 'method': 'ping', 'params': {}},
+            {'jsonrpc': '2.0', 'id': 1, 'method': ''},
+            {'jsonrpc': '2.0', 'method': 'notifications/', 'params': {}},
+            # 前后空格的 method 必须在 arguments 校验前 strip，防止绕过 400 与触发 429 审计崩溃
+            {'jsonrpc': '2.0', 'id': 1, 'method': ' tools/call ', 'params': {'name': 'get_asset_profile', 'arguments': 'not-a-dict'}},
+        ):
+            resp = await send_http('/mcp', bad_payload)
+            assert b'400 Bad Request' in resp, (bad_payload, resp)
+        assert len(server.http_sessions) == 0
+        profile_mock.assert_not_called()
+
+        # 2. id=0 与 id="" 是合法 JSON-RPC 2.0 请求 ID，应正常放行
+        zero_resp = await send_http('/mcp', {'jsonrpc': '2.0', 'id': 0, 'method': 'ping', 'params': {}})
+        assert b'200 OK' in zero_resp and json.loads(zero_resp.split(b'\r\n\r\n', 1)[1])['id'] == 0
+
+        # 3. notifications/* 无 id / id: null 返回 202 Accepted
+        notif_resp = await send_http('/mcp', {'jsonrpc': '2.0', 'method': 'notifications/initialized', 'params': {}})
+        assert b'202 Accepted' in notif_resp
+        notif_null = await send_http('/mcp', {'jsonrpc': '2.0', 'id': None, 'method': 'notifications/cancelled', 'params': {}})
+        assert b'202 Accepted' in notif_null
+
+        # 4. tools/list 遭遇 MCPRequestError(503) 返回 HTTP 503 而非静默断开 TCP
+        broken_cfg = Mock()
+        broken_cfg.find_one.side_effect = RuntimeError('mongo unavailable')
+        app_env.monkeypatch.setattr(
+            app_env.utils, 'conn_db',
+            lambda name: broken_cfg if name == 'mcp_config' else app_env.db[name],
+        )
+        for ep in ('/mcp', '/mcp/scopesentry'):
+            resp_503 = await send_http(ep, {'jsonrpc': '2.0', 'id': 7, 'method': 'tools/list', 'params': {}})
+            assert b'503 Service Unavailable' in resp_503, (ep, resp_503)
+
+    asyncio.run(scenario())
+    server.close_executor()
+
+
+def test_sse_429_audit_extracts_structured_target_and_graceful_sigterm_flushes_audit(app_env, mcp):
+    """P1-4 (SSE target) & P2-1 (start_mcp_prod.sh exec + SIGTERM flush_audit_logs)."""
+    import pathlib
+    import signal
+    import sys
+
+    module, server = mcp
+    server._record_audit_log = module.MCPServer._record_audit_log.__get__(server)
+    security = sys.modules['app.mcp_security']
+    app_env.monkeypatch.setattr(security.time, 'time', lambda: 4800.0)
+    app_env.db.mcp_config.insert_one({'_id': 'global', 'rate_limit_per_min': 10})
+    token, _ = create_key(app_env, scopes=['asset:read'], suffix='t')
+    user = server.authenticate_token(token)
+    server.sessions['sse-fix'] = module.MCPSession('sse-fix', user)
+
+    async def post_structured():
+        body = json.dumps({
+            'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+            'params': {'name': 'search_assets', 'arguments': {'asset_type': 'site', 'finger': 'SpringBoot'}},
+        }).encode()
+        reader = asyncio.StreamReader()
+        reader.feed_data((
+            f'POST /mcp/message?sessionId=sse-fix HTTP/1.1\r\nHost: fixture\r\n'
+            f'Token: {token}\r\nContent-Length: {len(body)}\r\n\r\n'
+        ).encode() + body)
+        reader.feed_eof()
+        writer = MemoryWriter()
+        await server.handle_client(reader, writer)
+        return bytes(writer.output)
+
+    async def scenario_sse_429():
+        for _ in range(10):
+            assert b'202 Accepted' in await post_structured()
+        await asyncio.gather(*list(server.pending), return_exceptions=True)
+        resp_429 = await post_structured()
+        assert b'429 Too Many Requests' in resp_429
+        await server.flush_audit_logs()
+
+    asyncio.run(scenario_sse_429())
+    rate_log = app_env.db.mcp_log.find_one({'status': 'denied', 'error_message': {'$regex': 'rate limit'}})
+    assert rate_log is not None and rate_log['target'] == 'SpringBoot'
+
+    # start_mcp_prod.sh 必须使用 exec 使 Python 成为 PID 1
+    start_script = (pathlib.Path(__file__).resolve().parents[1] / 'start_mcp_prod.sh').read_text(encoding='utf-8')
+    assert 'exec python3 -m app.mcp_server' in start_script
+
+    # SIGTERM 优雅停机：即使存在活跃 SSE 长连接、空闲 TCP 连接与在途 Streamable HTTP RPC，也不得死锁且须落盘审计日志
+    srv2 = module.MCPServer(host='127.0.0.1', port=0)
+    flushed = []
+    http_started = asyncio.Event()
+
+    async def slow_audit():
+        await asyncio.sleep(0.05)
+        flushed.append('done')
+
+    async def scenario_sigterm():
+        loop_ref = asyncio.get_running_loop()
+
+        def slow_profile(target, task_id='', scope_id=''):
+            loop_ref.call_soon_threadsafe(http_started.set)
+            time.sleep(0.12)
+            return {'status': 'ok', 'target': target}
+
+        app_env.monkeypatch.setattr(module, 'build_asset_profile', slow_profile)
+        run_task = asyncio.create_task(srv2.start())
+        while srv2.server is None:
+            await asyncio.sleep(0.01)
+        port = srv2.server.sockets[0].getsockname()[1]
+
+        # 1) 活跃 SSE 长连接
+        sse_r, sse_w = await asyncio.open_connection('127.0.0.1', port)
+        sse_w.write(f'GET /mcp/sse HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\n\r\n'.encode())
+        await sse_w.drain()
+        endpoint_chunk = await asyncio.wait_for(sse_r.read(1024), timeout=2.0)
+        assert b'event: endpoint' in endpoint_chunk
+
+        # 2) 空闲未发请求的 TCP 连接
+        idle_r, idle_w = await asyncio.open_connection('127.0.0.1', port)
+
+        # 3) 在途 Streamable HTTP tools/call（须完成响应并将审计落盘）
+        call_body = json.dumps({
+            'jsonrpc': '2.0', 'id': 42, 'method': 'tools/call',
+            'params': {'name': 'get_asset_profile', 'arguments': {'target': 'inflight.example'}},
+        }).encode()
+        http_r, http_w = await asyncio.open_connection('127.0.0.1', port)
+        http_w.write((
+            f'POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\n'
+            f'Content-Type: application/json\r\nContent-Length: {len(call_body)}\r\n\r\n'
+        ).encode() + call_body)
+        await http_w.drain()
+        await asyncio.wait_for(http_started.wait(), timeout=2.0)
+
+        audit_t = asyncio.create_task(slow_audit())
+        srv2._audit_tasks.add(audit_t)
+        audit_t.add_done_callback(srv2._audit_tasks.discard)
+
+        os.kill(os.getpid(), signal.SIGTERM)
+        await asyncio.wait_for(run_task, timeout=3.0)
+        http_resp = await asyncio.wait_for(http_r.read(), timeout=2.0)
+        assert b'200 OK' in http_resp and b'inflight.example' in http_resp
+        for w in (sse_w, idle_w, http_w):
+            w.close()
+
+    # 切到下一分钟桶，确保在途 HTTP tools/call 不受前面 429 用例限流
+    app_env.monkeypatch.setattr(security.time, 'time', lambda: 4900.0)
+    asyncio.run(scenario_sigterm())
+    assert flushed == ['done']
+    assert app_env.db.mcp_log.find_one({'tool_name': 'get_asset_profile', 'target': 'inflight.example'}) is not None
+
+    # record_mcp_audit 收到非 dict args 时也不应抛异常丢日志
+    security.record_mcp_audit(user, 'scopesentry:list_assets', 'x', 'raw-non-dict', {'status': 'denied', 'message': 'rate limit'}, True, 0)
+    assert app_env.db.mcp_log.find_one({'tool_name': 'scopesentry:list_assets', 'target': 'x', 'status': 'denied'}) is not None
+    server.close_executor()
+
+
+def test_mcp_asset_boundary_guards_pagination_unicode_and_task_id(app_env, mcp):
+    """P2-5: page/skip 上限、exact_total 短路、vuln 无 count 内存防护、Unicode ² 不 500、build_asset_profile 非法 task_id 400。"""
+    import sys
+
+    route = load_source(app_env.monkeypatch, 'app.routes.mcp', 'app/routes/mcp.py')
+    asset_mod = sys.modules['app.mcp_asset']
+    ro_token, _ = create_key(app_env, scopes=['asset:read'], suffix='b')
+    client = make_client(app_env, route.ns)
+    headers = {'Token': ro_token}
+
+    app_env.db.site.insert_one({'site': 'https://boundary.example', 'title': 'x² portal'})
+
+    # 1. Unicode ² 满足 str.isdigit() 但 int('²') 抛 ValueError；修复后返回 200 而非 500
+    uni_res = client.get('/api/mcp/search_assets?query=%C2%B2&asset_type=site', headers=headers)
+    assert uni_res.status_code == 200
+    assert uni_res.get_json()['total_matched'] == 1
+
+    # 2. build_asset_profile 非法 task_id 返回 400（与 scope_id 一致）
+    bad_tid = client.get('/api/mcp/asset_profile?target=boundary.example&task_id=not-a-valid-oid', headers=headers)
+    assert bad_tid.status_code == 400
+    assert 'task_id' in bad_tid.get_json()['message']
+    bad_tid_direct = asset_mod.build_asset_profile('boundary.example', task_id='z' * 24)
+    assert bad_tid_direct['code'] == 400 and bad_tid_direct['status'] == 'error'
+
+    # 3. page/skip 上限钳位，防止超过 32 位整数，且 exact_total 已知且 skip >= exact_total 时短路不执行 find()
+    find_spy = Mock(side_effect=AssertionError('find() must be skipped when skip >= exact_total'))
+    counting_stub = type('StubColl', (), {
+        'count_documents': lambda self, q: 5,
+        'find': find_spy,
+    })()
+    app_env.monkeypatch.setattr(
+        app_env.utils, 'conn_db',
+        lambda name: counting_stub if name == 'site' else app_env.db[name],
+    )
+    res_hi, err_hi = asset_mod.search_mcp_assets(query='boundary', asset_type='site', limit=1000, max_search_limit=1000, page=10**20)
+    assert not err_hi
+    assert res_hi['items'] == [] and res_hi['total_matched'] == 5 and res_hi['has_more'] is False
+    assert (res_hi['page'] - 1) * res_hi['limit'] <= asset_mod.MCP_MAX_SKIP
+    find_spy.assert_not_called()
+
+    # 4. _parse_pagination 同样钳位在 MCP_MAX_PAGE / MCP_MAX_SKIP 内
+    bp, bs, perr = asset_mod._parse_pagination(10**20, 50, max_size=50)
+    assert perr is None and bp <= asset_mod.MCP_MAX_PAGE and (bp - 1) * bs <= asset_mod.MCP_MAX_SKIP
+
+    # 5. vuln 集合无 count_documents 能力且 skip > MCP_VULN_FALLBACK_MAX_SCAN 时返回错误避免内存暴涨
+    no_count_stub = type('NoCountColl', (), {'find': Mock(side_effect=AssertionError('must reject huge uncounted skip'))})()
+    app_env.monkeypatch.setattr(
+        app_env.utils, 'conn_db',
+        lambda name: no_count_stub if name in ('vuln', 'nuclei_result') else app_env.db[name],
+    )
+    res_vuln, err_vuln = asset_mod.search_mcp_assets(query='cve', asset_type='vuln', limit=100, max_search_limit=1000, page=500)
+    assert err_vuln is True and 'Pagination offset' in res_vuln['message']
+
+    # 6. 到达 max_page 钳位上限时 has_more=False（防止调用方死循环翻页），truncated=True 如实标记截断
+    class _HugeCursor:
+        def sort(self, *a, **kw): return self
+        def skip(self, n): return self
+        def limit(self, n): return [{'site': 'https://cap.example'}]
+
+    huge_stub = type('HugeColl', (), {
+        'count_documents': lambda self, q: 500_000,
+        'find': lambda self, q, p=None: _HugeCursor(),
+    })()
+    app_env.monkeypatch.setattr(
+        app_env.utils, 'conn_db',
+        lambda name: huge_stub if name == 'site' else app_env.db[name],
+    )
+    res_cap, err_cap = asset_mod.search_mcp_assets(query='cap', asset_type='site', limit=20, max_search_limit=1000, page=10_000)
+    assert not err_cap
+    assert res_cap['page'] == asset_mod.MCP_MAX_PAGE
+    assert res_cap['has_more'] is False and res_cap['truncated'] is True
+
+    # 7. build_enterprise_profile 保留 2_147_483_647 兼容页码，但 skip >= total 时短路不调 find().skip()
+    icp_tid = str(app_env.db.icp_task.insert_one({'name': 'cap-ent', 'status': 'done'}).inserted_id)
+    icp_find_spy = Mock(side_effect=AssertionError('icp_asset.find() must be skipped when skip >= total'))
+    icp_stub = type('IcpStub', (), {'count_documents': lambda self, q: 0, 'find': icp_find_spy})()
+    app_env.monkeypatch.setattr(
+        app_env.utils, 'conn_db',
+        lambda name: icp_stub if name == 'icp_asset' else app_env.db[name],
+    )
+    ent_res = asset_mod.build_enterprise_profile('', 'web', 10**50, 100, icp_tid)
+    assert ent_res['pagination']['page'] == 2_147_483_647 and ent_res.get('items', []) == []
+    icp_find_spy.assert_not_called()

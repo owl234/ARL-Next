@@ -421,7 +421,10 @@ class PersistenceTests(unittest.TestCase):
                 for operation in operations:
                     database.asset_wih.update_one(operation._filter, operation._doc, upsert=operation._upsert)
 
-        env = {"utils": types.SimpleNamespace(conn_db=lambda name: Collection(), curr_date_obj=lambda: "now")}
+        env = {
+            "utils": types.SimpleNamespace(conn_db=lambda name: Collection(), curr_date_obj=lambda: "now"),
+            "logger": mock.Mock(),
+        }
         execute_nodes(discovery.BACKEND / "app/services/asset_wih_monitor.py", env,
                       lambda node: isinstance(node, ast.ClassDef) and node.name == "AssetWihMonitor")
         monitor = env["AssetWihMonitor"]("scope-a")
@@ -433,18 +436,32 @@ class PersistenceTests(unittest.TestCase):
         response.source = "new.js"
         response.api_request["line"] = 20
         response.api_request.update(verified=True, probe={"state": "responded", "status_code": 403})
-        self.assertEqual(monitor._batch_save_wih_results([response]), [])
-        current = database.asset_wih.find_one({"scope_id": "scope-a"})
-        self.assertEqual(current["api_request"]["probe"]["status_code"], 403)
-        self.assertEqual(current["save_date"], "old")
-        self.assertEqual(current["update_date"], "now")
-        self.assertEqual(current["source"], "app.js")
-        self.assertEqual(current["api_request"]["line"], 1)
-        self.assertFalse(database.asset_wih.find_one({"scope_id": "scope-b"})["api_request"]["verified"])
-        self.assertEqual(database.asset_wih.count_documents({}), 2)
-        # 后续仅静态识别不应清除上一次主动采集的观测。
-        monitor._batch_save_wih_results([old])
-        self.assertEqual(database.asset_wih.find_one({"scope_id": "scope-a"})["api_request"], current["api_request"])
+        cascade_stub = types.ModuleType("app.services.asset_cascade_service")
+        cascade_stub.is_scope_target_alive = lambda scope_id, target=None, **kw: scope_id == "scope-a"
+        module_patches = {"app.services.asset_cascade_service": cascade_stub}
+        import sys
+        for pkg_name in ("app", "app.services"):
+            if pkg_name not in sys.modules:
+                pkg = types.ModuleType(pkg_name)
+                pkg.__path__ = []
+                module_patches[pkg_name] = pkg
+        with mock.patch.dict(sys.modules, module_patches):
+            self.assertEqual(monitor._batch_save_wih_results([response]), [])
+            current = database.asset_wih.find_one({"scope_id": "scope-a"})
+            self.assertEqual(current["api_request"]["probe"]["status_code"], 403)
+            self.assertEqual(current["save_date"], "old")
+            self.assertEqual(current["update_date"], "now")
+            self.assertEqual(current["source"], "app.js")
+            self.assertEqual(current["api_request"]["line"], 1)
+            self.assertFalse(database.asset_wih.find_one({"scope_id": "scope-b"})["api_request"]["verified"])
+            self.assertEqual(database.asset_wih.count_documents({}), 2)
+            # 后续仅静态识别不应清除上一次主动采集的观测。
+            monitor._batch_save_wih_results([old])
+            self.assertEqual(database.asset_wih.find_one({"scope_id": "scope-a"})["api_request"], current["api_request"])
+            # 若资产组已删除，存活栅栏应记录 logger.warning 并安全中止写入
+            deleted_monitor = env["AssetWihMonitor"]("scope-deleted")
+            self.assertEqual(deleted_monitor._batch_save_wih_results([response]), [])
+            env["logger"].warning.assert_called()
 
     def test_normal_task_persists_response_metadata_under_its_own_namespace(self):
         record = discovery.record_module.WihRecord("api_endpoint", "GET /api/data", "app.js", BASE, "api",

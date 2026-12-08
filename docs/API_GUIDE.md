@@ -414,8 +414,8 @@ ARL-Next 集成了 Model Context Protocol，同时支持 **Streamable HTTP (`202
 | `/mcp`（及 `/mcp/http`） | HTTP POST / DELETE (`application/json`) | 远程 MCP Streamable HTTP 端点（`POST` 处理 JSON-RPC 2.0 请求与通知并经 `Mcp-Session-Id` 维护会话，`DELETE` 关闭会话，`GET` 返回 `405`） | `Authorization: Bearer <TOKEN>`、`Token: <TOKEN>`、`X-API-Key: <TOKEN>` 或 `?token=<TOKEN>` |
 | `/mcp/scopesentry` | HTTP POST / DELETE (`application/json`) | ARTEX 资产同步兼容只读端点（ScopeSentry 协议适配器，实现 `list_projects_data`/`get_project`/`list_tasks`/`list_assets`，供原版 ARTEX「功能 → 资产同步 → ScopeSentry」直连批量同步资产组与任务；不污染标准 `/mcp` 11 工具集） | 同上（需 `asset:read` Scope） |
 | `/mcp/health` | HTTP GET (`application/json`) | 远程 MCP 异步服务网关健康探活端点（返回运行状态、活跃会话数、线程池容量与在途异步审计数） | 免鉴权（仅返回运行状态计数） |
-| `/mcp/sse` | HTTP GET (`text/event-stream`) | 远程 MCP Legacy SSE 握手端点，维持长连接并推送 `endpoint` 与消息事件 | 同上 |
-| `/mcp/message` | HTTP POST (`application/json`) | 远程 MCP Legacy SSE 消息上行端点，接收 JSON-RPC 2.0 请求（需携带 `?sessionId=`，兼容 `chunked` 编码与 `null` 参数） | 同上 |
+| `/mcp/sse` | HTTP GET (`text/event-stream`) | 远程 MCP Legacy SSE 握手端点，维持长连接并推送 `endpoint` 与消息事件 | `Authorization: Bearer <TOKEN>`、`Token: <TOKEN>`、`X-API-Key: <TOKEN>` 或 `?token=<TOKEN>` |
+| `/mcp/message` | HTTP POST (`application/json`) | 远程 MCP Legacy SSE 消息上行端点，接收 JSON-RPC 2.0 请求（需携带 `?sessionId=`，兼容 `chunked` 编码与 `null` 参数） | 同 `/mcp/sse`（校验会话绑定凭据与有效 `sessionId`） |
 | `/api/mcp/tools` | HTTP GET (`application/json`) | 按当前凭据 Scope 与全局开关交集返回可用 MCP 工具列表与参数 Schema | `Token: <TOKEN>`、`Authorization: Bearer <TOKEN>` 或 `X-API-Key: <TOKEN>` |
 | `/api/mcp/asset_profile` | HTTP GET (`application/json`) | 原生多维资产画像聚合接口（支持 `target`、可选互斥 `task_id` / `scope_id`），跨集合提取网络/Web/证书（含 `asset_cert` 兜底）/漏洞/泄露情报，内置短期缓存并自动隔离同 IP 共享 CDN/WAF 旁站至 `same_ip_sites` | 同上 |
 | `/api/mcp/attack_surface_summary` | HTTP GET (`application/json`) | 攻击面全局鸟瞰聚合接口（`scope_id` 或 `task_id` 二选一，`top_n` 1–50），单次返回 13 维计数、Top 指纹/非标端口/服务/WIH/C 段/NPoC 与漏洞摘要 | 同上 |

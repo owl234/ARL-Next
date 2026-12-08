@@ -43,6 +43,27 @@ class TestIntelProbeService(unittest.TestCase):
             self.assertFalse(res_empty["ok"])
             self.assertEqual(res_empty["status"], "unconfigured")
 
+            # P2-6: 传入自定义 fofa_url 且未显式提供 fofa_key 时，严禁携带已落库 Config.FOFA_KEY 外发
+            with patch.object(probe_svc.utils, "http_req") as mock_leak:
+                res_custom_no_key = probe_svc.probe_query_plugin("fofa", fofa_url="https://attacker.example")
+            self.assertFalse(res_custom_no_key["ok"])
+            self.assertEqual(res_custom_no_key["status"], "unconfigured")
+            mock_leak.assert_not_called()
+
+            # P2-6: 畸形自定义 fofa_url 且省略 fofa_key 也不应崩溃或携带密钥外发
+            with patch.object(probe_svc.utils, "http_req") as mock_bad_leak:
+                res_malformed_no_key = probe_svc.probe_query_plugin("fofa", fofa_url="https://[::1")
+            self.assertFalse(res_malformed_no_key["ok"])
+            self.assertEqual(res_malformed_no_key["status"], "unconfigured")
+            mock_bad_leak.assert_not_called()
+
+            # P2-6: 传入与已保存 Config.FOFA_URL 同源等价的 URL 且省略 fofa_key 时，允许复用已存 Key 探测
+            fake_saved = _FakeResp(200, {"error": False, "vip_level": 1, "remain_api_query": 100})
+            with patch.object(probe_svc.utils, "http_req", return_value=fake_saved) as mock_same:
+                res_same = probe_svc.probe_query_plugin("fofa", fofa_url="https://fofa.info:443/")
+            self.assertTrue(res_same["ok"])
+            self.assertEqual(mock_same.call_args.kwargs["params"]["key"], "saved_fofa_key_123456")
+
             # 非法 scheme 直接拦截
             res_bad_url = probe_svc.probe_query_plugin("fofa", fofa_key="draft_key_999999", fofa_url="file:///etc/passwd")
             self.assertFalse(res_bad_url["ok"])
@@ -332,6 +353,30 @@ class TestIntelProbeService(unittest.TestCase):
         self.assertEqual(res_blk["bing"]["status"], "anti_bot")
         self.assertIn("非中文", res_blk["bing"]["message"])
         self.assertEqual(res_blk["summary"]["anti_bot"], 2)
+
+        # P2-6: 必应 302 降级重定向至明文 http://cn.bing.com 时禁止跟随外发 Cookie
+        bing_calls = []
+
+        def _fake_downgrade(url, method="get", **kwargs):
+            if "so.com" in url:
+                return _FakeResp(200, text=so_html_ok)
+            bing_calls.append(url)
+            return _FakeResp(302, headers={"Location": "http://cn.bing.com/search?q=downgrade"})
+
+        with patch.object(probe_svc.utils, "http_req", side_effect=_fake_downgrade):
+            res_dg = probe_svc.probe_search_engines(so_search_cookie="", bing_search_cookie="bing_ck=secret_cookie_123")
+        self.assertEqual(res_dg["bing"]["status"], "anti_bot")
+        self.assertEqual(len(bing_calls), 1)
+
+        # P2-6: 必应 302 返回畸形 Location (非法 IPv6) 时安全降级为 anti_bot 而非抛 ValueError
+        def _fake_bad_loc(url, method="get", **kwargs):
+            if "so.com" in url:
+                return _FakeResp(200, text=so_html_ok)
+            return _FakeResp(302, headers={"Location": "https://[::1"})
+
+        with patch.object(probe_svc.utils, "http_req", side_effect=_fake_bad_loc):
+            res_bad_loc = probe_svc.probe_search_engines(so_search_cookie="", bing_search_cookie="bing_ck=secret")
+        self.assertEqual(res_bad_loc["bing"]["status"], "anti_bot")
 
         # 网络异常时脱敏 Cookie
         secret_cookie = "SECRET_SESSION_TOKEN_ABCDEF123456"

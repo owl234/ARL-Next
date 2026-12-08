@@ -1,4 +1,5 @@
 import time
+from bson import ObjectId
 from app import utils
 from app.modules import TaskStatus
 from app.utils import get_logger
@@ -156,6 +157,12 @@ class AssetWihUpdateTask(CommonTask):
 # 资产WIH更新监控任务
 def asset_wih_update_task(task_id, scope_id, scheduler_id):
     from app.scheduler import update_scheduler_run
+
+    if ObjectId.is_valid(str(task_id or "")):
+        task_data = utils.conn_db('task').find_one({"_id": ObjectId(str(task_id))})
+        if isinstance(task_data, dict) and task_data.get("status") in (TaskStatus.DONE, TaskStatus.STOP, TaskStatus.ERROR):
+            logger.info(f"asset_wih_update_task {task_id} already in terminal status ({task_data.get('status')}), skip")
+            return
 
     task = AssetWihUpdateTask(task_id=task_id, scope_id=scope_id)
     task.base_update_task.update_task_field("start_time", utils.curr_date())

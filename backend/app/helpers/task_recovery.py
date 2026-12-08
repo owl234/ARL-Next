@@ -10,6 +10,7 @@
 """
 
 import os
+import re
 import time
 import uuid
 
@@ -144,25 +145,71 @@ def evaluate_queue_group(queue_stats, target_queue):
     }
 
 
-def collect_worker_in_flight_ids(inspector, logger=None):
-    """同时采集 Celery `active()` 与 `reserved()` 的任务 ID 及在线响应节点集合。
+def _worker_matches_queue(worker_name, target_queue):
+    """判定 Celery Worker 节点名是否消费目标队列。
 
-    返回 `(active_ids, reserved_ids, responding_workers, inspect_ok)`。
+    方向约束：`arltask_heavy` 同时消费 `arltask_heavy` 与遗留 `arltask`，但遗留 `arltask`
+    节点并不消费 `arltask_heavy`；按词边界匹配，避免 `arltask` 误匹配 `arltask_light`。
+    """
+    node = str(worker_name or "").strip().lower()
+    queue = str(target_queue or "").strip().lower()
+    if not node or not queue:
+        return False
+    candidates = (
+        (CeleryRoutingKey.ASSET_TASK_HEAVY, CeleryRoutingKey.ASSET_TASK)
+        if queue == CeleryRoutingKey.ASSET_TASK
+        else (queue,)
+    )
+    for q in candidates:
+        q_low = q.lower()
+        if re.search(rf"(?<![a-z0-9_]){re.escape(q_low)}(?![a-z0-9_])", node):
+            return True
+    return False
+
+
+def count_responding_workers_for_queue(responding_workers, target_queue):
+    """统计同时完成 `active()` 与 `reserved()` 响应且归属目标队列的 Worker 数量。"""
+    if not responding_workers:
+        return 0
+    return sum(1 for w in responding_workers if _worker_matches_queue(w, target_queue))
+
+
+def collect_worker_inspect_snapshot(inspector, logger=None):
+    """采集 Celery `active()` 与 `reserved()` 的完整在途快照。
+
+    字段说明：
+    - `active_ids` / `reserved_ids`: 各自成功采集到的任务 ID 集合（即便另一方失败也保留，保护在途任务）；
+    - `active_workers` / `reserved_workers`: 各自返回任务列表的在线 Worker 节点集合；
+    - `active_ok` / `reserved_ok`: 对应 `inspect` 调用是否成功返回 `dict`；
+    - `inspect_ok`: 仅当 `active_ok and reserved_ok` 时为 `True`；
+    - `verified_workers`: 仅当 `inspect_ok` 时为 `active_workers & reserved_workers`（双响应交集），
+      供 `reconcile_orphan_waiting_tasks` 判定目标队列消费者是否完整汇报了 `active` 与 `reserved`。
     """
     active_ids = set()
     reserved_ids = set()
-    responding_workers = set()
-    inspect_ok = False
+    active_workers = set()
+    reserved_workers = set()
+    active_ok = False
+    reserved_ok = False
     if not inspector:
-        return active_ids, reserved_ids, responding_workers, False
+        return {
+            "active_ids": active_ids,
+            "reserved_ids": reserved_ids,
+            "active_workers": active_workers,
+            "reserved_workers": reserved_workers,
+            "verified_workers": set(),
+            "active_ok": False,
+            "reserved_ok": False,
+            "inspect_ok": False,
+        }
 
     try:
         active_map = inspector.active()
         if isinstance(active_map, dict):
-            inspect_ok = True
+            active_ok = True
             for worker_name, tasks in active_map.items():
                 if isinstance(tasks, list):
-                    responding_workers.add(str(worker_name))
+                    active_workers.add(str(worker_name))
                     for t in tasks:
                         if isinstance(t, dict) and t.get("id"):
                             active_ids.add(str(t["id"]))
@@ -174,18 +221,39 @@ def collect_worker_in_flight_ids(inspector, logger=None):
         reserved_fn = getattr(inspector, "reserved", None)
         reserved_map = reserved_fn() if callable(reserved_fn) else None
         if isinstance(reserved_map, dict):
-            inspect_ok = True
+            reserved_ok = True
             for worker_name, tasks in reserved_map.items():
                 if isinstance(tasks, list):
-                    responding_workers.add(str(worker_name))
+                    reserved_workers.add(str(worker_name))
                     for t in tasks:
                         if isinstance(t, dict) and t.get("id"):
                             reserved_ids.add(str(t["id"]))
     except Exception as exc:
         if logger:
-            logger.debug(f"Failed to inspect celery reserved tasks: {exc}")
+            logger.warning(f"Failed to inspect celery reserved tasks: {exc}")
 
-    return active_ids, reserved_ids, responding_workers, inspect_ok
+    inspect_ok = active_ok and reserved_ok
+    verified_workers = (active_workers & reserved_workers) if inspect_ok else set()
+    return {
+        "active_ids": active_ids,
+        "reserved_ids": reserved_ids,
+        "active_workers": active_workers,
+        "reserved_workers": reserved_workers,
+        "verified_workers": verified_workers,
+        "active_ok": active_ok,
+        "reserved_ok": reserved_ok,
+        "inspect_ok": inspect_ok,
+    }
+
+
+def collect_worker_in_flight_ids(inspector, logger=None):
+    """兼容封装：返回 `(active_ids, reserved_ids, verified_workers, inspect_ok)`。
+
+    - 仅当 `active()` 与 `reserved()` **均**成功返回 `dict` 时 `inspect_ok` 才为 `True`；
+    - `verified_workers` 仅包含同时响应 `active()` 与 `reserved()` 的节点交集。
+    """
+    snap = collect_worker_inspect_snapshot(inspector, logger=logger)
+    return snap["active_ids"], snap["reserved_ids"], snap["verified_workers"], snap["inspect_ok"]
 
 
 def is_worker_rebooted_for_task(task, worker_boot_map, worker_boot_time_map, target_queue, latest_act):

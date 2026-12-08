@@ -29,6 +29,14 @@ SCOPESENTRY_COMPAT_TOOL_NAMES = frozenset((
     "list_assets",
 ))
 
+# 复用全局 MCP tool_switches 映射，关闭对应标准只读开关时同步拦截 ScopeSentry 兼容工具
+SCOPESENTRY_TOOL_SWITCH_MAP = {
+    "list_projects_data": "list_asset_groups",
+    "get_project": "list_asset_groups",
+    "list_tasks": "list_tasks",
+    "list_assets": "search_assets",
+}
+
 SCOPESENTRY_TOOL_DEFINITIONS = [
     {
         "name": "list_projects_data",
@@ -390,24 +398,6 @@ def _format_service_as_asset(doc: dict) -> dict | None:
     }
 
 
-def _format_npoc_service_as_asset(doc: dict) -> dict | None:
-    scheme = str(doc.get("scheme") or "").strip()
-    if not scheme or scheme.lower() in _HTTP_SERVICE_NAMES:
-        return None
-    host = str(doc.get("host") or "").strip()
-    port = doc.get("port")
-    if not host or port in (None, ""):
-        return None
-    return {
-        "domain": "",
-        "ip": host,
-        "port": str(port),
-        "service": scheme,
-        "url": "",
-        "products": [],
-    }
-
-
 def _format_icp_app(doc: dict) -> dict | None:
     qt = str(doc.get("query_type") or "").strip().lower()
     if qt == "app":
@@ -519,19 +509,14 @@ def ss_list_assets(
     if atype == "asset":
         site_query = {**base_filter, "site": {"$nin": ["", None]}}
         site_proj = {"site": 1, "hostname": 1, "ip": 1, "title": 1, "status": 1, "finger": 1, "favicon.hash": 1}
+        # 统一服务模型已将 npoc_service / asset_npoc_service 实时与迁移合流至 service / asset_service，
+        # 此处仅查询统一 service 集合以避免非 HTTP NPoC 服务被重复导出两次。
         svc_query = {**base_filter, "service_name": {"$nin": list(_HTTP_SERVICE_NAMES)}}
         svc_proj = {"ip": 1, "port_id": 1, "port": 1, "service_name": 1, "product": 1, "version": 1, "service_info": 1}
-        npoc_query = {
-            **base_filter,
-            "scheme": {"$nin": list(_HTTP_SERVICE_NAMES) + ["", None]},
-            "host": {"$nin": ["", None]},
-        }
-        npoc_proj = {"host": 1, "port": 1, "scheme": 1}
         items = _slice_across_sources(
             [
                 (utils.conn_db(f"{prefix}site"), site_query, site_proj, _format_site_as_asset),
                 (utils.conn_db(f"{prefix}service"), svc_query, svc_proj, _format_service_as_asset),
-                (utils.conn_db(f"{prefix}npoc_service"), npoc_query, npoc_proj, _format_npoc_service_as_asset),
             ],
             skip,
             size,

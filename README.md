@@ -78,7 +78,7 @@
 * **多渠道回调与 Nuclei 独立推送**：支持任务汇总告警回调与 Nuclei 漏洞独立推送通道，可按严重级别灵活过滤告警噪音。
 
 ### 4. 原生 AI 协同与 MCP 服务治理
-* **双模接入主流 AI 客户端**：遵循 Model Context Protocol (2024-11-05) 规范，提供**远程 SSE 直连**与**本地 Stdio 桥接**两种接入方式，适配 Cursor、Claude Desktop、Claude Code、Windsurf、Antigravity 等客户端。
+* **多协议接入主流 AI 客户端**：遵循 Model Context Protocol 规范，同时提供 **Streamable HTTP (`2025-06-18` / `2025-03-26`, `/mcp`)**、**Legacy SSE (`2024-11-05`, `/mcp/sse`)** 与**本地 Stdio 桥接**三种接入方式，并提供面向 ARTEX 原生资产同步的只读兼容端点（`/mcp/scopesentry`），适配 ARTEX、Cursor、Claude Desktop、Claude Code、Windsurf、Antigravity 等客户端。
 * **可视化权限与审计治理**：在「MCP 中心」按需签发细粒度 Scope 专用密钥（`asset:read` 只读情报与 `task:dispatch` 调度权限分离），配置单工具开关、查询条数与速率配额，并记录完整调用审计日志。
 
 ### 5. 多协议代理、在线运维与多语言体验
@@ -333,7 +333,7 @@ docker exec arl-web-prod cat /tmp/arl_initial_admin_password
 
 ARL-Next 同时面向 **AI Agent 协同** 与 **传统自动化编排** 开放标准化接入能力：
 
-* **🤖 AI Agent 接入（MCP 2.0）**：登录控制台进入左侧菜单 **「MCP 中心」**，可按需签发最小权限密钥并直接复制/导出客户端配置（支持远程 SSE `/mcp/sse` 与本地 Stdio 桥接）。内置 6 项标准工具，其中 4 项只读情报工具默认开放（`get_asset_profile`、`get_enterprise_profile`、`search_assets`、`get_task_status`），2 项扫描调度工具默认关闭并受 Scope 控制（`create_scan_task`、`stop_scan_task`）。
+* **🤖 AI Agent 接入（MCP）**：登录控制台进入左侧菜单 **「MCP 中心」**，可按需签发最小权限密钥并直接复制/导出客户端配置（支持 Streamable HTTP `/mcp` [2025-06-18]、Legacy SSE `/mcp/sse` [2024-11-05] 与本地 Stdio 桥接；另提供独立只读 `/mcp/scopesentry` 端点适配 ARTEX 原生资产同步）。标准端点内置 **11 项工具**：9 项只读情报与发现工具默认开放（`get_asset_profile`、`get_attack_surface_summary`、`get_enterprise_profile`、`search_assets`、`get_task_status`、`list_tasks`、`list_asset_groups`、`list_enterprises`、`list_policies`），2 项扫描调度工具默认关闭并受 `task:dispatch` Scope 控制（`create_scan_task`、`stop_scan_task`）。
   * 📘 配置说明：[MCP 配置手册 (`mcp-server/README.md`)](./mcp-server/README.md)
   * 🎯 实战提示词：[MCP 渗透测试实战用例库 (`docs/MCP_PENTEST_TEST_CASES.md`)](./docs/MCP_PENTEST_TEST_CASES.md)
 * **🔌 RESTful API 与自动化对接**：适用于自动化脚本、CI/CD 流水线与安全编排 (SOAR) 系统集成。
@@ -352,7 +352,7 @@ ARL-Next 同时面向 **AI Agent 协同** 与 **传统自动化编排** 开放�
 宿主机更新守护进程会自动拉取最新镜像、同步编排脚本与版本文件，并在后台完成容器重启与就绪检查，通常无需登录终端。
 
 > [!WARNING]
-> 更新过程会重启后台 Worker 容器，**进行中的扫描任务将被中断**（重启后标记为「异常失败」）。建议在任务空闲时段执行。
+> 更新过程会重启后台 Worker 容器，**进行中的扫描任务将被短暂中断**。系统已固定 RabbitMQ 节点名（`rabbit@rabbitmq`）并启用队列重启自愈与孤儿排队对账机制：重启后调度器会核验队列与 Worker 在途状态，将排队中与被中断任务按序重新入队（默认最多自动恢复 `2` 次，可通过 `ARL_TASK_MAX_RECOVERY_ATTEMPTS` 调整）；超限或缺少恢复参数的任务将保留已入库半程资产并收敛为「异常失败」。建议仍在任务空闲时段执行升级。
 
 <details>
 <summary><b>方案二：终端标准手动升级</b></summary>

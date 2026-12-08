@@ -82,6 +82,15 @@ class TestIssue47ZombieTasks(unittest.TestCase):
         self.mock_task_col = MockCollection()
         self.mock_scheduler_col = MockCollection()
         self.mock_init_lock_col = MockCollection([{"_id": "init_lock", "status": "idle", "last_completed_at": 0}])
+        self.healthy_queue_probe = (
+            {
+                "arltask_heavy": {"exists": True, "ready": 0, "consuming": 1},
+                "arltask": {"exists": True, "ready": 0, "consuming": 1},
+                "arltask_light": {"exists": True, "ready": 0, "consuming": 1},
+                "arlgithub": {"exists": True, "ready": 0, "consuming": 1},
+            },
+            "ok",
+        )
 
     def _mock_conn(self, table_name, db_name=None):
         if table_name == 'task':
@@ -161,6 +170,7 @@ class TestIssue47ZombieTasks(unittest.TestCase):
         }
 
         with patch('app.scheduler.conn', side_effect=self._mock_conn), \
+             patch('app.helpers.task_recovery.probe_broker_queues', return_value=self.healthy_queue_probe), \
              patch('app.celerytask.celery.control.inspect', return_value=mock_inspector), \
              patch('app.utils.clean_task_tmp_files') as mock_clean:
             
@@ -190,6 +200,7 @@ class TestIssue47ZombieTasks(unittest.TestCase):
         mock_inspector.active.return_value = {}
 
         with patch('app.scheduler.conn', side_effect=self._mock_conn), \
+             patch('app.helpers.task_recovery.probe_broker_queues', return_value=self.healthy_queue_probe), \
              patch('app.celerytask.celery.control.inspect', return_value=mock_inspector), \
              patch('app.utils.clean_task_tmp_files') as mock_clean:
             
@@ -217,6 +228,7 @@ class TestIssue47ZombieTasks(unittest.TestCase):
         mock_inspector.active.return_value = {}
 
         with patch('app.scheduler.conn', side_effect=self._mock_conn), \
+             patch('app.helpers.task_recovery.probe_broker_queues', return_value=self.healthy_queue_probe), \
              patch('app.celerytask.celery.control.inspect', return_value=mock_inspector), \
              patch('app.utils.clean_task_tmp_files') as mock_clean:
             
@@ -257,6 +269,7 @@ class TestIssue47ZombieTasks(unittest.TestCase):
         before_time = int(time.time())
 
         with patch('app.scheduler.conn', side_effect=self._mock_conn), \
+             patch('app.helpers.task_recovery.probe_broker_queues', return_value=self.healthy_queue_probe), \
              patch('app.celerytask.celery.control.inspect', return_value=mock_inspector), \
              patch('app.utils.clean_task_tmp_files') as mock_clean:
             
@@ -299,20 +312,47 @@ class TestIssue47ZombieTasks(unittest.TestCase):
         }
         self.mock_task_col.docs = [recent_task, dead_task]
 
-        # 模拟 inspect 抛出网络/连接异常
-        mock_inspect = MagicMock(side_effect=Exception("RabbitMQ Broker Unreachable"))
+        # 模拟 inspect 抛出网络/连接异常（队列探测健康且已排空时，仍容错保护窗口内任务并收敛超时任务）
+        mock_inspect = MagicMock(side_effect=Exception("RabbitMQ Inspect Timeout"))
 
         with patch('app.scheduler.conn', side_effect=self._mock_conn), \
+             patch('app.helpers.task_recovery.probe_broker_queues', return_value=self.healthy_queue_probe), \
              patch('app.celerytask.celery.control.inspect', mock_inspect), \
              patch('app.utils.clean_task_tmp_files'):
 
-            
             converged = scheduler.cleanup_zombie_tasks(window_seconds=1800)
 
         # 仅超时任务被收敛，心跳窗口内任务得以保护
         self.assertEqual(converged, 1)
         self.assertEqual(recent_task["status"], "port_scan")
         self.assertEqual(dead_task["status"], TaskStatus.ERROR)
+
+    def test_task3_scheduler_defers_convergence_fail_closed_on_broker_probe_error(self):
+        """验证 RabbitMQ 队列探测失败 (queue_probe_status == 'error') 时严格 fail-closed 暂缓收敛"""
+        dead_id = ObjectId("507f1f77bcf86cd799439018")
+        dead_task = {
+            "_id": dead_id,
+            "status": "port_scan",
+            "task_tag": "task",
+            "celery_id": "dead-celery-broker-down",
+            "start_time": utils.time2date(time.time() - 7200)
+        }
+        self.mock_task_col.docs = [dead_task]
+
+        mock_inspector = MagicMock()
+        mock_inspector.active.return_value = {}
+        mock_inspector.reserved.return_value = {}
+
+        with patch('app.scheduler.conn', side_effect=self._mock_conn), \
+             patch('app.helpers.task_recovery.probe_broker_queues', return_value=(None, "error")), \
+             patch('app.celerytask.celery.control.inspect', return_value=mock_inspector), \
+             patch('app.utils.clean_task_tmp_files') as mock_clean:
+            converged = scheduler.cleanup_zombie_tasks(window_seconds=1800)
+
+        self.assertEqual(converged, 0)
+        self.assertEqual(dead_task["status"], "port_scan")
+        self.assertEqual(len(self.mock_task_col.update_calls), 0)
+        mock_clean.assert_not_called()
 
     def test_task4_task_heartbeat_updates_mongo_timestamp(self):
         """验证 TaskHeartbeat 心跳守护线程在任务阶段执行中定时刷新 last_updated 与 update_date"""
@@ -385,6 +425,7 @@ class TestIssue47ZombieTasks(unittest.TestCase):
         mock_inspect.return_value.active.return_value = {}
 
         with patch('app.scheduler.conn', side_effect=self._mock_conn), \
+             patch('app.helpers.task_recovery.probe_broker_queues', return_value=self.healthy_queue_probe), \
              patch('app.celerytask.celery.control.inspect', mock_inspect), \
              patch('app.utils.clean_task_tmp_files'):
             scheduler.cleanup_zombie_tasks(window_seconds=1800)
@@ -393,12 +434,13 @@ class TestIssue47ZombieTasks(unittest.TestCase):
 
 
     def test_task5_scheduler_run_forever_has_10min_periodic_clean(self):
-        """验证 run_forever 包含每 10 分钟 (600秒) 周期性巡检收敛逻辑"""
+        """验证 run_forever 包含周期性队列对账与僵尸任务收敛逻辑 (reconcile_task_queues)"""
         import inspect
         source = inspect.getsource(scheduler.run_forever)
         self.assertIn("last_zombie_clean", source)
-        self.assertIn("600", source)
-        self.assertIn("cleanup_zombie_tasks(window_seconds=1800)", source)
+        self.assertIn("reconcile_interval", source)
+        self.assertIn("120", source)
+        self.assertIn("reconcile_task_queues(window_seconds=1800)", source)
 
 
 if __name__ == '__main__':
