@@ -132,14 +132,28 @@ def setup_task_context(task_id, task, args, kwargs, **kw):
             "worker_boot_id": WORKER_BOOT_ID,
             "worker_boot_time": WORKER_BOOT_TIME,
         }
+        terminal_guard = {"$nin": [TaskStatus.DONE, TaskStatus.ERROR, TaskStatus.STOP]}
+        celery_id_guard = (
+            [
+                {"celery_id": str(task_id)},
+                {"celery_id": ""},
+                {"celery_id": "celery_id_placeholder"},
+                {"celery_id": {"$exists": False}},
+            ]
+            if task_id
+            else None
+        )
         updated = False
         if business_task_id and business_task_id != "global":
             b_str = str(business_task_id)
             if ObjectId.is_valid(b_str):
+                base_filter = {"_id": ObjectId(b_str), "status": terminal_guard}
+                if celery_id_guard is not None:
+                    base_filter["$or"] = celery_id_guard
                 for col_name in ("task", "github_task"):
                     col = utils.conn_db(col_name)
                     if col and hasattr(col, "update_one"):
-                        res = col.update_one({"_id": ObjectId(b_str)}, {"$set": worker_meta})
+                        res = col.update_one(base_filter, {"$set": worker_meta})
                         if getattr(res, "matched_count", 0) > 0:
                             updated = True
                             break
@@ -147,7 +161,10 @@ def setup_task_context(task_id, task, args, kwargs, **kw):
             for col_name in ("task", "github_task"):
                 col = utils.conn_db(col_name)
                 if col and hasattr(col, "update_one"):
-                    res = col.update_one({"celery_id": str(task_id)}, {"$set": worker_meta})
+                    res = col.update_one(
+                        {"celery_id": str(task_id), "status": terminal_guard},
+                        {"$set": worker_meta},
+                    )
                     if getattr(res, "matched_count", 0) > 0:
                         break
     except Exception:
@@ -475,24 +492,134 @@ def _run_task_with_managed_signal(options):
     if task_id:
         try:
             # 校验任务是否已被人工主动停止或已结束
+            item_col_name = 'task'
             item = utils.conn_db('task').find_one({"_id": ObjectId(task_id)})
             if not item:
                 item = utils.conn_db('github_task').find_one({"_id": ObjectId(task_id)})
-                
+                if item:
+                    item_col_name = 'github_task'
+
+            allow_after_done = (
+                CeleryAction.DOMAIN_TASK_SYNC_TASK,
+                CeleryAction.ASSET_SITE_UPDATE,
+                CeleryAction.ASSET_WIH_UPDATE,
+                CeleryAction.ADD_ASSET_SITE_TASK,
+            )
             if item and item.get("status") in [TaskStatus.STOP, TaskStatus.ERROR, TaskStatus.DONE]:
                 # 允许在任务完成后执行的后续操作（如同步资产、更新资产）
-                allow_after_done = [
-                    CeleryAction.DOMAIN_TASK_SYNC_TASK,
-                    CeleryAction.ASSET_SITE_UPDATE,
-                    CeleryAction.ASSET_WIH_UPDATE,
-                    CeleryAction.ADD_ASSET_SITE_TASK
-                ]
                 if action not in allow_after_done:
                     logger.info(f"Task {task_id} has been stopped or ended manually, skip execution")
                     return
-            # 如果任务被系统中断后重试，清除上次产生的残余数据
+
+            # celery_id 世代校验：对账补发生成新 celery_id 后，若旧重复消息迟到则直接跳过并 ACK
+            # DOMAIN_TASK_SYNC_TASK 复用原扫描任务的 task_id，不覆写其 celery_id，需豁免
+            req = getattr(current_task, "request", None) if current_task else None
+            current_celery_id = str(getattr(req, "id", "") or "")
+            stored_celery_id = str((item or {}).get("celery_id") or "")
+            if (
+                item
+                and action != CeleryAction.DOMAIN_TASK_SYNC_TASK
+                and current_celery_id
+                and stored_celery_id
+                and stored_celery_id != "celery_id_placeholder"
+                and current_celery_id != stored_celery_id
+            ):
+                logger.info(
+                    f"Task {task_id} celery_id mismatch (msg={current_celery_id}, db={stored_celery_id}), "
+                    f"skip stale duplicate delivery"
+                )
+                return
+
+            # RabbitMQ 原生重投（AMQP redelivered=True 且任务已离开 waiting）计数与上限熔断
+            delivery_info = getattr(req, "delivery_info", None)
+            is_native_redelivery = bool(
+                item
+                and action != CeleryAction.DOMAIN_TASK_SYNC_TASK
+                and isinstance(delivery_info, dict)
+                and delivery_info.get("redelivered") is True
+                and item.get("status") not in (TaskStatus.WAITING, TaskStatus.DONE, TaskStatus.ERROR, TaskStatus.STOP)
+            )
+            if is_native_redelivery:
+                from app.helpers.task_recovery import get_max_recovery_attempts
+                prev_attempts = int(item.get("recovery_attempts") or 0)
+                max_attempts = get_max_recovery_attempts()
+                curr_d = utils.curr_date()
+                if prev_attempts >= max_attempts:
+                    err_msg = (
+                        f"任务被消息队列重复重投，已达最大自动恢复次数 ({max_attempts}/{max_attempts})，"
+                        f"已保留半程资产并收敛为异常失败"
+                    )
+                    logger.warning(f"Task {task_id} reached max native redelivery attempts ({max_attempts}), stopping.")
+                    utils.conn_db(item_col_name).update_one(
+                        {"_id": item["_id"], "status": {"$nin": [TaskStatus.DONE, TaskStatus.STOP]}},
+                        {"$set": {
+                            "status": TaskStatus.ERROR,
+                            "end_time": curr_d,
+                            "end_reason": "服务重启/异常中断（已达最大自动恢复次数）",
+                            "error_msg": err_msg,
+                        }},
+                    )
+                    try:
+                        syslog_col = utils.conn_db('syslog')
+                        if hasattr(syslog_col, 'insert_one'):
+                            syslog_col.insert_one({
+                                "task_id": str(task_id),
+                                "message": f"【⚠️ 自动恢复熔断】{err_msg}。",
+                                "level": "ERROR",
+                                "time": curr_d,
+                                "timestamp": int(time.time()),
+                            })
+                    except Exception:
+                        pass
+                    return
+                next_attempt = prev_attempts + 1
+                utils.conn_db(item_col_name).update_one(
+                    {"_id": item["_id"]},
+                    {"$set": {
+                        "recovery_attempts": next_attempt,
+                        "last_recovery_reason": "broker_redelivered",
+                    }},
+                )
+                item["recovery_attempts"] = next_attempt
+                try:
+                    syslog_col = utils.conn_db('syslog')
+                    if hasattr(syslog_col, 'insert_one'):
+                        syslog_col.insert_one({
+                            "task_id": str(task_id),
+                            "message": (
+                                f"【🔄 自动恢复重跑】收到队列重投消息（中断阶段: {item.get('status')}），"
+                                f"正在自动重新拉起执行（第 {next_attempt}/{max_attempts} 次）。"
+                            ),
+                            "level": "WARNING",
+                            "time": curr_d,
+                            "timestamp": int(time.time()),
+                        })
+                except Exception:
+                    pass
+
+            # 如果任务被系统中断后重试，清除上次产生的任务级残余数据（不影响资产组主表）
+            is_recovery_rerun = bool(
+                is_native_redelivery or (item and int(item.get("recovery_attempts") or 0) > 0)
+            )
             if action in [CeleryAction.DOMAIN_TASK, CeleryAction.IP_TASK, CeleryAction.RUN_RISK_CRUISING, CeleryAction.FOFA_TASK]:
                 utils.clean_task_data(task_id)
+            elif is_recovery_rerun and action in (
+                CeleryAction.DOMAIN_EXEC_TASK,
+                CeleryAction.IP_EXEC_TASK,
+                CeleryAction.ONESHOT_DOMAIN_EXEC_TASK,
+                CeleryAction.ONESHOT_IP_EXEC_TASK,
+                CeleryAction.ASSET_SITE_UPDATE,
+                CeleryAction.ASSET_WIH_UPDATE,
+                CeleryAction.ADD_ASSET_SITE_TASK,
+            ):
+                utils.clean_task_data(task_id)
+            elif is_recovery_rerun and action in (
+                CeleryAction.GITHUB_TASK_TASK,
+                CeleryAction.GITHUB_TASK_MONITOR,
+            ):
+                gh_res_col = utils.conn_db('github_result')
+                if gh_res_col and hasattr(gh_res_col, 'delete_many'):
+                    gh_res_col.delete_many({"github_task_id": str(task_id)})
         except Exception as e:
             logger.error(f"Error checking or cleaning task {task_id}: {e}")
 

@@ -1460,6 +1460,54 @@ wait_backend_ready() {
 
 wait_backend_ready || exit 1
 
+wait_worker_ready() {
+    echo "⏳ 正在等待扫描任务 Worker (arl-worker-prod) 消费者就绪..."
+    local max_wait="${ARL_WORKER_READY_TIMEOUT:-60}"
+    local interval="${ARL_WORKER_READY_INTERVAL:-3}"
+    local wait_time=0
+
+    while [ "$wait_time" -lt "$max_wait" ]; do
+        if docker exec arl-worker-prod bash -c "cd /code/backend && /code/backend/.venv-docker/bin/celery -A app.celerytask.celery inspect -t 5 ping" > /dev/null 2>&1; then
+            echo "✅ 扫描任务 Worker 消费者已就绪 (耗时 ${wait_time} 秒)"
+            return 0
+        fi
+
+        local worker_status worker_restarting worker_restarts
+        worker_status=$(docker inspect --format '{{.State.Status}}' arl-worker-prod 2>/dev/null || echo "")
+        worker_restarting=$(docker inspect --format '{{.State.Restarting}}' arl-worker-prod 2>/dev/null || echo "false")
+        worker_restarts=$(docker inspect --format '{{.RestartCount}}' arl-worker-prod 2>/dev/null || echo "0")
+
+        if [ "$worker_status" = "exited" ] || [ "$worker_status" = "dead" ] || { [ "$worker_restarting" = "true" ] && [ "${worker_restarts:-0}" -ge 2 ] 2>/dev/null; }; then
+            echo ""
+            echo "❌ 致命错误：扫描任务 Worker 容器 (arl-worker-prod) 启动崩溃 (状态: ${worker_status}, 重启次数: ${worker_restarts})！"
+            echo "📋 Worker 容器最近 30 行日志："
+            echo "------------------------------------------------------------"
+            docker logs --tail=30 arl-worker-prod 2>&1 || true
+            echo "------------------------------------------------------------"
+            echo "💡 如需回退至更新前的稳定快照，可在部署目录执行："
+            echo "   for s in arl-web arl-worker arl-frontend arl-puppeteer osint-service; do docker image inspect \"\${s}:backup-stable\" >/dev/null 2>&1 && docker tag \"\${s}:backup-stable\" \"${ARL_IMAGE_REGISTRY}/\${s}:${ARL_IMAGE_TAG}\"; done && docker compose -f docker-compose.prod.yml up -d --no-build --pull never"
+            return 1
+        fi
+
+        if [ "$interval" -gt 0 ] 2>/dev/null; then
+            sleep "$interval"
+        fi
+        wait_time=$((wait_time + interval))
+        echo "  ⏳ Worker 消费者探活中... (${wait_time} / ${max_wait} 秒)"
+    done
+
+    echo ""
+    echo "❌ 错误：扫描任务 Worker (arl-worker-prod) 在 ${max_wait} 秒内未响应 Celery ping，任务可能停留在排队中！"
+    echo "📋 Worker 容器最近 30 行日志："
+    echo "------------------------------------------------------------"
+    docker logs --tail=30 arl-worker-prod 2>&1 || true
+    echo "------------------------------------------------------------"
+    echo "💡 排查建议：检查 RabbitMQ 连通性 ('docker logs --tail=30 arl-rabbitmq-prod') 或确认系统并发配置未全设为 0。"
+    return 1
+}
+
+wait_worker_ready || exit 1
+
 ## 4.7 验证前端 5173 端口连通性，若内核转发异常则自动自愈
 verify_and_heal_port_forwarding() {
     echo "🔍 正在对前端 5173 端口进行连通性探针测试..."

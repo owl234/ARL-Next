@@ -17,7 +17,8 @@ def run_risk_cruising_task(task_id):
 
     if not task_data:
         return
-    if task_data["status"] != "waiting":
+    # 允许被中断重投的非终态任务重新拉起执行，仅拦截已结束或已停止的任务
+    if task_data.get("status") in (TaskStatus.DONE, TaskStatus.STOP, TaskStatus.ERROR):
         return
 
     r = RiskCruising(task_id)

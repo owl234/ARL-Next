@@ -97,6 +97,7 @@ jobs:
           ALIYUN_REGISTRY_PASSWORD: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          FORCE_OVERWRITE_OFFICIAL: ${{ github.event_name == 'workflow_dispatch' && inputs.push_official_images && 'true' || 'false' }}
         run: |
           set -euo pipefail
           ALIYUN_REGISTRY="${ALIYUN_REGISTRY%/}"
@@ -122,6 +123,18 @@ jobs:
             local dst="$2"
             local delays=(5 15 30)
             local max_attempts=$(( ${#delays[@]} + 1 ))
+
+            # 常规 Tag 发版时若目标基础镜像已存在则跳过覆写，避免 mongo/rabbitmq
+            # 因清单重序列化或浮动标签更新在用户升级应用时无谓重建；
+            # 仅在目标缺失或手动 workflow_dispatch 显式勾选 push_official_images 时推送。
+            if [ "${FORCE_OVERWRITE_OFFICIAL:-false}" != "true" ]; then
+              local existing_digest=""
+              if existing_digest="$(skopeo inspect --authfile "$AUTHFILE" --override-os linux --override-arch amd64 --format '{{.Digest}}' "docker://${dst}" 2>/dev/null)" && [ -n "$existing_digest" ]; then
+                echo "| Official Mirror | \`${src}\` → \`${dst}\` | SKIPPED (exists) | \`${existing_digest}\` |" >> "$GITHUB_STEP_SUMMARY"
+                return 0
+              fi
+            fi
+
             for (( attempt=1; attempt<=max_attempts; attempt++ )); do
               if skopeo copy \
                 --authfile "$AUTHFILE" \

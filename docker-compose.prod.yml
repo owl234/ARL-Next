@@ -178,12 +178,16 @@ services:
     <<: *default-logging
     image: ${ARL_RABBITMQ_IMAGE:-crpi-laul1izptqrf0tkf.cn-beijing.personal.cr.aliyuncs.com/owl234-arl-prod/rabbitmq:3-alpine}
     container_name: arl-rabbitmq-prod
+    # 固定节点名，避免容器重建（镜像升级/切换镜像源）时因随机容器 ID 变更
+    # 导致 RabbitMQ 在 rabbitmq_data 卷内新建空 Mnesia 目录并遗弃历史队列消息。
+    hostname: rabbitmq
     restart: always
     mem_reservation: 128m
     oom_score_adj: -500
     environment:
       - RABBITMQ_DEFAULT_USER=admin
       - RABBITMQ_DEFAULT_PASS=admin
+      - RABBITMQ_NODENAME=rabbit@rabbitmq
       - TZ=Asia/Shanghai
       - RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS=-rabbit consumer_timeout 2592000000
     volumes:

@@ -524,161 +524,363 @@ def process_icp_auto_group(task, task_id):
     logger.info(f"Auto-group finished for {task_id}: {len(domains)} domains, ok={ok}")
 
 
-def cleanup_zombie_tasks(window_seconds=1800):
-    """
-    🛡️【系统韧性与活性双重探测】清理因系统异常重启或中断的真正僵尸任务
-    1. Celery 活性探测：活跃任务绝对不收敛；
-    2. 实例代际与确定失联快收敛：若记录的 Worker 实例已重启更换 boot_id，或目标节点存活响应 Inspect 但未持有该 celery_id，无需等待 30 分钟直接收敛；
-    3. 心跳安全时间窗：当 Worker 失联/无响应 Inspect 时，若在 window_seconds (默认30分钟) 内有活跃心跳/启动时间，防御误杀；
-    4. 监控任务保留审计：严禁物理删除，标记为 TaskStatus.ERROR 并保留 end_reason，平滑延后调度。
-    """
-    non_running_statuses = [TaskStatus.DONE, TaskStatus.WAITING, TaskStatus.ERROR, TaskStatus.STOP]
-    zombie_tasks = list(conn('task').find({"status": {"$nin": non_running_statuses}}))
-    if not zombie_tasks:
-        return 0
+def _get_celery_module():
+    mod = sys.modules.get("app.celerytask")
+    if mod is not None:
+        return mod
+    import importlib
+    return importlib.import_module("app.celerytask")
 
-    # 1. Celery 活性双重探测：获取存活 Worker 与正在执行的任务集合
-    active_celery_ids = set()
-    responding_workers = set()
-    try:
-        from app.celerytask import celery as celery_app
-        inspector = celery_app.control.inspect(timeout=5.0)
-        active_map = inspector.active() if inspector else None
-        if isinstance(active_map, dict):
-            for worker_name, tasks in active_map.items():
-                if isinstance(tasks, list):
-                    responding_workers.add(str(worker_name))
-                    for t in tasks:
-                        if isinstance(t, dict) and t.get("id"):
-                            active_celery_ids.add(str(t["id"]))
-        logger.info(
-            f"Celery inspect found {len(active_celery_ids)} active tasks across {len(responding_workers)} responding workers"
-        )
-    except Exception as e:
-        logger.warning(f"Failed to inspect celery active tasks: {e}")
 
-    # 2. 读取各 Worker 实例最新启动代际 (boot_id)，实现重启快速感知
+def _load_worker_boot_maps():
     worker_boot_map = {}
+    worker_boot_time_map = {}
     try:
         wi_col = conn('worker_instances')
         if wi_col and hasattr(wi_col, 'find'):
             for wdoc in wi_col.find({}):
-                if isinstance(wdoc, dict) and wdoc.get("worker_node") and wdoc.get("boot_id"):
-                    worker_boot_map[str(wdoc["worker_node"])] = str(wdoc["boot_id"])
+                if not isinstance(wdoc, dict) or not wdoc.get("worker_node"):
+                    continue
+                node = str(wdoc["worker_node"])
+                if wdoc.get("boot_id"):
+                    worker_boot_map[node] = str(wdoc["boot_id"])
+                if isinstance(wdoc.get("boot_time"), (int, float)):
+                    worker_boot_time_map[node] = float(wdoc["boot_time"])
     except Exception as we:
         logger.debug(f"Failed to query worker_instances: {we}")
+    return worker_boot_map, worker_boot_time_map
+
+
+def _iter_sorted_docs(col, query, limit=None):
+    if not col or not hasattr(col, "find"):
+        return []
+    cursor = col.find(query)
+    if not isinstance(cursor, list) and hasattr(cursor, "sort"):
+        cursor = cursor.sort("_id", 1)
+        if limit is not None and hasattr(cursor, "limit"):
+            cursor = cursor.limit(limit)
+        return list(cursor)
+    docs = list(cursor)
+    docs.sort(key=lambda d: str(d.get("_id", "")))
+    if limit is not None:
+        return docs[:limit]
+    return docs
+
+
+def _get_waiting_reference_timestamp(task):
+    """获取排队任务创建时间与最近一次补发时间中的较晚值，用于宽限窗防竞态。"""
+    candidates = []
+    requeued_ts = _parse_task_timestamp(task.get("last_requeued_at"))
+    if requeued_ts is not None and requeued_ts > 0:
+        candidates.append(requeued_ts)
+    obj_id = task.get("_id")
+    if hasattr(obj_id, "generation_time"):
+        try:
+            candidates.append(obj_id.generation_time.timestamp())
+        except Exception:
+            pass
+    if candidates:
+        return max(candidates)
+    return _get_task_latest_activity(task)
+
+
+def _write_task_syslog(task_id, message, level="INFO", time_str=None):
+    try:
+        syslog_col = conn('syslog')
+        if hasattr(syslog_col, 'insert_one'):
+            syslog_col.insert_one({
+                "task_id": str(task_id),
+                "message": message,
+                "level": level,
+                "time": time_str or utils.curr_date(),
+                "timestamp": int(time.time()),
+            })
+    except Exception as log_ex:
+        logger.warning(f"Failed to write syslog for task {task_id}: {log_ex}")
+
+
+def cleanup_zombie_tasks(
+    window_seconds=1800,
+    max_recovery_attempts=None,
+    _stats_out=None,
+    _snapshot=None,
+):
+    """
+    🛡️【系统韧性与重启自愈】巡检 `task` 与 `github_task` 的非终态运行中任务：
+    1. Celery 活性核验：`active()` 或 `reserved()` 中的任务绝不处置；
+    2. Worker 重启与队列联动保护：
+       - 若节点已重启 (`worker_rebooted`) 且目标队列仍有 `ready > 0` 消息（原任务可能正在队列中等待重投），
+         或 `consuming == 0`（消费者冷启动/备份恢复暂停），或 Broker 探测失败，均暂缓收敛，避免误杀；
+       - 当 `consuming > 0` 且 `ready == 0` 确认消息已丢失时，在 `max_recovery_attempts`（默认 2 次）内
+         原地重置为 `waiting` 并原子补发重跑；超限或缺少必填参数时保留半程资产收敛为 `ERROR`；
+    3. 同代际失联快收敛：节点未重启（`boot_id` 一致）却在线核验未持有该 `celery_id`，直接收敛为 `ERROR`；
+    4. 心跳安全时间窗：未确认重启且未收到节点在线确认时，保留 `window_seconds`（默认 30 分钟）防误杀；
+    5. 监控任务保留审计：严禁物理删除，收敛为 `ERROR` 后平滑延后调度。
+    """
+    from app.helpers.task_recovery import (
+        NON_RUNNING_TASK_STATUSES,
+        PLACEHOLDER_CELERY_ID,
+        build_recovery_dispatch,
+        claim_and_dispatch_task,
+        collect_worker_in_flight_ids,
+        evaluate_queue_group,
+        get_max_recovery_attempts,
+        infer_target_queue,
+        is_worker_rebooted_for_task,
+        probe_broker_queues,
+    )
+
+    non_running_statuses = list(NON_RUNNING_TASK_STATUSES)
+    candidates = []
+    for col_name in ("task", "github_task"):
+        for doc in _iter_sorted_docs(conn(col_name), {"status": {"$nin": non_running_statuses}}):
+            if isinstance(doc, dict) and "_id" in doc:
+                candidates.append((col_name, doc))
+
+    if not candidates:
+        return 0
+
+    recovery_limit = (
+        get_max_recovery_attempts()
+        if max_recovery_attempts is None
+        else max(0, int(max_recovery_attempts))
+    )
+
+    celery_mod = _get_celery_module()
+    celery_app = getattr(celery_mod, "celery", None)
+
+    if isinstance(_snapshot, dict):
+        queue_stats = _snapshot.get("queue_stats")
+        queue_probe_status = _snapshot.get("queue_probe_status")
+        active_celery_ids = set(_snapshot.get("active_ids") or ())
+        reserved_celery_ids = set(_snapshot.get("reserved_ids") or ())
+        responding_workers = set(_snapshot.get("responding_workers") or ())
+    else:
+        # 先被动探测 RabbitMQ 队列，再读取 Celery active/reserved，消除消息出队瞬间的观察盲区
+        queue_stats, queue_probe_status = probe_broker_queues(celery_app, logger=logger)
+
+        active_celery_ids = set()
+        reserved_celery_ids = set()
+        responding_workers = set()
+        try:
+            inspector = celery_app.control.inspect(timeout=5.0) if celery_app else None
+            active_celery_ids, reserved_celery_ids, responding_workers, _ = collect_worker_in_flight_ids(
+                inspector, logger=logger
+            )
+            logger.info(
+                f"Celery inspect found {len(active_celery_ids)} active, {len(reserved_celery_ids)} reserved tasks "
+                f"across {len(responding_workers)} responding workers (queue_probe={queue_probe_status})"
+            )
+        except Exception as e:
+            logger.warning(f"Failed to inspect celery active tasks: {e}")
+
+    in_flight_ids = active_celery_ids | reserved_celery_ids
+    worker_boot_map, worker_boot_time_map = _load_worker_boot_maps()
 
     now = time.time()
     converged_count = 0
+    recovered_count = 0
+    recovered_task_keys = set()
 
-    for task in zombie_tasks:
+    for col_name, task in candidates:
+        col = conn(col_name)
         task_id = str(task["_id"])
-        celery_id = str(task.get("celery_id", ""))
+        celery_id = str(task.get("celery_id", "") or "")
+        old_status = task.get("status")
 
-        # a. 若任务的 celery_id 仍处于活跃任务队列中，严禁收敛，直接跳过并打 info 日志
-        if celery_id and celery_id in active_celery_ids:
-            logger.info(f"Task {task_id} (celery_id: {celery_id}) is actively executing in Celery, skipping convergence.")
+        # a. 若任务的 celery_id 仍在 active 或 reserved 队列中，严禁收敛或补发
+        if celery_id and celery_id in in_flight_ids:
+            logger.info(f"Task {col_name}/{task_id} (celery_id: {celery_id}) is in-flight in Celery, skipping.")
             continue
 
+        target_queue = infer_target_queue(task, collection=col_name)
+        qinfo = evaluate_queue_group(queue_stats, target_queue)
         latest_act = _get_task_latest_activity(task)
         worker_node = str(task.get("worker_node", "") or "")
-        task_boot_id = str(task.get("worker_boot_id", "") or "")
 
-        worker_rebooted = bool(
-            worker_node
-            and task_boot_id
-            and worker_node in worker_boot_map
-            and worker_boot_map[worker_node] != task_boot_id
+        worker_rebooted = is_worker_rebooted_for_task(
+            task, worker_boot_map, worker_boot_time_map, target_queue, latest_act
         )
         worker_confirmed_absent = bool(
-            worker_node
+            not worker_rebooted
+            and worker_node
             and worker_node in responding_workers
             and celery_id
-            and celery_id != "celery_id_placeholder"
+            and celery_id != PLACEHOLDER_CELERY_ID
         )
 
-        # b. 未确认节点重启且未收到该节点在线确认时，保留 30 分钟心跳安全时间窗，防御 Inspect 瞬时超时
+        # b. 重启保护：队列探测失败 / 消费者未上线(或备份恢复暂停) / 队列仍有待投递消息时暂缓处置
+        if worker_rebooted:
+            if queue_probe_status == "error":
+                logger.info(
+                    f"Task {col_name}/{task_id} reboot detected but broker queue probe failed, deferring."
+                )
+                continue
+            if qinfo["known"]:
+                if qinfo["consuming"] <= 0:
+                    logger.info(
+                        f"Task {col_name}/{task_id} queue '{target_queue}' has 0 consumers "
+                        f"(starting up or paused), deferring recovery."
+                    )
+                    continue
+                if qinfo["ready"] > 0:
+                    logger.info(
+                        f"Task {col_name}/{task_id} queue '{target_queue}' still has {qinfo['ready']} "
+                        f"ready message(s), deferring so RabbitMQ redelivery can run."
+                    )
+                    continue
+
+        # c. 未确认节点重启且未收到同代际节点在线确认时，保留心跳安全时间窗防误杀
         if not (worker_rebooted or worker_confirmed_absent):
             if latest_act is not None and (now - latest_act) < window_seconds:
                 logger.info(
-                    f"Task {task_id} (celery_id: {celery_id}) was active {now - latest_act:.1f}s ago "
+                    f"Task {col_name}/{task_id} (celery_id: {celery_id}) was active {now - latest_act:.1f}s ago "
                     f"(within {window_seconds}s heartbeat window), skipping convergence."
                 )
                 continue
-
-        # 收敛前二次回查数据库，防止在 Inspect 期间任务刚好正常完成引起的竞态覆写
-        try:
-            fresh_doc = conn('task').find_one({"_id": task["_id"]})
-            if isinstance(fresh_doc, dict) and fresh_doc.get("status") in non_running_statuses:
+            if queue_probe_status == "error" or (qinfo["known"] and (qinfo["consuming"] <= 0 or qinfo["ready"] > 0)):
                 logger.info(
-                    f"Task {task_id} already transitioned to {fresh_doc.get('status')} before convergence, skipping."
+                    f"Task {col_name}/{task_id} heartbeat window elapsed but queue '{target_queue}' is not drained "
+                    f"(probe={queue_probe_status}, qinfo={qinfo}), deferring."
                 )
                 continue
+
+        # 收敛/恢复前二次回查数据库，防止在 Inspect 期间任务刚好正常完成或被手动停止
+        try:
+            fresh_doc = col.find_one({"_id": task["_id"]})
+            if isinstance(fresh_doc, dict) and fresh_doc.get("status") in non_running_statuses:
+                logger.info(
+                    f"Task {col_name}/{task_id} already transitioned to {fresh_doc.get('status')}, skipping."
+                )
+                continue
+            if isinstance(fresh_doc, dict):
+                task = fresh_doc
+                old_status = task.get("status")
         except Exception:
             pass
 
+        # d. 仅针对重启导致消息丢失的任务尝试原地自动恢复（OOM/SIGKILL 已由 handle_task_failure 熔断为 ERROR）
+        prev_attempts = int(task.get("recovery_attempts") or 0)
+        exhausted_recovery = False
+        unrecoverable_payload = False
+        if worker_rebooted and qinfo["known"] and qinfo["consuming"] > 0 and qinfo["ready"] == 0:
+            if prev_attempts < recovery_limit:
+                spec = build_recovery_dispatch(task, collection=col_name)
+                if spec is not None:
+                    try:
+                        utils.clean_task_tmp_files(task_id)
+                    except Exception as e:
+                        logger.warning(f"Failed to clean temporary disk files before recovering {task_id}: {e}")
+                    try:
+                        from app.utils.packet_lease import release_task_packet_slots
+                        release_task_packet_slots(task_id, collection=conn('packet_phase_lease'))
+                    except Exception:
+                        pass
+
+                    ok, new_cid, next_attempt = claim_and_dispatch_task(
+                        col,
+                        task,
+                        celery_mod,
+                        spec,
+                        mode="running",
+                        now=now,
+                        logger=logger,
+                    )
+                    if ok:
+                        recovered_count += 1
+                        recovered_task_keys.add((col_name, task_id))
+                        logger.warning(
+                            f"Auto-recovered interrupted task {col_name}/{task_id} after worker reboot: "
+                            f"prev_status={old_status}, new_celery_id={new_cid}, "
+                            f"attempt={next_attempt}/{recovery_limit}"
+                        )
+                        _write_task_syslog(
+                            task_id,
+                            (
+                                f"【🔄 自动恢复重排队】检测到执行节点重启且队列中已无该任务投递记录"
+                                f"（中断阶段: {old_status}），已自动重置为排队中并重新入队"
+                                f"（第 {next_attempt}/{recovery_limit} 次）。"
+                            ),
+                            level="WARNING",
+                        )
+                        continue
+                    # 认领竞争失败或 Broker 临时报错时，留待下一轮巡检，不直接标 ERROR
+                    continue
+                unrecoverable_payload = True
+            else:
+                exhausted_recovery = True
+
         if worker_rebooted:
-            fast_tag = "worker_rebooted"
-            converge_error_msg = f"检测到执行节点 {worker_node} 已重启（代际变更），原任务进程丢失，已快速收敛"
+            if exhausted_recovery:
+                fast_tag = "worker_rebooted_max_retries"
+                end_reason = "服务重启/异常中断（已达最大自动恢复次数）"
+                converge_error_msg = (
+                    f"检测到执行节点 {worker_node or target_queue} 重启导致任务中断，"
+                    f"已达最大自动恢复次数 ({recovery_limit}/{recovery_limit})，已保留半程资产并收敛"
+                )
+            elif unrecoverable_payload:
+                fast_tag = "worker_rebooted_unrecoverable"
+                end_reason = "服务重启/异常中断"
+                converge_error_msg = (
+                    f"检测到执行节点 {worker_node or target_queue} 已重启，"
+                    f"该工单缺少自动重派发所需参数，已保留半程资产并收敛"
+                )
+            else:
+                fast_tag = "worker_rebooted"
+                end_reason = "服务重启/异常中断"
+                converge_error_msg = f"检测到执行节点 {worker_node} 已重启（代际变更），原任务进程丢失，已快速收敛"
         elif worker_confirmed_absent:
             fast_tag = "worker_confirmed_absent"
+            end_reason = "服务重启/异常中断"
             converge_error_msg = f"执行节点 {worker_node} 在线核验未持有该任务进程 (celery_id={celery_id})，已快速收敛"
         else:
             fast_tag = "heartbeat_timeout"
-            converge_error_msg = f"任务心跳超时失联且 Inspect 未检测到活跃执行，已由看门狗自动收敛"
+            end_reason = "服务重启/异常中断"
+            converge_error_msg = "任务心跳超时失联且 Inspect 未检测到活跃执行，已由看门狗自动收敛"
 
-        # 确认为真正失活的僵尸任务，执行收敛
+        # 确认为无法自动恢复的僵尸任务，保留 MongoDB 已入库资产，仅收敛状态与清理磁盘临时文件
         logger.warning(
-            f"Converging confirmed zombie task ({fast_tag}): {task_id}, status: {task.get('status')}, "
+            f"Converging confirmed zombie task ({fast_tag}): {col_name}/{task_id}, status: {old_status}, "
             f"celery_id: {celery_id}, elapsed since activity: {now - (latest_act or 0):.1f}s"
         )
 
-        # 仅物理清理该任务在磁盘上的临时文件与截图，严禁删除 MongoDB 13 个已入库资产集合数据
         try:
             utils.clean_task_tmp_files(task_id)
         except Exception as e:
             logger.warning(f"Failed to clean temporary disk files for zombie task {task_id}: {e}")
 
-        # 立即释放该任务可能残留占用的高发包互斥槽位
         try:
             from app.utils.packet_lease import release_task_packet_slots
             release_task_packet_slots(task_id, collection=conn('packet_phase_lease'))
         except Exception:
             pass
 
-        curr_date = utils.curr_date()
-        is_monitor = (task.get("task_tag") == "monitor")
+        curr_d = utils.curr_date()
+        is_monitor = (col_name == "task" and task.get("task_tag") == "monitor")
 
-        # c. 监控任务与普通任务安全收敛与保留审计：严禁调用 conn('task').delete_one！
-        conn('task').update_one(
-            {"_id": task["_id"]},
+        col.update_one(
+            {"_id": task["_id"], "status": {"$nin": non_running_statuses}},
             {"$set": {
                 "status": TaskStatus.ERROR,
-                "end_time": curr_date,
-                "end_reason": "服务重启/异常中断",
-                "error_msg": converge_error_msg
+                "end_time": curr_d,
+                "end_reason": end_reason,
+                "error_msg": converge_error_msg,
             }}
         )
 
-        try:
-            syslog_col = conn('syslog')
-            if hasattr(syslog_col, 'insert_one'):
-                syslog_col.insert_one({
-                    "task_id": task_id,
-                    "message": (
-                        f"【⚠️ 异常收敛 ({fast_tag})】{converge_error_msg}（最后记录阶段: {task.get('status')}），"
-                        f"已由系统看门狗自动收敛为 ERROR 终止态。"
-                    ),
-                    "level": "ERROR",
-                    "time": curr_date,
-                    "timestamp": int(time.time())
-                })
-        except Exception as log_ex:
-            logger.warning(f"Failed to write zombie convergence syslog for task {task_id}: {log_ex}")
+        _write_task_syslog(
+            task_id,
+            (
+                f"【⚠️ 异常收敛 ({fast_tag})】{converge_error_msg}（最后记录阶段: {old_status}），"
+                f"已由系统看门狗自动收敛为异常失败终止态。"
+            ),
+            level="ERROR",
+            time_str=curr_d,
+        )
 
         if is_monitor:
             options = task.get("options", {})
-            scheduler_id = options.get("scheduler_id")
+            scheduler_id = options.get("scheduler_id") if isinstance(options, dict) else None
             if scheduler_id:
                 logger.info(f"Re-scheduling monitor job: {scheduler_id} next_run_time in 60s")
                 try:
@@ -691,10 +893,225 @@ def cleanup_zombie_tasks(window_seconds=1800):
 
         converged_count += 1
 
-    if converged_count > 0:
-        logger.info(f"Successfully converged {converged_count} zombie tasks to ERROR.")
+    if isinstance(_stats_out, dict):
+        _stats_out["recovered"] = recovered_count
+        _stats_out["converged"] = converged_count
+        _stats_out["recovered_task_keys"] = recovered_task_keys
+
+    if recovered_count > 0 or converged_count > 0:
+        logger.info(
+            f"cleanup_zombie_tasks summary: recovered={recovered_count}, converged_to_error={converged_count}."
+        )
 
     return converged_count
+
+
+def reconcile_orphan_waiting_tasks(
+    grace_seconds=None,
+    batch_limit=200,
+    corrupt_timeout_seconds=None,
+    _snapshot=None,
+    _exclude_task_keys=None,
+):
+    """
+    🔄【排队孤儿自愈补发】扫描 `task` 与 `github_task` 中处于 `waiting`（排队中）的工单：
+    - 当目标 Celery 队列在线 (`consuming > 0`) 且已排空 (`ready == 0`)，
+      且工单 `celery_id` 不在 `active()` / `reserved()` 中、并超过宽限窗 (`grace_seconds`) 时，
+      按 `_id` 正序 (FIFO) 原子认领并原地重新入队（不消耗 `recovery_attempts`）。
+    - 自动兼容：RabbitMQ 容器重建换库（如首次固定节点名或切换镜像源）及历史存量卡死排队工单。
+    - 天然避让：备份恢复期间 `cancel_consumer`（`consuming == 0`）与 `github_concurrency=0`。
+    """
+    from app.helpers.task_recovery import (
+        DEFAULT_CORRUPT_WAITING_TIMEOUT_SECONDS,
+        build_recovery_dispatch,
+        claim_and_dispatch_task,
+        collect_worker_in_flight_ids,
+        evaluate_queue_group,
+        get_waiting_requeue_grace_seconds,
+        infer_target_queue,
+        probe_broker_queues,
+    )
+
+    waiting_docs = []
+    for col_name in ("task", "github_task"):
+        for doc in _iter_sorted_docs(conn(col_name), {"status": TaskStatus.WAITING}, limit=batch_limit):
+            if isinstance(doc, dict) and "_id" in doc:
+                waiting_docs.append((col_name, doc))
+
+    if not waiting_docs:
+        return 0
+
+    celery_mod = _get_celery_module()
+    celery_app = getattr(celery_mod, "celery", None)
+
+    if isinstance(_snapshot, dict):
+        queue_stats = _snapshot.get("queue_stats")
+        probe_status = _snapshot.get("queue_probe_status")
+        active_ids = set(_snapshot.get("active_ids") or ())
+        reserved_ids = set(_snapshot.get("reserved_ids") or ())
+        inspect_ok = bool(_snapshot.get("inspect_ok"))
+    else:
+        queue_stats, probe_status = probe_broker_queues(celery_app, logger=logger)
+        if probe_status != "ok" or not isinstance(queue_stats, dict):
+            return 0
+        try:
+            inspector = celery_app.control.inspect(timeout=5.0) if celery_app else None
+            active_ids, reserved_ids, _, inspect_ok = collect_worker_in_flight_ids(inspector, logger=logger)
+        except Exception as exc:
+            logger.warning(f"reconcile_orphan_waiting_tasks inspect failed: {exc}")
+            return 0
+
+    if probe_status != "ok" or not isinstance(queue_stats, dict) or not inspect_ok:
+        return 0
+
+    excluded = set(_exclude_task_keys or ())
+    in_flight_ids = active_ids | reserved_ids
+    grace = (
+        get_waiting_requeue_grace_seconds()
+        if grace_seconds is None
+        else max(0, int(grace_seconds))
+    )
+    corrupt_timeout = (
+        DEFAULT_CORRUPT_WAITING_TIMEOUT_SECONDS
+        if corrupt_timeout_seconds is None
+        else max(0, int(corrupt_timeout_seconds))
+    )
+    now = time.time()
+    requeued_count = 0
+
+    for col_name, doc in waiting_docs:
+        task_id = str(doc["_id"])
+        if (col_name, task_id) in excluded:
+            continue
+        celery_id = str(doc.get("celery_id", "") or "")
+        if celery_id and celery_id in in_flight_ids:
+            continue
+
+        target_queue = infer_target_queue(doc, collection=col_name)
+        qinfo = evaluate_queue_group(queue_stats, target_queue)
+        if not (qinfo["known"] and qinfo["consuming"] > 0 and qinfo["ready"] == 0):
+            continue
+
+        ref_ts = _get_waiting_reference_timestamp(doc)
+        if ref_ts is not None and (now - ref_ts) < grace:
+            continue
+
+        col = conn(col_name)
+        spec = build_recovery_dispatch(doc, collection=col_name)
+        if spec is None:
+            if ref_ts is not None and (now - ref_ts) >= corrupt_timeout:
+                curr_d = utils.curr_date()
+                msg = "排队任务缺少必要调度参数，无法自动补发，已收敛为异常失败"
+                res = col.update_one(
+                    {"_id": doc["_id"], "status": TaskStatus.WAITING},
+                    {"$set": {
+                        "status": TaskStatus.ERROR,
+                        "end_time": curr_d,
+                        "end_reason": "参数缺失无法恢复",
+                        "error_msg": msg,
+                    }},
+                )
+                if getattr(res, "modified_count", 0) == 1:
+                    logger.warning(f"Converged unrecoverable waiting task {col_name}/{task_id} to ERROR.")
+                    _write_task_syslog(task_id, f"【⚠️ 队列自愈失败】{msg}。", level="ERROR", time_str=curr_d)
+            else:
+                logger.warning(f"Orphan waiting task {col_name}/{task_id} cannot be reconstructed; skipping.")
+            continue
+
+        ok, new_cid, _ = claim_and_dispatch_task(
+            col,
+            doc,
+            celery_mod,
+            spec,
+            mode="waiting",
+            now=now,
+            logger=logger,
+        )
+        if ok:
+            requeued_count += 1
+            logger.info(
+                f"Re-enqueued orphan waiting task {col_name}/{task_id} to queue '{target_queue}' "
+                f"(new_celery_id={new_cid})."
+            )
+            _write_task_syslog(
+                task_id,
+                "【🔄 队列自愈补发】检测到排队中任务在消息队列中缺失投递记录，已按原顺序自动重新入队。",
+                level="INFO",
+            )
+
+    if requeued_count > 0:
+        logger.info(f"reconcile_orphan_waiting_tasks re-enqueued {requeued_count} waiting task(s).")
+
+    return requeued_count
+
+
+def reconcile_task_queues(window_seconds=1800, waiting_grace_seconds=None, max_recovery_attempts=None):
+    """统一执行运行中中断任务恢复/收敛与孤儿排队工单补发。
+
+    在同一轮内共享派发前的 Broker 队列与 Worker 在途快照，使被中断的运行中任务先入队、
+    随后原排队孤儿按 FIFO 紧随入队，避免前者入队瞬间拉高 `ready` 导致后者被迫延迟等待。
+    MongoDB 无任何非终态任务时直接短路返回，不发起 Broker / Inspect 探测。
+    """
+    from app.helpers.task_recovery import (
+        TERMINAL_TASK_STATUSES,
+        collect_worker_in_flight_ids,
+        probe_broker_queues,
+    )
+
+    stats = {"recovered": 0, "converged": 0, "requeued_waiting": 0}
+    has_non_terminal = False
+    terminal_list = list(TERMINAL_TASK_STATUSES)
+    for col_name in ("task", "github_task"):
+        col = conn(col_name)
+        if col and hasattr(col, "find_one"):
+            if col.find_one({"status": {"$nin": terminal_list}}) is not None:
+                has_non_terminal = True
+                break
+        elif _iter_sorted_docs(col, {"status": {"$nin": terminal_list}}, limit=1):
+            has_non_terminal = True
+            break
+
+    if not has_non_terminal:
+        return stats
+
+    celery_mod = _get_celery_module()
+    celery_app = getattr(celery_mod, "celery", None)
+
+    queue_stats, queue_probe_status = probe_broker_queues(celery_app, logger=logger)
+    active_ids = set()
+    reserved_ids = set()
+    responding_workers = set()
+    inspect_ok = False
+    try:
+        inspector = celery_app.control.inspect(timeout=5.0) if celery_app else None
+        active_ids, reserved_ids, responding_workers, inspect_ok = collect_worker_in_flight_ids(
+            inspector, logger=logger
+        )
+    except Exception as exc:
+        logger.warning(f"reconcile_task_queues inspect failed: {exc}")
+
+    snapshot = {
+        "queue_stats": queue_stats,
+        "queue_probe_status": queue_probe_status,
+        "active_ids": active_ids,
+        "reserved_ids": reserved_ids,
+        "responding_workers": responding_workers,
+        "inspect_ok": inspect_ok,
+    }
+
+    cleanup_zombie_tasks(
+        window_seconds=window_seconds,
+        max_recovery_attempts=max_recovery_attempts,
+        _stats_out=stats,
+        _snapshot=snapshot,
+    )
+    recovered_keys = stats.pop("recovered_task_keys", set())
+    stats["requeued_waiting"] = reconcile_orphan_waiting_tasks(
+        grace_seconds=waiting_grace_seconds,
+        _snapshot=snapshot,
+        _exclude_task_keys=recovered_keys,
+    )
+    return stats
         
 def reconcile_worker_concurrency():
     """
@@ -822,13 +1239,14 @@ def run_forever():
     from app.tasks.github_threat_monitor import threat_intelligence_scheduler
     logger.info("start scheduler server ")
     
-    # 启动时先清理僵尸任务并恢复
-    cleanup_zombie_tasks()
+    # 启动时先执行一轮队列对账与中断任务自愈（若后台 Worker 尚未就绪将自动暂缓）
+    reconcile_task_queues()
     # 启动时清理孤儿临时文件
     cleanup_orphan_tmp_files()
-    
-    last_tmp_clean = time.time()
-    last_zombie_clean = time.time()
+
+    boot_time = time.time()
+    last_tmp_clean = boot_time
+    last_zombie_clean = boot_time
 
     while True:
         # Threat Intelligence (CVE/Tools/Hackers) 异步解耦任务调度
@@ -858,9 +1276,14 @@ def run_forever():
             cleanup_orphan_tmp_files()
             last_tmp_clean = curr_time
 
-        # 每 10 分钟 (600秒) 周期性巡检并收敛因 Worker 异常崩溃遗留的僵尸任务
-        if curr_time - last_zombie_clean > 600:
-            cleanup_zombie_tasks(window_seconds=1800)
+        # 启动前 3 分钟每轮巡检（等待后台 Celery 消费者上线后第一时间恢复任务），
+        # 稳态后每 2 分钟巡检一次；MongoDB 无非终态任务时直接短路返回，无 Broker 开销。
+        reconcile_interval = 0 if (curr_time - boot_time) < 180 else 120
+        if (curr_time - last_zombie_clean) >= reconcile_interval:
+            try:
+                reconcile_task_queues(window_seconds=1800)
+            except Exception as z_err:
+                logger.warning(f"reconcile_task_queues tick error: {z_err}")
             last_zombie_clean = curr_time
 
         # logger.debug(time.time())
