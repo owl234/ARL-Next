@@ -476,6 +476,52 @@ def run_tests():
             assert del_resp.status == 204, f"Expected 204 on DELETE /mcp, got {del_resp.status}"
         print("  ✓ DELETE /mcp 会话清理成功 (HTTP 204)")
 
+        # 3.7 验证 ARTEX 资产同步兼容端点 /mcp/scopesentry (ScopeSentry 4 工具只读协议)
+        def post_ss_http(payload, sid=""):
+            h = {
+                "Content-Type": "application/json",
+                "Accept": "application/json, text/event-stream",
+                "X-API-Key": raw_key,
+                "User-Agent": "ARL-E2E-Verifier/1.0",
+            }
+            if sid:
+                h["Mcp-Session-Id"] = sid
+                h["MCP-Protocol-Version"] = "2025-06-18"
+            req_ss = urllib.request.Request(
+                f"{host}/mcp/scopesentry",
+                data=json.dumps(payload).encode("utf-8"),
+                headers=h,
+                method="POST",
+            )
+            with urllib.request.urlopen(req_ss, context=ssl_ctx, timeout=15) as r_ss:
+                raw_b = r_ss.read().decode("utf-8").strip()
+                return r_ss.status, dict(r_ss.headers.items()), (json.loads(raw_b) if raw_b else None)
+
+        ss_st, ss_hdrs, ss_init = post_ss_http({
+            "jsonrpc": "2.0", "id": 101, "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "e2e-ss", "version": "1.0"}},
+        })
+        ss_sid = ss_hdrs.get("Mcp-Session-Id") or ss_hdrs.get("mcp-session-id") or ""
+        assert ss_st == 200 and ss_sid and ss_init.get("result"), f"ScopeSentry init failed: {ss_init}"
+        _, _, ss_tools_res = post_ss_http({"jsonrpc": "2.0", "id": 102, "method": "tools/list", "params": {}}, sid=ss_sid)
+        ss_tool_names = [t["name"] for t in ss_tools_res["result"]["tools"]]
+        assert set(ss_tool_names) == {"list_projects_data", "get_project", "list_tasks", "list_assets"}, ss_tool_names
+        _, _, ss_proj_res = post_ss_http({
+            "jsonrpc": "2.0", "id": 103, "method": "tools/call",
+            "params": {"name": "list_projects_data", "arguments": {"pageIndex": 1, "pageSize": 5}},
+        }, sid=ss_sid)
+        assert not ss_proj_res["result"]["isError"], ss_proj_res
+        ss_proj_data = json.loads(ss_proj_res["result"]["content"][0]["text"])
+        assert "All" in (ss_proj_data.get("result") or {}), ss_proj_data
+        ss_del = urllib.request.Request(
+            f"{host}/mcp/scopesentry",
+            headers={"X-API-Key": raw_key, "Mcp-Session-Id": ss_sid},
+            method="DELETE",
+        )
+        with urllib.request.urlopen(ss_del, context=ssl_ctx, timeout=10) as ss_del_resp:
+            assert ss_del_resp.status == 204
+        print(f"  ✓ /mcp/scopesentry 资产同步兼容端点验证正常 (4 工具, 项目数={len(ss_proj_data['result']['All'])})")
+
         # -------------------------------------------------------------
         # Step 4: 验证远程原生 Legacy SSE 协议握手与双向交互
         # -------------------------------------------------------------

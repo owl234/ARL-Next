@@ -61,6 +61,11 @@ except ImportError:
         stop_mcp_scan_task,
     )
 
+from app.mcp_scopesentry import (
+    SCOPESENTRY_COMPAT_TOOL_NAMES,
+    SCOPESENTRY_TOOL_DEFINITIONS,
+    dispatch_scopesentry_tool,
+)
 from app.mcp_security import (
     MCPRequestError, authenticate_mcp_token, authorize_tool,
     consume_mcp_quota, load_mcp_policy, record_mcp_audit,
@@ -98,11 +103,12 @@ def json_value(value):
 
 class MCPSession:
     """管理单客户端 MCP 会话（兼容 SSE 长连接与 Streamable HTTP 会话）"""
-    def __init__(self, session_id: str, auth_user: dict, credential=None, transport: str = "sse"):
+    def __init__(self, session_id: str, auth_user: dict, credential=None, transport: str = "sse", flavor: str = "standard"):
         self.session_id = session_id
         self.auth_user = auth_user
         self.credential = auth_user.get('token', '') if credential is None else credential
         self.transport = transport
+        self.flavor = flavor
         self.protocol_version = STREAMABLE_HTTP_PROTOCOL_VERSION if transport == "http" else PROTOCOL_VERSION
         self.queue: asyncio.Queue = asyncio.Queue(maxsize=100)
         self.created_at = time.time()
@@ -174,9 +180,13 @@ class MCPServer:
             if sess:
                 sess.close()
 
-    def get_supported_tools(self, user_info=None) -> list:
-        policy = load_mcp_policy(self._dispatch_enabled)
+    def get_supported_tools(self, user_info=None, *, flavor: str = "standard") -> list:
         user_info = user_info or {'scopes': ['asset:read', 'task:dispatch']}
+        if flavor == "scopesentry":
+            if 'asset:read' not in user_info.get('scopes', ['asset:read']):
+                return []
+            return list(SCOPESENTRY_TOOL_DEFINITIONS)
+        policy = load_mcp_policy(self._dispatch_enabled)
         tools = []
         for tool in build_mcp_tool_definitions(policy['max_search_limit']):
             try:
@@ -474,6 +484,55 @@ class MCPServer:
             if audit_call:
                 await self._schedule_audit_log(user_info, audit_tool_name, target, args, result, is_err, duration_ms)
 
+    async def handle_scopesentry_tool_call(
+        self, name: str, args: dict, user_info: dict, *, quota_checked=False, policy=None
+    ) -> Tuple[dict, bool]:
+        """执行 ScopeSentry 兼容只读资产同步工具，并复用统一权限校验、限流配额与审计日志。"""
+        start_time = time.time()
+        args = args if isinstance(args, dict) else {}
+        audit_tool_name = f"scopesentry:{name}" if isinstance(name, str) and name else "scopesentry:unknown"
+        flt = args.get("filter") if isinstance(args.get("filter"), dict) else {}
+        flt_target = ""
+        for fk in ("project", "task"):
+            fv = flt.get(fk)
+            if isinstance(fv, list) and fv:
+                flt_target = str(fv[0]).strip()
+                break
+            if isinstance(fv, str) and fv.strip():
+                flt_target = fv.strip()
+                break
+        target = (
+            self._opt_str(args, "id")
+            or flt_target
+            or self._opt_str(args, "search")
+            or self._opt_str(args, "asset_type")
+        )
+        result, is_err = {}, False
+        audit_call = True
+        try:
+            if policy is None:
+                policy = await self._run_blocking(load_mcp_policy, self._dispatch_enabled)
+            if not quota_checked:
+                await self._run_blocking(consume_mcp_quota, user_info, policy)
+            if not isinstance(name, str) or name not in SCOPESENTRY_COMPAT_TOOL_NAMES:
+                raise MCPRequestError(f"Tool '{name}' not found", 404)
+            if "asset:read" not in user_info.get("scopes", ["asset:read"]):
+                raise MCPRequestError("Permission denied: key lacks 'asset:read' scope", 403)
+            result, is_err = await self._run_blocking(dispatch_scopesentry_tool, name, args)
+            return result, is_err
+        except MCPRequestError as e:
+            audit_call = e.audit
+            result, is_err = {"status": "denied", "message": str(e), "code": e.status}, True
+            return result, is_err
+        except Exception as e:
+            logger.error(f"Error handling ScopeSentry compat tool {name}: {e}", exc_info=True)
+            result, is_err = {"status": "error", "message": str(e)}, True
+            return result, is_err
+        finally:
+            duration_ms = int((time.time() - start_time) * 1000)
+            if audit_call:
+                await self._schedule_audit_log(user_info, audit_tool_name, target, args, result, is_err, duration_ms)
+
     async def handle_jsonrpc(self, req: dict, session: MCPSession, *, quota_checked=False, user_info=None, policy=None) -> Optional[dict]:
         """处理遵循 JSON-RPC 2.0 规范的 MCP 核心协议报文"""
         user_info = session.auth_user if user_info is None else user_info
@@ -525,11 +584,12 @@ class MCPServer:
 
         # 4. 列出可用工具集
         if method == "tools/list":
+            sess_flavor = getattr(session, "flavor", "standard")
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
                 "result": {
-                    "tools": await self._run_blocking(self.get_supported_tools, user_info)
+                    "tools": await self._run_blocking(self.get_supported_tools, user_info, flavor=sess_flavor)
                 }
             }
 
@@ -538,8 +598,15 @@ class MCPServer:
             tool_name = params.get("name", "")
             raw_args = params.get("arguments")
             tool_args = raw_args if isinstance(raw_args, dict) else {}
-            profile_data, is_err = await self.handle_tool_call(tool_name, tool_args, user_info,
-                                                             quota_checked=quota_checked, policy=policy)
+            sess_flavor = getattr(session, "flavor", "standard")
+            if sess_flavor == "scopesentry":
+                profile_data, is_err = await self.handle_scopesentry_tool_call(
+                    tool_name, tool_args, user_info, quota_checked=quota_checked, policy=policy
+                )
+            else:
+                profile_data, is_err = await self.handle_tool_call(
+                    tool_name, tool_args, user_info, quota_checked=quota_checked, policy=policy
+                )
             compact_json_str = json.dumps(profile_data, ensure_ascii=False, separators=(",", ":"), default=json_value)
             return {
                 "jsonrpc": "2.0",
@@ -740,8 +807,9 @@ class MCPServer:
                 client_ip = peer_name[0] if peer_name and isinstance(peer_name, tuple) else ""
             auth_user["client_ip"] = client_ip
 
-            # ==================== 路由 0: Streamable HTTP (/mcp, /http, /mcp/http) ====================
-            if path in ("/mcp", "/http", "/mcp/http"):
+            # ==================== 路由 0: Streamable HTTP (/mcp, /http, /mcp/http, /mcp/scopesentry) ====================
+            if path in ("/mcp", "/http", "/mcp/http", "/mcp/scopesentry", "/scopesentry"):
+                req_flavor = "scopesentry" if path in ("/mcp/scopesentry", "/scopesentry") else "standard"
                 self._prune_http_sessions()
                 if method == "GET":
                     await self._http_error(
@@ -797,11 +865,11 @@ class MCPServer:
                             await self._http_error(writer, 503, "MCP session capacity reached", 1)
                             return
                         new_sid = secrets.token_urlsafe(24)
-                        http_session = MCPSession(new_sid, auth_user, credential=token, transport="http")
+                        http_session = MCPSession(new_sid, auth_user, credential=token, transport="http", flavor=req_flavor)
                         self.http_sessions[new_sid] = http_session
                     elif incoming_sid:
                         http_session = self.http_sessions.get(incoming_sid)
-                        if not http_session or http_session.is_closed:
+                        if not http_session or http_session.is_closed or getattr(http_session, "flavor", "standard") != req_flavor:
                             await self._http_error(writer, 404, "Invalid or expired MCP session")
                             return
                         if (http_session.credential and token
@@ -812,7 +880,7 @@ class MCPServer:
                         http_session.touch()
                     else:
                         # 兼容无状态单次 Streamable HTTP 调用
-                        http_session = MCPSession("", auth_user, credential=token, transport="http")
+                        http_session = MCPSession("", auth_user, credential=token, transport="http", flavor=req_flavor)
 
                     req_proto = (headers.get("mcp-protocol-version", "") or "").strip()
                     if req_proto in SUPPORTED_PROTOCOL_VERSIONS and rpc_method != "initialize":

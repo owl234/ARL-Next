@@ -412,6 +412,7 @@ ARL-Next 集成了 Model Context Protocol，同时支持 **Streamable HTTP (`202
 | 访问路径 | 协议与动词 | 说明 | 鉴权通道 |
 | :--- | :--- | :--- | :--- |
 | `/mcp`（及 `/mcp/http`） | HTTP POST / DELETE (`application/json`) | 远程 MCP Streamable HTTP 端点（`POST` 处理 JSON-RPC 2.0 请求与通知并经 `Mcp-Session-Id` 维护会话，`DELETE` 关闭会话，`GET` 返回 `405`） | `Authorization: Bearer <TOKEN>`、`Token: <TOKEN>`、`X-API-Key: <TOKEN>` 或 `?token=<TOKEN>` |
+| `/mcp/scopesentry` | HTTP POST / DELETE (`application/json`) | ARTEX 资产同步兼容只读端点（ScopeSentry 协议适配器，实现 `list_projects_data`/`get_project`/`list_tasks`/`list_assets`，供原版 ARTEX「功能 → 资产同步 → ScopeSentry」直连批量同步资产组与任务；不污染标准 `/mcp` 11 工具集） | 同上（需 `asset:read` Scope） |
 | `/mcp/health` | HTTP GET (`application/json`) | 远程 MCP 异步服务网关健康探活端点（返回运行状态、活跃会话数、线程池容量与在途异步审计数） | 免鉴权（仅返回运行状态计数） |
 | `/mcp/sse` | HTTP GET (`text/event-stream`) | 远程 MCP Legacy SSE 握手端点，维持长连接并推送 `endpoint` 与消息事件 | 同上 |
 | `/mcp/message` | HTTP POST (`application/json`) | 远程 MCP Legacy SSE 消息上行端点，接收 JSON-RPC 2.0 请求（需携带 `?sessionId=`，兼容 `chunked` 编码与 `null` 参数） | 同上 |

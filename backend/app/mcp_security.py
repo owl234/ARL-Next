@@ -203,6 +203,10 @@ def record_mcp_audit(user, tool_name, target, args, result, is_error, duration_m
                 else f"新任务 ID: {result.get('task_id', '')}"
             ),
             'stop_scan_task': f"已请求停止任务: {result.get('task_id', '')}",
+            'scopesentry:list_projects_data': f"同步项目列表: 返回 {len((result.get('result') or {}).get('All', []))} 个资产组",
+            'scopesentry:get_project': f"同步项目元数据: {result.get('name', target)}",
+            'scopesentry:list_tasks': f"同步任务列表: 返回 {len(result.get('list', []))} 条任务",
+            'scopesentry:list_assets': f"同步资产 ({args.get('asset_type', 'asset')}): 返回 {len(result.get('list', []))} 条记录",
         }
         params = json.dumps(args, ensure_ascii=False)
         utils.conn_db('mcp_log').insert_one({

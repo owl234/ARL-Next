@@ -62,6 +62,7 @@ def app_env(monkeypatch, tmp_path):
         setattr(utils, name, getattr(user, name))
     load_source(monkeypatch, 'app.utils.download_ticket', 'app/utils/download_ticket.py')
     load_source(monkeypatch, 'app.mcp_asset', 'app/mcp_asset.py')
+    load_source(monkeypatch, 'app.mcp_scopesentry', 'app/mcp_scopesentry.py')
     load_source(monkeypatch, 'app.mcp_security', 'app/mcp_security.py')
     arlupdate = types.ModuleType('app.utils.arlupdate')
     arlupdate.create_index = Mock()

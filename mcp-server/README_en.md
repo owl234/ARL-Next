@@ -56,6 +56,9 @@ Open **System → MCP → Add MCP** in the ARTEX console. All three ARTEX transp
 - **Import Companion ARTEX Skill (Recommended)**:
   - Open **「MCP Center」 → ARTEX tab** and click **Download ZIP (Direct Upload)** (or call `GET /api/mcp/export_artex_skill?format=zip`), then upload `arl-next-mcp.zip` in ARTEX **System → Skills → Upload**; alternatively place [`artex-skill/SKILL.md`](./artex-skill/SKILL.md) at `skills/arl-next-mcp/SKILL.md`.
   - Grant the target Agent visibility to `arl-next` MCP and the `arl-next-mcp` skill so ARTEX automatically unlocks `mcp__arl-next__*` tools on demand.
+- **ARTEX Asset Sync Compatibility (Optional, 0 LLM Token Bulk Sync)**:
+  - ARL-Next exposes a dedicated read-only ScopeSentry-compatible endpoint at `https://arl.example.com:5173/mcp/scopesentry` (`list_projects_data`, `get_project`, `list_tasks`, `list_assets`), isolated from the standard `/mcp` 11-tool surface.
+  - In stock ARTEX **Asset Sync → ScopeSentry**, enter that URL and a read-only ARL MCP key (`arl_mcp_...`); for IP or self-signed HTTPS, check **Skip TLS verification** on the `ScopeSentry` entry in ARTEX **System → MCP**. You can then bulk-sync asset groups (projects) or scan tasks including subdomains/IPs, HTTP sites (with fingerprints/titles/status/favicon), non-HTTP services, and linked enterprise apps.
 
 ---
 

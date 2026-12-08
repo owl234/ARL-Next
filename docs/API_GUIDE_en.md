@@ -410,6 +410,7 @@ ARL-Next integrates the Model Context Protocol across **Streamable HTTP (`2025-0
 | Path | Protocol & Method | Description | Authentication Channel |
 | :--- | :--- | :--- | :--- |
 | `/mcp` (and `/mcp/http`) | HTTP POST / DELETE (`application/json`) | Remote MCP Streamable HTTP endpoint (`POST` handles JSON-RPC 2.0 requests/notifications with `Mcp-Session-Id` session tracking; `DELETE` closes a session; `GET` returns `405`) | `Authorization: Bearer <TOKEN>`, `Token: <TOKEN>`, `X-API-Key: <TOKEN>`, or `?token=<TOKEN>` |
+| `/mcp/scopesentry` | HTTP POST / DELETE (`application/json`) | ARTEX Asset Sync read-only compatibility endpoint (ScopeSentry protocol adapter implementing `list_projects_data`, `get_project`, `list_tasks`, and `list_assets` for stock ARTEX `Asset Sync -> ScopeSentry` bulk sync; isolated from standard `/mcp` 11 tools) | Same as above (requires `asset:read` scope) |
 | `/mcp/health` | HTTP GET (`application/json`) | Remote MCP async service health probe routed via Nginx (status, active sessions, worker pool size, pending async audits) | Unauthenticated (runtime counters only) |
 | `/mcp/sse` | HTTP GET (`text/event-stream`) | Remote MCP Legacy SSE handshake endpoint; maintains persistent stream and yields `endpoint` events | Same as above |
 | `/mcp/message` | HTTP POST (`application/json`) | Remote MCP Legacy SSE upstream channel; receives JSON-RPC 2.0 messages (requires `?sessionId=`; supports `chunked` encoding and `null` params/arguments) | Same as above |

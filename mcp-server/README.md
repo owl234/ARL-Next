@@ -56,6 +56,9 @@
 - **导入 ARTEX 配套技能（推荐）**：
   - 在 ARL-Next **「MCP 中心」→ ARTEX 页签** 直接点击 **「下载 ZIP (直接上传)」**（或访问 `GET /api/mcp/export_artex_skill?format=zip`），在 ARTEX **系统 → 技能 → 上传技能包** 上传 `arl-next-mcp.zip`；或将 [`artex-skill/SKILL.md`](./artex-skill/SKILL.md) 放入 ARTEX 的 `skills/arl-next-mcp/SKILL.md`。
   - 为目标 Agent 开启 `arl-next` MCP 与 `arl-next-mcp` 技能可见性后，ARTEX 将按需加载技能说明并自动解锁 `mcp__arl-next__*` 全部工具。
+- **ARTEX 资产同步直连兼容（可选，0 LLM Token 批量入库）**：
+  - ARL-Next 提供独立的 ScopeSentry 协议只读兼容端点 `https://arl.example.com:5173/mcp/scopesentry`（实现 `list_projects_data` / `get_project` / `list_tasks` / `list_assets`，与标准 `/mcp` 11 工具隔离）。
+  - 在原版 ARTEX **功能 → 资产同步 → ScopeSentry** 中填入该地址与 ARL 只读 Key（`arl_mcp_...`）并保存启用；若使用 IP 或自签证书，请在 ARTEX **系统 → MCP** 点开 `ScopeSentry` 卡片勾选 **跳过 TLS 证书校验**。随后即可按资产组（项目）或扫描任务批量同步子域名/IP、Web 站点（含指纹/标题/状态码/Favicon）、非 HTTP 网络服务及关联企业 APP/小程序。
 
 ---
 

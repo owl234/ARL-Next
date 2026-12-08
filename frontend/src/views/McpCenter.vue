@@ -450,6 +450,17 @@
                     {{ pageText('pages.mcpCopyArtexSkill') }}
                   </a-button>
                 </div>
+                <div class="artex-skill-bar artex-sync-bar">
+                  <div class="artex-sync-row">
+                    <span class="field-hint-label">{{ pageText('pages.mcpArtexSyncLabel') }}:</span>
+                    <code class="artex-sync-url">{{ artexSyncEndpointUrl }}</code>
+                    <a-button size="small" type="link" @click="copyTextDirect(artexSyncEndpointUrl)">
+                      <template #icon><CopyOutlined /></template>
+                      {{ pageText('pages.mcpCopyArtexSyncUrl') }}
+                    </a-button>
+                  </div>
+                  <div class="field-hint">{{ pageText('pages.mcpArtexSyncHint') }}</div>
+                </div>
               </a-tab-pane>
               <a-tab-pane key="cursor" tab="Cursor / Windsurf">
                 <div class="client-desc">
@@ -1765,6 +1776,10 @@ const activeClientSnippet = computed(() => {
   });
 });
 
+const artexSyncEndpointUrl = computed(() => {
+  return `${window.location.protocol}//${window.location.host}/mcp/scopesentry`;
+});
+
 // 7. 辅助与格式化方法
 const isKeyExpired = (record) => {
   if (!record) return false;
@@ -2838,6 +2853,28 @@ onUnmounted(() => {
   border-radius: 6px;
   background: var(--arl-bg-light);
   border: 1px solid var(--arl-border-color);
+}
+
+.artex-sync-bar {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.artex-sync-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+}
+
+.artex-sync-url {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--arl-bg-card);
+  border: 1px solid var(--arl-border-color);
+  font-family: var(--arl-font-mono);
+  font-size: 12px;
 }
 
 .stdio-option-field {
