@@ -599,6 +599,9 @@ ARL-Next 的持续维护与迭代离不开社区伙伴的支持，特别致谢�
   <a style="cursor: default;">
     <img src="./img/sponsor_qingyi.jpg" width="48" height="48" style="border-radius: 50%; margin: 0 8px; vertical-align: middle;" alt="青衣" title="感谢 青衣 的支持！"/>
   </a>
+  <a style="cursor: default;">
+    <img src="./img/sponsor_black_man.jpg" width="48" height="48" style="border-radius: 50%; margin: 0 8px; vertical-align: middle;" alt="Black Man" title="感谢 Black Man 的支持！"/>
+  </a>
 </p>
 
 <p align="center">
