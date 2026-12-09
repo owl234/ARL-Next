@@ -333,6 +333,7 @@ ARL-Next provides standard interfaces for both **AI Agent workflows** and **trad
 
 * **🤖 AI Agent Integration (MCP)**: Open **MCP Center** in the left navigation bar to issue least-privilege scoped keys and copy or export client configs (supports Streamable HTTP at `/mcp` [`2025-06-18`], Legacy SSE at `/mcp/sse` [`2024-11-05`], and Local Stdio bridging; plus an isolated read-only `/mcp/scopesentry` endpoint for native ARTEX asset sync). Ships **11 standard tools** — 9 read-only intelligence and discovery tools enabled by default (`get_asset_profile`, `get_attack_surface_summary`, `get_enterprise_profile`, `search_assets`, `get_task_status`, `list_tasks`, `list_asset_groups`, `list_enterprises`, `list_policies`) and 2 scan-control tools disabled by default and gated by the `task:dispatch` scope (`create_scan_task`, `stop_scan_task`).
   * 📘 Setup guide: [MCP Configuration Guide (`mcp-server/README_en.md`)](./mcp-server/README_en.md)
+  * 🤖 ARTEX guide: [ARTEX MCP & Asset Sync Guide (`docs/ARTEX_MCP_GUIDE_en.md`)](./docs/ARTEX_MCP_GUIDE_en.md)
   * 🎯 Prompt playbook: [MCP Pentest Prompt Cases (`docs/MCP_PENTEST_TEST_CASES_en.md`)](./docs/MCP_PENTEST_TEST_CASES_en.md)
 * **🔌 RESTful API & Automation**: Built for scripts, CI/CD pipelines, and SOAR orchestration.
   * 📖 Interactive Swagger UI: Visit `https://<YOUR_SERVER_IP>:5173/api/doc` after deployment to inspect OpenAPI schemas and test endpoints live.

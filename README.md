@@ -335,6 +335,7 @@ ARL-Next 同时面向 **AI Agent 协同** 与 **传统自动化编排** 开放�
 
 * **🤖 AI Agent 接入（MCP）**：登录控制台进入左侧菜单 **「MCP 中心」**，可按需签发最小权限密钥并直接复制/导出客户端配置（支持 Streamable HTTP `/mcp` [2025-06-18]、Legacy SSE `/mcp/sse` [2024-11-05] 与本地 Stdio 桥接；另提供独立只读 `/mcp/scopesentry` 端点适配 ARTEX 原生资产同步）。标准端点内置 **11 项工具**：9 项只读情报与发现工具默认开放（`get_asset_profile`、`get_attack_surface_summary`、`get_enterprise_profile`、`search_assets`、`get_task_status`、`list_tasks`、`list_asset_groups`、`list_enterprises`、`list_policies`），2 项扫描调度工具默认关闭并受 `task:dispatch` Scope 控制（`create_scan_task`、`stop_scan_task`）。
   * 📘 配置说明：[MCP 配置手册 (`mcp-server/README.md`)](./mcp-server/README.md)
+  * 🤖 ARTEX 专题：[ARTEX 接入与资产同步完整指南 (`docs/ARTEX_MCP_GUIDE.md`)](./docs/ARTEX_MCP_GUIDE.md)
   * 🎯 实战提示词：[MCP 渗透测试实战用例库 (`docs/MCP_PENTEST_TEST_CASES.md`)](./docs/MCP_PENTEST_TEST_CASES.md)
 * **🔌 RESTful API 与自动化对接**：适用于自动化脚本、CI/CD 流水线与安全编排 (SOAR) 系统集成。
   * 📖 在线交互文档：部署完成后访问 `https://<你的服务器IP>:5173/api/doc` 查看 OpenAPI / Swagger 规范并在线调试。

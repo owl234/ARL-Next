@@ -35,6 +35,8 @@
 
 ### <span id="artex"></span>1. ARTEX (Autonomous Penetration Testing Agent)
 
+> 📘 Full step-by-step walkthrough (multi-transport tips, skill ZIP import, `/mcp/scopesentry` initial setup & self-signed TLS flow, `5,000`-item cap, verified `insert_assets` fields, and `curl` checks): [**Integrating ARTEX with ARL-Next (`docs/ARTEX_MCP_GUIDE_en.md`)**](../docs/ARTEX_MCP_GUIDE_en.md)
+
 Open **System → MCP → Add MCP** in the ARTEX console. All three ARTEX transports are supported (Streamable HTTP is recommended):
 
 - **Option A: Streamable HTTP (Recommended)**

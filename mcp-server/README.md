@@ -35,6 +35,8 @@
 
 ### <span id="artex"></span>1. ARTEX（AI 自主渗透系统）
 
+> 📘 完整分步教程（含三协议防呆、技能包导入、`/mcp/scopesentry` 首次创建与 TLS 跳过步骤、`5,000` 条上限、`insert_assets` 真实字段与 `curl` 验活）：[**ARTEX 接入 ARL-Next 完整指南 (`docs/ARTEX_MCP_GUIDE.md`)**](../docs/ARTEX_MCP_GUIDE.md)
+
 在 ARTEX 控制台进入 **系统 → MCP → 添加 MCP**，支持以下全部三种传输方式（推荐首选 Streamable HTTP）：
 
 - **方式 A：Streamable HTTP（推荐）**
