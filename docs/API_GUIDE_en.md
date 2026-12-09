@@ -86,6 +86,36 @@ For isolated regression checks, install the backend dependencies plus `pytest` a
 | **Restart Task** | `POST /api/task/restart/` | JSON: `{"task_id": ["<task_id>"]}` | Only stopped/finished tasks can be restarted |
 | **Run Scheduled Task Now** | `POST /api/task_schedule/run/` | JSON: `{"_id": ["<schedule_id>"]}` | Immediately dispatches the selected scheduled scan(s) into the scheduling queue (regardless of current schedule status), atomically incrementing `run_number` and updating `last_run_date` only after dispatch succeeds (recalculates `next_run_date` when a recurring schedule is in `scheduled` state); rejects empty lists or invalid IDs |
 
+### Task Target Format (`target`)
+
+The `target` field of `POST /api/task/` accepts multiple targets separated by commas, spaces, or line breaks. Supported formats:
+
+| Format | Example | Handling |
+| :--- | :--- | :--- |
+| Domain | `example.com` | Each domain creates its own domain task |
+| IPv4 / CIDR / IP range | `192.0.2.1`, `192.0.2.0/24`, `192.0.2.1-20` | All IP targets in one batch are combined into a single IP task |
+| http / https URL | `https://a.example.com:8090/abc?q=123` | Only the host name `a.example.com` is kept, then handled as a domain or IP |
+
+URL parsing rules:
+
+- Only `http://` and `https://` are accepted (case-insensitive). Other schemes such as `ftp://` or `file://` are rejected as invalid targets.
+- User info, port, path, query string, and fragment are removed. Ports and paths are **not kept**; the task scans the host according to the selected policy.
+- Brackets around IPv6 addresses are removed, but the existing pipeline only supports IPv4 targets, so `http://[2001:db8::1]/` is rejected as an invalid target, the same as a bare IPv6 address.
+- The extracted host goes through the same checks as a directly entered target: IP blacklist, forbidden domains, system blacklist, and the scope check when an asset group is linked. The task record stores the host name in `target`.
+- Targets in one batch are deduplicated by host name; for example, `example.com` and `https://example.com/login` create only one task.
+- If any target is invalid, the whole batch is rejected and no task is created.
+- Commas separate targets, so a URL whose query string contains a comma is split; remove that part of the query string before submitting.
+
+Example:
+
+```json
+{"name": "URL target example", "target": "https://a.example.com:8090/abc?q=123\nhttp://192.0.2.10:8080/x\nexample.com"}
+```
+
+This creates 3 tasks: two domain tasks for `a.example.com` and `example.com`, and one IP task containing `192.0.2.10`.
+
+The same rules apply to `POST /api/task/policy/` (with `task_tag` set to `task`), `POST /api/task_schedule/` (with `task_tag` set to `task`), the `domain` field of `POST /api/asset_domain/`, and the MCP tool `create_scan_task`. Risk cruising tasks and the add-site endpoint already accept full URLs and are unchanged. Creating or extending asset group scopes (`/api/asset_scope/`) still accepts only domains or IP ranges.
+
 ### Associate New Scan Tasks with Asset Groups
 
 When creating a reconnaissance task, optionally select an existing asset group. The selector supports name search and pagination. Completed tasks use the existing asset synchronization pipeline; this does not create periodic monitoring or extend the group's configured scope.
