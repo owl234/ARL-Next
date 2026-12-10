@@ -110,16 +110,15 @@ Task creation supports scoping by asset group; Nuclei YAML/ZIP import is provide
 
 | Value | Behavior |
 | :--- | :--- |
-| `auto` (default; omitted, `null`, or empty resolves to `auto`) | Selects strategy from expanded target IPs × expanded TCP ports:<br>• `<= 60` ports (and not `1-65535`): always `-Pn`<br>• `61–2000` ports (covers `top100` / `top1000`): `-Pn` for `<= 16` IPs; `-PE -PS<alive_port>` for `> 16` IPs<br>• `> 2000` ports or `1-65535`: `-Pn` for `<= 2` IPs; `-PE -PS<alive_port>` for `> 2` IPs |
-| `skip` | Force direct port scan with `-Pn` (skip host discovery) |
-| `probe` | Force host discovery with `-PE -PS<alive_port>` before scanning ports |
+| `skip` (default; omitted, `null`, or empty resolves to `skip`) | Skip host discovery and scan directly with `-Pn`, reducing the risk of skipping hosts that block ping and expose only non-standard ports |
+| `probe` | Run host discovery (`-PE -PS<alive_port>`) first and scan only responsive hosts, suited for sparse large ranges |
 
-> **Validation & Exclusions**: Non-empty values other than `auto`, `skip`, and `probe` are rejected. When host discovery runs (`-PE -PS`), ports configured in `exclude_ports` are automatically subtracted from the alive-port list (falling back to `-PE` only if every alive port is excluded).
+> **Validation & Exclusions**: Write endpoints only accept `skip` and `probe` (omitted, `null`, or empty values resolve to `skip`); any other non-empty value is rejected. Existing `auto` entries in active `policy` and `scheduler` records are converted to `skip` during startup migration and non-strict reads, while historical `task` documents remain unchanged. When host discovery runs (`-PE -PS`), ports configured in `exclude_ports` are automatically subtracted from `port_alive.txt` (falling back to `-PE` only if every alive port is excluded).
 
-Example (force direct `-Pn` scan on an RFC 5737 block):
+Example (enable host discovery manually on a sparse RFC 5737 block):
 
 ```json
-{"name": "Direct segment scan", "target": "192.0.2.0/24", "port_scan": true, "port_scan_type": "top100", "host_discovery_mode": "skip"}
+{"name": "Sparse segment scan", "target": "192.0.2.0/24", "port_scan": true, "port_scan_type": "top100", "host_discovery_mode": "probe"}
 ```
 
 ### Port Scan Dictionary Linkage (`port_scan_type` / `port_custom`)

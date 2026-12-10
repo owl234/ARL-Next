@@ -110,9 +110,14 @@ def get_options_by_policy_id(policy_id, task_tag):
     ip_config = dict(policy.pop("ip_config", None) or {})
     site_config = dict(policy.pop("site_config", None) or {})
 
-    # 移除死字段；site_capture 缺省默认开启以保持历史兼容
+    # 移除死字段；site_capture 与 host_discovery_mode 缺省/旧值平滑归一化以保持历史兼容
     policy.pop("scope_config", None)
     site_config["site_capture"] = normalize_site_capture(site_config.get("site_capture"))
+    if "host_discovery_mode" in ip_config:
+        from app.services.portScan import normalize_host_discovery_mode
+        ip_config["host_discovery_mode"] = normalize_host_discovery_mode(
+            ip_config.get("host_discovery_mode"), strict=False
+        )
 
     """仅仅资产发现任务需要这些"""
     if task_tag == TaskTag.TASK:

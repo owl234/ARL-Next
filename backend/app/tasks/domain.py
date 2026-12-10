@@ -10,6 +10,7 @@ from app import services
 from app import modules
 from app.modules import ScanPortType, get_scan_ports, DomainDictType, CollectSource, TaskStatus
 from app.services import fetchCert, run_risk_cruising, run_sniffer, BaseUpdateTask
+from app.services.portScan import normalize_host_discovery_mode
 from app.services.commonTask import CommonTask, WebSiteFetch, build_url_item, TaskHeartbeat
 from app.helpers.domain import find_private_domain_by_task_id, find_public_ip_by_task_id
 from app.services.findVhost import find_vhost
@@ -170,8 +171,14 @@ class ScanPort(object):
                 "port_min_rate": 64,
                 "custom_host_timeout": None,
                 "exclude_ports": None,
-                "host_discovery_mode": "auto"
+                "host_discovery_mode": "skip"
             }
+
+        else:
+            option = dict(option)
+            option["host_discovery_mode"] = normalize_host_discovery_mode(
+                option.get("host_discovery_mode"), strict=False
+            )
 
         if 'skip_scan_cdn_ip' in option:
             self.skip_scan_cdn_ip = option["skip_scan_cdn_ip"]
@@ -573,7 +580,9 @@ class DomainTask(CommonTask):
             "port_min_rate": self.options.get("port_min_rate", 64),  # 最少发包速率
             "custom_host_timeout": None,  # 主机超时时间(s)
             "exclude_ports": self.options.get("exclude_ports", None),  # 排除的端口
-            "host_discovery_mode": self.options.get("host_discovery_mode") or "auto",
+            "host_discovery_mode": normalize_host_discovery_mode(
+                self.options.get("host_discovery_mode"), strict=False
+            ),
         }
 
         # 只有当设置为自定义时才会去设置超时时间

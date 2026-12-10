@@ -936,6 +936,9 @@
                     <div class="page-dictionary-summary">
                       {{ pageText('pages.dictionaryDescriptionCount', { description: unifiedSelectedDesc, count: totalLines }) }}
                     </div>
+                    <div v-if="unifiedSelectedName === 'port_alive.txt'" class="page-dictionary-summary">
+                      {{ pageText('pages.aliveProbePortsUsageHint') }}
+                    </div>
                   </div>
                   <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
                     <a-button size="small" @click="handleDownloadDict" :loading="downloadLoading">

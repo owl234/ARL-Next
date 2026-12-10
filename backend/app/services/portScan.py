@@ -7,25 +7,25 @@ from app.modules import get_alive_ports, get_scan_ports, ScanPortType
 
 logger = utils.get_logger()
 
-VALID_HOST_DISCOVERY_MODES = ("auto", "skip", "probe")
+VALID_HOST_DISCOVERY_MODES = ("skip", "probe")
 
 
 def normalize_host_discovery_mode(mode, strict=False):
-    """Normalize host discovery mode to 'auto', 'skip', or 'probe'."""
+    """Normalize host discovery mode to 'skip' or 'probe' (defaults to 'skip')."""
     if mode is None:
-        return "auto"
+        return "skip"
     if not isinstance(mode, str):
         if strict:
-            raise ValueError("host_discovery_mode must be one of: auto, skip, probe")
-        return "auto"
+            raise ValueError("host_discovery_mode must be one of: skip, probe")
+        return "skip"
     normalized = mode.strip().lower()
     if not normalized:
-        return "auto"
+        return "skip"
     if normalized in VALID_HOST_DISCOVERY_MODES:
         return normalized
     if strict:
-        raise ValueError("host_discovery_mode must be one of: auto, skip, probe")
-    return "auto"
+        raise ValueError("host_discovery_mode must be one of: skip, probe")
+    return "skip"
 
 
 def _parse_single_port_token(token):
@@ -195,7 +195,7 @@ class PortScan:
     """
     def __init__(self, targets, ports=None, service_detect=False, os_detect=False,
                  port_parallelism=None, port_min_rate=None, custom_host_timeout=None,
-                 exclude_ports=None, alive_port=None, host_discovery_mode="auto",
+                 exclude_ports=None, alive_port=None, host_discovery_mode="skip",
                  ):
         self.targets = " ".join(targets)
         self.ports = ports
@@ -244,24 +244,11 @@ class PortScan:
             self.host_timeout += 60 * 4
             self.nmap_arguments += " -O"
 
-        # 【第一性原理：基于 IP 规模 × 展开端口数的二维探活决策】
-        # 1. host_discovery_mode == "skip": 强制 -Pn
-        # 2. host_discovery_mode == "probe": 强制 -PE -PS<alive_port>
-        # 3. host_discovery_mode == "auto" (默认):
-        #    - 端口数 <= 60 (且非全端口): 始终 -Pn
-        #    - 端口数 61~2000 (覆盖 Top100/Top1000): IP <= 16 用 -Pn，IP > 16 用 -PE -PS
-        #    - 端口数 > 2000 或全端口 (1-65535): IP <= 2 用 -Pn，IP > 2 用 -PE -PS
+        # 主机存活探测策略：
+        # 1. host_discovery_mode == "skip" (默认): 直接使用 -Pn 扫描，避免禁 ping 且仅开放非标端口的主机被跳过
+        # 2. host_discovery_mode == "probe" (手动): 先执行 -PE -PS<alive_port> 探活，适用于稀疏大网段提速
         is_all_ports = (isinstance(self.ports, str) and self.ports.strip() == "1-65535") or self.expanded_port_count >= 65535
-        if self.host_discovery_mode == "skip":
-            use_host_discovery = False
-        elif self.host_discovery_mode == "probe":
-            use_host_discovery = True
-        elif is_all_ports or self.expanded_port_count > 2000:
-            use_host_discovery = self.target_ip_count > 2
-        elif self.expanded_port_count > 60:
-            use_host_discovery = self.target_ip_count > 16
-        else:
-            use_host_discovery = False
+        use_host_discovery = self.host_discovery_mode == "probe"
 
         self.effective_alive_port = self.alive_port
         if use_host_discovery:
@@ -385,7 +372,7 @@ class PortScan:
 
 def port_scan(targets, ports=None, service_detect=False, os_detect=False,
               port_parallelism=32, port_min_rate=64, custom_host_timeout=None, exclude_ports=None,
-              alive_port=None, host_discovery_mode="auto"):
+              alive_port=None, host_discovery_mode="skip"):
     """
     [高级封装层]
     供外部 Celery Task 调用的入口函数。

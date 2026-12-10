@@ -1185,12 +1185,17 @@
             <a-col :xs="24" :sm="12">
               <a-form-item :label="taskText('tasks.hostDiscoveryMode')" name="host_discovery_mode">
                 <a-select v-model:value="formState.host_discovery_mode" :disabled="!formState.port_scan">
-                  <a-select-option value="auto">{{ taskText('tasks.hostDiscoveryAuto') }}</a-select-option>
                   <a-select-option value="skip">{{ taskText('tasks.hostDiscoverySkip') }}</a-select-option>
                   <a-select-option value="probe">{{ taskText('tasks.hostDiscoveryProbe') }}</a-select-option>
                 </a-select>
                 <div v-if="!formState.port_scan" class="dict-disabled-hint">{{ taskText('tasks.enablePortScanningUnderScanPluginsAndScheduling') }}</div>
-                <div v-else class="dict-disabled-hint">{{ taskText('tasks.hostDiscoveryAutoHint') }}</div>
+                <template v-else>
+                  <div class="dict-disabled-hint">{{ taskText('tasks.hostDiscoverySkipHint') }}</div>
+                  <div v-if="directScanWarning.show" class="host-discovery-warning">
+                    <ExclamationCircleOutlined />
+                    <span>{{ directScanWarning.text }}</span>
+                  </div>
+                </template>
               </a-form-item>
             </a-col>
             <a-col :xs="24" :sm="12">
@@ -1366,7 +1371,7 @@ import {
   normalizeAssetYieldDimensions
 } from '../utils/taskFilters';
 import { useGlobalPageSize } from '../utils/useGlobalPageSize';
-import { describeTaskFanout } from '../utils/targetParse';
+import { describeTaskFanout, estimateDirectScanWarning } from '../utils/targetParse';
 import {
   PLUGIN_NAME_MAP,
   formatTaskStatus,
@@ -2179,11 +2184,11 @@ const getDetailedOptions = (options) => {
       : (typeMap[options.port_scan_type] || options.port_scan_type);
     detailed.push(taskText('tasks.portScanPolicyName', { name: displayName }));
   }
-  if (options.port_scan === true && options.host_discovery_mode && options.host_discovery_mode !== 'auto') {
-    const modeLabel = options.host_discovery_mode === 'skip'
-      ? taskText('tasks.hostDiscoverySkipShort')
-      : options.host_discovery_mode === 'probe'
-        ? taskText('tasks.hostDiscoveryProbeShort')
+  if (options.port_scan === true && options.host_discovery_mode && options.host_discovery_mode !== 'skip') {
+    const modeLabel = options.host_discovery_mode === 'probe'
+      ? taskText('tasks.hostDiscoveryProbeShort')
+      : options.host_discovery_mode === 'auto'
+        ? taskText('tasks.hostDiscoveryLegacyAutoShort')
         : options.host_discovery_mode;
     detailed.push(taskText('tasks.hostDiscoveryOptionTag', { mode: modeLabel }));
   }
@@ -2788,7 +2793,7 @@ const defaultFormState = {
   related_scope_id: undefined,
   domain_brute_type: undefined,
   port_scan_type: undefined,
-  host_discovery_mode: 'auto',
+  host_discovery_mode: 'skip',
   alt_dns_dict: undefined,
   file_leak_dict: undefined,
   nuclei_scope: 'both',
@@ -2799,6 +2804,14 @@ const formState = reactive({ ...defaultFormState });
 
 // 提交前如实预告任务派生数量（域名逐个建任务，IP/CIDR 合并为一个任务）
 const fanoutHint = computed(() => describeTaskFanout(formState.target));
+
+// 默认 -Pn 直扫在较大网段配宽端口/全端口时给出非阻塞耗时与排队提醒
+const directScanWarning = computed(() => estimateDirectScanWarning({
+  target: formState.target,
+  portScanEnabled: formState.port_scan,
+  portScanType: formState.port_scan_type,
+  hostDiscoveryMode: formState.host_discovery_mode
+}));
 
 // 字典下拉的可读标签：把磁盘文件名转换为「含义 (规模)」，
 // 避免用户需要从 domain_2w.txt / port_top1000.txt 等文件名反推字典规模。
@@ -2854,7 +2867,7 @@ const applyPreset = (type) => {
     formState.skip_scan_cdn_ip = true;
     formState.site_identify = true;
     formState.site_capture = false;
-    formState.host_discovery_mode = 'auto';
+    formState.host_discovery_mode = 'skip';
     message.info(taskText('tasks.quickDiscoveryPresetApplied'));
   } else if (type === 'normal') {
     Object.keys(defaultPlugins).forEach(k => { formState[k] = defaultPlugins[k]; });
@@ -2862,7 +2875,7 @@ const applyPreset = (type) => {
     formState.file_leak = true;
     formState.service_detection = true;
     formState.ssl_cert = true;
-    formState.host_discovery_mode = 'auto';
+    formState.host_discovery_mode = 'skip';
     message.info(taskText('tasks.standardDiscoveryPresetApplied'));
   } else if (type === 'deep') {
     // 「深度全量」会一并关闭「跳过 CDN」，显著扩大扫描面，先向用户明示后果再套用
@@ -2875,7 +2888,7 @@ const applyPreset = (type) => {
       onOk: () => {
         Object.keys(defaultPlugins).forEach(k => { formState[k] = true; });
         formState.skip_scan_cdn_ip = false;
-        formState.host_discovery_mode = 'auto';
+        formState.host_discovery_mode = 'skip';
         message.info(taskText('tasks.fullDiscoveryPresetApplied'));
       }
     });
@@ -3858,6 +3871,21 @@ onUnmounted(() => {
   font-size: 12px;
   line-height: 1.5;
   color: var(--arl-text-secondary);
+}
+
+.host-discovery-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--arl-warning-color, #faad14);
+}
+
+.host-discovery-warning .anticon {
+  margin-top: 2px;
+  flex-shrink: 0;
 }
 
 .section-title {

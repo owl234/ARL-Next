@@ -61,7 +61,7 @@ ip_config_fields = ns.model('ipConfig', {
     "port_parallelism": fields.Integer(description="探测报文并行度", default=32),
     "port_min_rate": fields.Integer(description="最少发包速率", default=60),
     "exclude_ports": fields.String(description="排除扫描端口", default=""),
-    "host_discovery_mode": fields.String(description="主机存活探测策略(auto|skip|probe)", default="auto"),
+    "host_discovery_mode": fields.String(description="主机存活探测策略(skip|probe)", default="skip"),
 })
 
 '''站点相关配置选项'''

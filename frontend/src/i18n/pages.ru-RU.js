@@ -924,6 +924,7 @@ export default {
   "top100CommonPorts": "Топ-100 распространённых портов",
   "top1000CommonPorts": "Топ-1000 распространённых портов",
   "aliveProbePorts": "Порты проверки доступности",
+  "aliveProbePortsUsageHint": "Примечание: сканирование портов по умолчанию выполняется напрямую с -Pn. Этот словарь применяется только при ручном выборе режима предварительной проверки (-PE -PS).",
   "rootDomainExclusionDictionary": "Словарь исключения корневых доменов",
   "maliciousUnwantedWebsiteBlocklist": "Список исключений вредоносных / нежелательных сайтов",
   "sensitiveWordFilterDictionary": "Словарь фильтрации нежелательных слов",

@@ -217,92 +217,77 @@ class TestAlivePortExternalization(unittest.TestCase):
                 self.assertEqual(ports_10[-1], "1009")
 
     def test_portscan_alive_port_and_nmap_arguments(self):
-        """验证 PortScan() 实例化的 self.alive_port 正确赋值，且大端口扫描（Top 100/Top 1000/All）下拼装的 nmap_arguments 包含正确的 -PE -PS 参数"""
+        """验证 PortScan() 默认统一使用 -Pn，仅在 host_discovery_mode='probe' 时拼装 -PE -PS 参数"""
         alive_val = get_alive_ports()
 
-        # 默认初始化（端口 <= 60 且 != 1-65535 应走 -Pn）
+        # 默认初始化（小端口直扫 -Pn）
         ps_default = PortScan(targets=["192.0.2.1"], ports="80,443")
         self.assertEqual(ps_default.alive_port, alive_val)
+        self.assertEqual(ps_default.host_discovery_mode, "skip")
         self.assertIn("-Pn", ps_default.nmap_arguments)
         self.assertNotIn("-PE -PS", ps_default.nmap_arguments)
 
-        # Top 100 端口（61..2000 展开端口）：单 IP 和 <=16 IP 在 auto 模式下走 -Pn；>16 IP 走 -PE -PS
+        # Top 100 / Top 1000 / 全端口无论 IP 规模大小，默认均走 -Pn，同时保留大端口并发与重试调优参数
         ports_top100 = get_scan_ports("top100")
         self.assertGreater(len(ports_top100.split(",")), 60)
-        ps_top100_single = PortScan(targets=["192.0.2.1"], ports=ports_top100)
-        self.assertEqual(ps_top100_single.alive_port, alive_val)
-        self.assertIn("-Pn", ps_top100_single.nmap_arguments)
-        self.assertNotIn("-PE -PS", ps_top100_single.nmap_arguments)
-        self.assertEqual(ps_top100_single.max_retries, 2)
-
-        ps_top100_16 = PortScan(targets=["192.0.2.0/28"], ports=ports_top100)
-        self.assertEqual(ps_top100_16.target_ip_count, 16)
-        self.assertIn("-Pn", ps_top100_16.nmap_arguments)
-
         ps_top100_17 = PortScan(targets=[f"192.0.2.{i}" for i in range(1, 18)], ports=ports_top100)
-        self.assertIn(f"-PE -PS{alive_val}", ps_top100_17.nmap_arguments)
-        self.assertNotIn("-Pn", ps_top100_17.nmap_arguments)
+        self.assertEqual(ps_top100_17.alive_port, alive_val)
+        self.assertIn("-Pn", ps_top100_17.nmap_arguments)
+        self.assertNotIn("-PE -PS", ps_top100_17.nmap_arguments)
         self.assertEqual(ps_top100_17.max_retries, 2)
 
-        # Top 1000 端口（61..2000 展开端口）
         ports_top1000 = get_scan_ports("top1000")
         self.assertGreater(len(ports_top1000.split(",")), 60)
-        ps_top1000_single = PortScan(targets=["192.0.2.1"], ports=ports_top1000)
-        self.assertIn("-Pn", ps_top1000_single.nmap_arguments)
-        self.assertEqual(ps_top1000_single.max_retries, 2)
-
         ps_top1000_256 = PortScan(targets=["192.0.2.0/24"], ports=ports_top1000)
-        self.assertIn(f"-PE -PS{alive_val}", ps_top1000_256.nmap_arguments)
-        self.assertNotIn("-Pn", ps_top1000_256.nmap_arguments)
-
-        # 全端口 1-65535：<=2 IP 在 auto 模式下走 -Pn；>2 IP 走 -PE -PS，且保留高并发防护参数
-        ps_all_2 = PortScan(targets=["192.0.2.1", "192.0.2.2"], ports="1-65535")
-        self.assertIn("-Pn", ps_all_2.nmap_arguments)
-        self.assertNotIn("-PE -PS", ps_all_2.nmap_arguments)
-        self.assertEqual(ps_all_2.max_host_group, 2)
+        self.assertIn("-Pn", ps_top1000_256.nmap_arguments)
+        self.assertNotIn("-PE -PS", ps_top1000_256.nmap_arguments)
+        self.assertEqual(ps_top1000_256.max_retries, 2)
 
         ps_all_3 = PortScan(targets=["192.0.2.1", "192.0.2.2", "192.0.2.3"], ports="1-65535")
-        self.assertIn(f"-PE -PS{alive_val}", ps_all_3.nmap_arguments)
-        self.assertNotIn("-Pn", ps_all_3.nmap_arguments)
+        self.assertIn("-Pn", ps_all_3.nmap_arguments)
+        self.assertNotIn("-PE -PS", ps_all_3.nmap_arguments)
         self.assertEqual(ps_all_3.max_host_group, 2)
 
-        # 自定义 alive_port 字符串覆盖（超过阈值触发 -PE -PS 时生效）
+        # 显式开启 probe 模式：使用 port_alive.txt 默认探测集
+        ps_probe_default = PortScan(targets=["192.0.2.0/24"], ports=ports_top100, host_discovery_mode="probe")
+        self.assertIn(f"-PE -PS{alive_val}", ps_probe_default.nmap_arguments)
+        self.assertNotIn("-Pn", ps_probe_default.nmap_arguments)
+
+        # 自定义 alive_port 字符串覆盖（probe 模式下生效）
         custom_alive = "80,443,8080"
-        ps_custom = PortScan(targets=["192.0.2.0/24"], ports=ports_top100, alive_port=custom_alive)
+        ps_custom = PortScan(
+            targets=["192.0.2.0/24"], ports=ports_top100, alive_port=custom_alive, host_discovery_mode="probe"
+        )
         self.assertEqual(ps_custom.alive_port, custom_alive)
         self.assertIn(f"-PE -PS{custom_alive}", ps_custom.nmap_arguments)
 
-        # 自定义 alive_port 列表覆盖
+        # 自定义 alive_port 列表覆盖（probe 模式下生效）
         custom_alive_list = [22, 80, 443]
-        ps_custom_list = PortScan(targets=["192.0.2.0/24"], ports=ports_top100, alive_port=custom_alive_list)
+        ps_custom_list = PortScan(
+            targets=["192.0.2.0/24"], ports=ports_top100, alive_port=custom_alive_list, host_discovery_mode="probe"
+        )
         self.assertEqual(ps_custom_list.alive_port, "22,80,443")
         self.assertIn("-PE -PS22,80,443", ps_custom_list.nmap_arguments)
 
     def test_portscan_expanded_ranges_and_ip_formats(self):
-        """验证区间端口展开计数与 CIDR/短横线 IP 范围扩展计数"""
-        # 8000-8099 = 100 端口，1 个逗号项但展开后 > 60
+        """验证区间端口展开计数与 CIDR/短横线 IP 范围扩展计数（用于日志与并发控制，且默认保持 -Pn）"""
         ps_range_1 = PortScan(targets=["192.0.2.1"], ports="8000-8099")
         self.assertEqual(ps_range_1.expanded_port_count, 100)
+        self.assertEqual(ps_range_1.max_retries, 2)
         self.assertIn("-Pn", ps_range_1.nmap_arguments)
 
         ps_range_dash = PortScan(targets=["192.0.2.1-20"], ports="8000-8099")
         self.assertEqual(ps_range_dash.target_ip_count, 20)
-        self.assertIn("-PE -PS", ps_range_dash.nmap_arguments)
+        self.assertIn("-Pn", ps_range_dash.nmap_arguments)
 
-        # >2000 端口区间：2 IP 用 -Pn，3 IP 用 -PE -PS
-        ps_large_2 = PortScan(targets=["192.0.2.1", "192.0.2.2"], ports="1-2500")
-        self.assertIn("-Pn", ps_large_2.nmap_arguments)
-        ps_large_3 = PortScan(targets=["192.0.2.1", "192.0.2.2", "192.0.2.3"], ports="1-2500")
-        self.assertIn("-PE -PS", ps_large_3.nmap_arguments)
-
-        # <=60 展开端口即使 /24 (256 IP) 也始终用 -Pn
-        ps_small_cidr = PortScan(targets=["192.0.2.0/24"], ports="80,443,8000-8019")
-        self.assertEqual(ps_small_cidr.expanded_port_count, 22)
-        self.assertIn("-Pn", ps_small_cidr.nmap_arguments)
-        self.assertNotIn("-PE -PS", ps_small_cidr.nmap_arguments)
+        ps_cidr = PortScan(targets=["192.0.2.0/28"], ports="80,443,8000-8019")
+        self.assertEqual(ps_cidr.target_ip_count, 16)
+        self.assertEqual(ps_cidr.expanded_port_count, 22)
+        self.assertEqual(ps_cidr.max_retries, 3)
+        self.assertIn("-Pn", ps_cidr.nmap_arguments)
 
     def test_portscan_host_discovery_mode_override_and_validation(self):
-        """验证 skip/probe 手动覆盖与合法性校验"""
+        """验证 skip/probe 切换、遗留 auto 兼容降级与严格模式校验"""
         ps_skip = PortScan(
             targets=["192.0.2.0/24"],
             ports="1-65535",
@@ -312,6 +297,15 @@ class TestAlivePortExternalization(unittest.TestCase):
         self.assertNotIn("-PE -PS", ps_skip.nmap_arguments)
         self.assertEqual(ps_skip.max_host_group, 2)
 
+        ps_legacy_auto = PortScan(
+            targets=["192.0.2.0/24"],
+            ports="1-65535",
+            host_discovery_mode="auto",
+        )
+        self.assertEqual(ps_legacy_auto.host_discovery_mode, "skip")
+        self.assertIn("-Pn", ps_legacy_auto.nmap_arguments)
+        self.assertNotIn("-PE -PS", ps_legacy_auto.nmap_arguments)
+
         ps_probe = PortScan(
             targets=["192.0.2.1"],
             ports="80,443",
@@ -320,9 +314,14 @@ class TestAlivePortExternalization(unittest.TestCase):
         self.assertIn("-PE -PS", ps_probe.nmap_arguments)
         self.assertNotIn("-Pn", ps_probe.nmap_arguments)
 
-        self.assertEqual(normalize_host_discovery_mode(None), "auto")
-        self.assertEqual(normalize_host_discovery_mode(""), "auto")
+        self.assertEqual(normalize_host_discovery_mode(None), "skip")
+        self.assertEqual(normalize_host_discovery_mode(""), "skip")
+        self.assertEqual(normalize_host_discovery_mode("auto"), "skip")
         self.assertEqual(normalize_host_discovery_mode("PROBE"), "probe")
+        self.assertEqual(normalize_host_discovery_mode(None, strict=True), "skip")
+        self.assertEqual(normalize_host_discovery_mode("", strict=True), "skip")
+        with self.assertRaises(ValueError):
+            normalize_host_discovery_mode("auto", strict=True)
         with self.assertRaises(ValueError):
             normalize_host_discovery_mode("invalid_mode", strict=True)
 
@@ -371,9 +370,12 @@ class TestAlivePortExternalization(unittest.TestCase):
             self.assertIn("strategy=-PE -PS", logged_msg)
 
     def test_domain_and_ip_tasks_forward_host_discovery_mode(self):
-        """验证 DomainTask / ScanPort / IPTask 正确透传和兜底 host_discovery_mode"""
+        """验证 DomainTask / ScanPort / IPTask 正确透传和归一化 host_discovery_mode（默认及遗留 auto 均为 skip）"""
         sp_default = ScanPort(domain_info_list=[], option=None)
-        self.assertEqual(sp_default.option["host_discovery_mode"], "auto")
+        self.assertEqual(sp_default.option["host_discovery_mode"], "skip")
+
+        sp_legacy = ScanPort(domain_info_list=[], option={"host_discovery_mode": "auto"})
+        self.assertEqual(sp_legacy.option["host_discovery_mode"], "skip")
 
         with patch("app.tasks.domain.get_scan_ports", return_value="80,443"):
             dt_probe = DomainTask(
@@ -388,7 +390,14 @@ class TestAlivePortExternalization(unittest.TestCase):
                 task_id="650000000000000000000011",
                 options={"host_discovery_mode": None},
             )
-            self.assertEqual(dt_none.scan_port_option["host_discovery_mode"], "auto")
+            self.assertEqual(dt_none.scan_port_option["host_discovery_mode"], "skip")
+
+            dt_legacy = DomainTask(
+                base_domain="example.com",
+                task_id="650000000000000000000013",
+                options={"host_discovery_mode": "auto"},
+            )
+            self.assertEqual(dt_legacy.scan_port_option["host_discovery_mode"], "skip")
 
         ip_task = IPTask.__new__(IPTask)
         ip_task.ip_target = "192.0.2.1"
@@ -396,7 +405,7 @@ class TestAlivePortExternalization(unittest.TestCase):
         ip_task.task_tag = "task"
         ip_task.ip_info_list = []
         ip_task.ip_set = set()
-        ip_task.options = {"port_scan_type": "test", "host_discovery_mode": "skip"}
+        ip_task.options = {"port_scan_type": "test", "host_discovery_mode": "auto"}
         with patch("app.tasks.ip.get_scan_ports", return_value="80,443"), \
              patch("app.tasks.ip.services.port_scan", return_value=[]) as mock_port_scan:
             ip_task.port_scan()
@@ -404,34 +413,36 @@ class TestAlivePortExternalization(unittest.TestCase):
             self.assertEqual(mock_port_scan.call_args.kwargs["host_discovery_mode"], "skip")
 
     def test_routes_validate_and_normalize_host_discovery_mode(self):
-        """验证 Task 与 Policy 接口的 host_discovery_mode 校验与默认值归一化"""
+        """验证 Task 与 Policy 接口严格校验 skip/probe（拒绝 auto 与非法值），缺失/空值默认 skip"""
         task_res = ARLTask()
-        with patch.object(task_res, "parse_args", return_value={
-            "name": "t1", "target": "192.0.2.1", "host_discovery_mode": "bad"
-        }), patch("app.routes.task.submit_task_task") as mock_submit:
-            resp = task_res.post()
-            self.assertNotEqual(resp.get("code"), 200)
-            mock_submit.assert_not_called()
+        for invalid in ("bad", "auto"):
+            with patch.object(task_res, "parse_args", return_value={
+                "name": "t1", "target": "192.0.2.1", "host_discovery_mode": invalid
+            }), patch("app.routes.task.submit_task_task") as mock_submit:
+                resp = task_res.post()
+                self.assertNotEqual(resp.get("code"), 200)
+                mock_submit.assert_not_called()
 
         with patch.object(task_res, "parse_args", return_value={
             "name": "t2", "target": "192.0.2.1", "host_discovery_mode": None
         }), patch("app.routes.task.submit_task_task", return_value=[{"task_id": "1"}]) as mock_submit:
             resp = task_res.post()
             self.assertEqual(resp.get("code"), 200)
-            self.assertEqual(mock_submit.call_args.kwargs["options"]["host_discovery_mode"], "auto")
+            self.assertEqual(mock_submit.call_args.kwargs["options"]["host_discovery_mode"], "skip")
 
         policy_col = MagicMock()
         policy_col.insert_one.side_effect = lambda doc: doc.__setitem__("_id", ObjectId())
         add_res = AddARLPolicy()
         with patch("app.routes.policy.utils.conn_db", return_value=policy_col):
-            with patch.object(add_res, "parse_args", return_value={
-                "name": "p_bad",
-                "desc": "",
-                "policy": {"ip_config": {"port_scan_type": "test", "host_discovery_mode": "invalid"}},
-            }):
-                resp = add_res.post()
-                self.assertNotEqual(resp.get("code"), 200)
-                policy_col.insert_one.assert_not_called()
+            for invalid in ("invalid", "auto"):
+                with patch.object(add_res, "parse_args", return_value={
+                    "name": "p_bad",
+                    "desc": "",
+                    "policy": {"ip_config": {"port_scan_type": "test", "host_discovery_mode": invalid}},
+                }):
+                    resp = add_res.post()
+                    self.assertNotEqual(resp.get("code"), 200)
+                    policy_col.insert_one.assert_not_called()
 
             with patch.object(add_res, "parse_args", return_value={
                 "name": "p_ok",
@@ -441,7 +452,7 @@ class TestAlivePortExternalization(unittest.TestCase):
                 resp = add_res.post()
                 self.assertEqual(resp.get("code"), 200)
                 inserted = policy_col.insert_one.call_args[0][0]
-                self.assertEqual(inserted["policy"]["ip_config"]["host_discovery_mode"], "auto")
+                self.assertEqual(inserted["policy"]["ip_config"]["host_discovery_mode"], "skip")
 
         oid = ObjectId()
         legacy_doc = {
@@ -450,7 +461,7 @@ class TestAlivePortExternalization(unittest.TestCase):
             "desc": "",
             "policy": {
                 "domain_config": {},
-                "ip_config": {"port_scan": True, "port_scan_type": "top100"},
+                "ip_config": {"port_scan": True, "port_scan_type": "top100", "host_discovery_mode": "auto"},
                 "site_config": {},
                 "poc_config": [],
                 "brute_config": [],
@@ -459,26 +470,87 @@ class TestAlivePortExternalization(unittest.TestCase):
         edit_res = EditPolicy()
         policy_col.find_one.return_value = legacy_doc
         with patch("app.routes.policy.utils.conn_db", return_value=policy_col):
+            for invalid in ("wrong", "auto"):
+                with patch.object(edit_res, "parse_args", return_value={
+                    "policy_id": str(oid),
+                    "policy_data": {"policy": {"ip_config": {"host_discovery_mode": invalid}}},
+                }):
+                    resp = edit_res.post()
+                    self.assertNotEqual(resp.get("code"), 200)
+                    policy_col.find_one_and_replace.assert_not_called()
+
+            # 未显式传 host_discovery_mode 时，存量 auto 在编辑保存时平滑归一化为 skip
+            policy_col.find_one.return_value = {
+                **legacy_doc,
+                "policy": {**legacy_doc["policy"], "ip_config": {"port_scan": True, "port_scan_type": "top100", "host_discovery_mode": "auto"}},
+            }
             with patch.object(edit_res, "parse_args", return_value={
                 "policy_id": str(oid),
-                "policy_data": {"policy": {"ip_config": {"host_discovery_mode": "wrong"}}},
+                "policy_data": {"policy": {"ip_config": {"port_scan": True}}},
             }):
                 resp = edit_res.post()
-                self.assertNotEqual(resp.get("code"), 200)
-                policy_col.find_one_and_replace.assert_not_called()
+                self.assertEqual(resp.get("code"), 200)
+                replaced = policy_col.find_one_and_replace.call_args[0][1]
+                self.assertEqual(replaced["policy"]["ip_config"]["host_discovery_mode"], "skip")
 
+            # 显式切换为 probe
             policy_col.find_one.return_value = {
                 **legacy_doc,
                 "policy": {**legacy_doc["policy"], "ip_config": {"port_scan": True, "port_scan_type": "top100"}},
             }
             with patch.object(edit_res, "parse_args", return_value={
                 "policy_id": str(oid),
-                "policy_data": {"policy": {"ip_config": {"host_discovery_mode": "skip"}}},
+                "policy_data": {"policy": {"ip_config": {"host_discovery_mode": "probe"}}},
             }):
                 resp = edit_res.post()
                 self.assertEqual(resp.get("code"), 200)
                 replaced = policy_col.find_one_and_replace.call_args[0][1]
-                self.assertEqual(replaced["policy"]["ip_config"]["host_discovery_mode"], "skip")
+                self.assertEqual(replaced["policy"]["ip_config"]["host_discovery_mode"], "probe")
+
+    def test_policy_helper_and_startup_migration_convert_legacy_auto_to_skip(self):
+        """验证 get_options_by_policy_id 与 arlupdate 启动迁移将 policy/scheduler 旧值 auto 转为 skip，不改写 task 集合"""
+        from app.helpers.policy import get_options_by_policy_id
+        from app.modules import TaskTag
+        from app.utils.arlupdate import migrate_host_discovery_auto_to_skip
+
+        oid = ObjectId()
+        policy_col = MagicMock()
+        policy_col.find_one.return_value = {
+            "_id": oid,
+            "name": "legacy_policy",
+            "policy": {
+                "domain_config": {},
+                "ip_config": {"port_scan": True, "host_discovery_mode": "auto"},
+                "site_config": {},
+            },
+        }
+        with patch("app.helpers.policy.utils.conn_db", return_value=policy_col):
+            opts = get_options_by_policy_id(str(oid), TaskTag.TASK)
+            self.assertEqual(opts["host_discovery_mode"], "skip")
+
+        collections = {"policy": MagicMock(), "scheduler": MagicMock(), "task": MagicMock()}
+        collections["policy"].update_many.return_value = MagicMock(modified_count=2)
+        collections["scheduler"].update_many.side_effect = [
+            MagicMock(modified_count=1),
+            MagicMock(modified_count=3),
+        ]
+        with patch("app.utils.arlupdate.conn_db", side_effect=lambda name: collections[name]):
+            migrate_host_discovery_auto_to_skip()
+
+        collections["policy"].update_many.assert_called_once_with(
+            {"policy.ip_config.host_discovery_mode": "auto"},
+            {"$set": {"policy.ip_config.host_discovery_mode": "skip"}},
+        )
+        self.assertEqual(collections["scheduler"].update_many.call_count, 2)
+        collections["scheduler"].update_many.assert_any_call(
+            {"options.host_discovery_mode": "auto"},
+            {"$set": {"options.host_discovery_mode": "skip"}},
+        )
+        collections["scheduler"].update_many.assert_any_call(
+            {"monitor_options.host_discovery_mode": "auto"},
+            {"$set": {"monitor_options.host_discovery_mode": "skip"}},
+        )
+        collections["task"].update_many.assert_not_called()
 
     def test_builtin_dict_and_category(self):
         """验证 /api/dictionary/list 与 dict_utils 中的 is_builtin_dict('port_alive.txt') 返回 True 且分类为 '🔌 端口扫描策略'"""

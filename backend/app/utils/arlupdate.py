@@ -1930,6 +1930,42 @@ def migrate_nuclei_result_template_source():
         log.error(f"migrate_nuclei_result_template_source error: {e}")
 
 
+def migrate_host_discovery_auto_to_skip():
+    """
+    将存量活跃配置中的旧主机存活探测模式 auto 幂等迁移为 skip（-Pn 直扫）：
+    - policy.policy.ip_config.host_discovery_mode
+    - scheduler.options.host_discovery_mode
+    - scheduler.monitor_options.host_discovery_mode
+    不改写历史 task 文档中的 options.host_discovery_mode，保留审计原值。
+    """
+    import logging
+    log = logging.getLogger()
+    try:
+        policy_res = conn_db("policy").update_many(
+            {"policy.ip_config.host_discovery_mode": "auto"},
+            {"$set": {"policy.ip_config.host_discovery_mode": "skip"}},
+        )
+        scheduler_col = conn_db("scheduler")
+        sched_opt_res = scheduler_col.update_many(
+            {"options.host_discovery_mode": "auto"},
+            {"$set": {"options.host_discovery_mode": "skip"}},
+        )
+        sched_mon_res = scheduler_col.update_many(
+            {"monitor_options.host_discovery_mode": "auto"},
+            {"$set": {"monitor_options.host_discovery_mode": "skip"}},
+        )
+        total = policy_res.modified_count + sched_opt_res.modified_count + sched_mon_res.modified_count
+        if total:
+            log.info(
+                "migrate_host_discovery_auto_to_skip migrated: policy=%s, scheduler.options=%s, scheduler.monitor_options=%s",
+                policy_res.modified_count,
+                sched_opt_res.modified_count,
+                sched_mon_res.modified_count,
+            )
+    except Exception as e:
+        log.error(f"migrate_host_discovery_auto_to_skip error: {e}")
+
+
 def migrate_heal_cascade_and_derived_assets(run_in_thread=True):
     """
     一次性幂等存量库自愈迁移（带 system_config 原子领取哨兵，防多 Worker 启动并发重复执行）：
@@ -2594,6 +2630,7 @@ def arl_update():
         _run_step("migrate_query_plugin_defaults", migrate_query_plugin_defaults)
         _run_step("migrate_query_plugin_alienvault_key", migrate_query_plugin_alienvault_key)
         _run_step("migrate_nuclei_result_template_source", migrate_nuclei_result_template_source)
+        _run_step("migrate_host_discovery_auto_to_skip", migrate_host_discovery_auto_to_skip)
         _run_step("start_deferred_asset_migrations", start_deferred_asset_migrations)
         db.update_one({"_id": "init_lock"}, {"$set": {"status": "idle", "last_completed_at": time.time()}})
     except Exception as e:

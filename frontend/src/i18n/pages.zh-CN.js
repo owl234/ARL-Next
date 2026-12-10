@@ -924,6 +924,7 @@ export default {
   "top100CommonPorts": "常用 100 端口",
   "top1000CommonPorts": "常用 1000 端口",
   "aliveProbePorts": "存活探测常用端口",
+  "aliveProbePortsUsageHint": "提示：端口扫描默认使用 -Pn 直接扫描，该字典仅在任务或策略手动选择「先探活再扫 (-PE -PS)」时生效。",
   "rootDomainExclusionDictionary": "根域名爆破拦截字典",
   "maliciousUnwantedWebsiteBlocklist": "恶意/干扰站点拦截字典",
   "sensitiveWordFilterDictionary": "敏感词汇过滤字典",

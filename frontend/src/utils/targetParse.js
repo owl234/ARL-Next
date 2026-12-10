@@ -83,3 +83,106 @@ export function describeTaskFanout(target) {
     text: taskText('tasks.fanoutSummary', { total, segments: segments.join(taskText('tasks.listSeparator')), count: taskCount })
   };
 }
+
+const IPV4_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+const SHORT_IPV4_RANGE_RE = /^(\d{1,3}\.\d{1,3}\.\d{1,3}\.)(\d{1,3})-(\d{1,3})$/;
+const ALL_PORT_SCAN_TYPES = new Set(['all', 'port_all', 'port_all.txt']);
+const WIDE_PORT_SCAN_TYPES = new Set([
+  'top100', 'port_top100', 'port_top100.txt',
+  'top1000', 'port_top1000', 'port_top1000.txt',
+  'test'
+]);
+
+function parseIpv4ToInt(token) {
+  const match = IPV4_RE.exec(token);
+  if (!match) return null;
+  let value = 0;
+  for (let i = 1; i <= 4; i += 1) {
+    const octet = Number(match[i]);
+    if (!Number.isInteger(octet) || octet < 0 || octet > 255) return null;
+    value = ((value << 8) | octet) >>> 0;
+  }
+  return value;
+}
+
+function countSingleExpandedIps(token) {
+  if (!token) return 0;
+  if (parseIpv4ToInt(token) !== null) return 1;
+
+  if (token.includes('/')) {
+    const parts = token.split('/');
+    if (parts.length === 2 && /^\d{1,2}$/.test(parts[1]) && parseIpv4ToInt(parts[0]) !== null) {
+      const prefix = Number(parts[1]);
+      if (prefix >= 0 && prefix <= 32) {
+        return Math.pow(2, 32 - prefix);
+      }
+    }
+    return 0;
+  }
+
+  const shortMatch = SHORT_IPV4_RANGE_RE.exec(token);
+  if (shortMatch) {
+    const [, prefix, startStr, endStr] = shortMatch;
+    const start = Number(startStr);
+    const end = Number(endStr);
+    if (parseIpv4ToInt(`${prefix}${startStr}`) !== null && end >= start && end <= 255) {
+      return end - start + 1;
+    }
+    return 0;
+  }
+
+  if (token.includes('-')) {
+    const parts = token.split('-');
+    if (parts.length === 2) {
+      const startInt = parseIpv4ToInt(parts[0].trim());
+      const endInt = parseIpv4ToInt(parts[1].trim());
+      if (startInt !== null && endInt !== null && endInt >= startInt) {
+        return endInt - startInt + 1;
+      }
+    }
+  }
+
+  return 0;
+}
+
+/**
+ * 估算原始目标串中已知 IPv4 / CIDR / IP 区间展开后的地址总数（域名解析数提交前未知，不计入）。
+ * @param {string} target 用户输入的目标串
+ * @returns {number} 展开后的 IPv4 数量
+ */
+export function countExpandedTargetIps(target) {
+  return splitTargets(target).reduce((sum, token) => sum + countSingleExpandedIps(token), 0);
+}
+
+/**
+ * 在启用端口扫描且使用默认直扫（-Pn）时，对较大规模 IP 搭配宽端口/全端口输出非阻塞耗时提醒。
+ */
+export function estimateDirectScanWarning({ target, portScanEnabled, portScanType, hostDiscoveryMode }) {
+  const empty = { show: false, ipCount: 0, scope: '', text: '' };
+  if (!portScanEnabled || (hostDiscoveryMode || 'skip') !== 'skip') {
+    return empty;
+  }
+  const normalizedType = String(portScanType || '').trim().toLowerCase();
+  let threshold = null;
+  let scope = '';
+  if (ALL_PORT_SCAN_TYPES.has(normalizedType)) {
+    threshold = 2;
+    scope = 'all';
+  } else if (WIDE_PORT_SCAN_TYPES.has(normalizedType)) {
+    threshold = 16;
+    scope = 'wide';
+  } else {
+    return empty;
+  }
+
+  const ipCount = countExpandedTargetIps(target);
+  if (ipCount <= threshold) {
+    return empty;
+  }
+  return {
+    show: true,
+    ipCount,
+    scope,
+    text: taskText('tasks.hostDiscoveryLargeDirectWarning', { count: ipCount.toLocaleString() })
+  };
+}

@@ -213,11 +213,10 @@
                     <a-col :xs="24" :sm="12" :lg="8">
                       <a-form-item :label="pageText('tasks.hostDiscoveryMode')" class="inline-form-item">
                         <a-select v-model:value="policyForm.ip_config.host_discovery_mode">
-                          <a-select-option value="auto">{{ pageText('tasks.hostDiscoveryAuto') }}</a-select-option>
                           <a-select-option value="skip">{{ pageText('tasks.hostDiscoverySkip') }}</a-select-option>
                           <a-select-option value="probe">{{ pageText('tasks.hostDiscoveryProbe') }}</a-select-option>
                         </a-select>
-                        <template #extra>{{ pageText('tasks.hostDiscoveryAutoHint') }}</template>
+                        <template #extra>{{ pageText('tasks.hostDiscoverySkipHint') }}</template>
                       </a-form-item>
                     </a-col>
                     <a-col :xs="24" :lg="16">
@@ -598,7 +597,7 @@ const initPolicyForm = () => ({
     port_parallelism: 32,
     port_min_rate: 60,
     exclude_ports: '',
-    host_discovery_mode: 'auto'
+    host_discovery_mode: 'skip'
   },
   site_config: {
     site_identify: false,
@@ -1108,8 +1107,8 @@ onMounted(async () => {
           policyForm.ip_config.port_scan_type = normalizePortDict(policyForm.ip_config.port_scan_type);
         }
         policyForm.ip_config.port_custom = '';
-        if (!['auto', 'skip', 'probe'].includes(policyForm.ip_config.host_discovery_mode)) {
-          policyForm.ip_config.host_discovery_mode = 'auto';
+        if (!['skip', 'probe'].includes(policyForm.ip_config.host_discovery_mode)) {
+          policyForm.ip_config.host_discovery_mode = 'skip';
         }
 
         // 统一双轨服务识别回填：若历史开启了 npoc_service_detection 或 service_detection，均视为开启
@@ -1126,7 +1125,7 @@ onMounted(async () => {
         if (
           policyForm.ip_config.host_timeout_type === 'custom'
           || policyForm.ip_config.exclude_ports
-          || (policyForm.ip_config.host_discovery_mode && policyForm.ip_config.host_discovery_mode !== 'auto')
+          || (policyForm.ip_config.host_discovery_mode && policyForm.ip_config.host_discovery_mode !== 'skip')
         ) {
           showAdvancedPortConfig.value = true;
         }

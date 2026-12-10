@@ -1,6 +1,7 @@
 from app import services
 from app.modules import ScanPortType, get_scan_ports, TaskStatus
 from app.services import fetchCert, run_risk_cruising, run_sniffer
+from app.services.portScan import normalize_host_discovery_mode
 from app import utils
 from app.services.commonTask import CommonTask, BaseUpdateTask, WebSiteFetch, TaskHeartbeat
 
@@ -75,7 +76,9 @@ class IPTask(CommonTask):
             "port_min_rate": self.options.get("port_min_rate", 64),  # 最少发包速率
             "custom_host_timeout": None,  # 主机超时时间(s)
             "exclude_ports": self.options.get("exclude_ports", None), # 排除端口
-            "host_discovery_mode": self.options.get("host_discovery_mode") or "auto",
+            "host_discovery_mode": normalize_host_discovery_mode(
+                self.options.get("host_discovery_mode"), strict=False
+            ),
         }
         # 只有当设置为自定义时才会去设置超时时间
         if self.options.get("host_timeout_type") == "custom":

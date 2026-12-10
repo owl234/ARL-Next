@@ -110,16 +110,15 @@
 
 | 取值 | 行为说明 |
 | :--- | :--- |
-| `auto`（默认，缺失或空值时按此处理） | 按「展开后的目标 IP 数 × 展开后的扫描端口数」自动选择：<br>• 端口数 `<= 60`（且非 `1-65535`）：始终 `-Pn` 直扫<br>• 端口数 `61~2000`（覆盖 `top100` / `top1000`）：`<= 16` 个 IP 用 `-Pn`，`> 16` 个 IP 用 `-PE -PS<alive_port>`<br>• 端口数 `> 2000` 或 `1-65535`：`<= 2` 个 IP 用 `-Pn`，`> 2` 个 IP 用 `-PE -PS<alive_port>` |
-| `skip` | 强制跳过存活探测，固定使用 `-Pn` 直接扫描端口 |
-| `probe` | 强制先执行存活探测（`-PE -PS<alive_port>`），仅对存活主机继续扫描 |
+| `skip`（默认，缺失或空值时按此处理） | 跳过存活探测，直接使用 `-Pn` 扫描端口，降低禁 ping 且仅开放非标端口主机被跳过的风险 |
+| `probe` | 先执行存活探测（`-PE -PS<alive_port>`），仅对响应探测的主机继续扫描，适用于稀疏大网段 |
 
-> **约束说明**：传入 `auto` / `skip` / `probe` 之外的非空值将被服务端拒绝。启用 `-PE -PS` 探活时，系统会自动从常用探测端口集（`port_alive.txt`）中剔除 `exclude_ports` 所列端口；若探测端口全部被排除，则退化为仅发送 `-PE` 探测。
+> **约束说明**：写接口仅接受 `skip` / `probe`（省略、`null` 或空串默认归一化为 `skip`），传入其他非空值将被服务端拒绝。历史存量活跃配置（`policy`、`scheduler`）中的 `auto` 会在启动迁移与运行时读取时平滑转换为 `skip`，历史任务文档保留原值。启用 `-PE -PS` 探活时，系统会自动从常用探测端口集（`port_alive.txt`）中剔除 `exclude_ports` 所列端口；若探测端口全部被排除，则退化为仅发送 `-PE` 探测。
 
-示例（强制对目标网段直接 `-Pn` 扫描）：
+示例（对稀疏网段手动开启先探活再扫）：
 
 ```json
-{"name": "内网直扫", "target": "192.0.2.0/24", "port_scan": true, "port_scan_type": "top100", "host_discovery_mode": "skip"}
+{"name": "稀疏网段扫描", "target": "192.0.2.0/24", "port_scan": true, "port_scan_type": "top100", "host_discovery_mode": "probe"}
 ```
 
 ### 端口扫描字典联动 (`port_scan_type` / `port_custom`)

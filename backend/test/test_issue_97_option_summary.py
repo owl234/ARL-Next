@@ -20,7 +20,7 @@ ISSUE_97_OPTIONS = {
     "port_scan_type": "port_all.txt",
     "port_custom": "80,443",
     "host_timeout_type": "default",
-    "host_discovery_mode": "auto",
+    "host_discovery_mode": "skip",
     "exclude_ports": "8080",
     "file_leak": False,
     "file_leak_dict": "file_top_200.txt",
@@ -47,7 +47,7 @@ class OptionSummaryTests(unittest.TestCase):
         opts = dict(ISSUE_97_OPTIONS, domain_brute=True, alt_dns=True, port_scan=True, file_leak=True)
         summary = build_task_options_summary(opts)
         for expected in ("domain_brute_type: domain_2w.txt", "alt_dns_dict: altdnsdict.txt",
-                         "port_scan_type: port_all.txt", "host_discovery_mode: auto",
+                         "port_scan_type: port_all.txt", "host_discovery_mode: skip",
                          "file_leak_dict: file_top_200.txt"):
             self.assertIn(expected, summary)
 
