@@ -341,31 +341,39 @@ def _truncate_utf8_by_bytes(text: str, max_bytes: int, suffix: str = "") -> str:
     return f"{trimmed}{suffix}"
 
 
-def unified_push(push_type: str, title: str, content: str, html_content: str = None):
+def unified_push(push_type: str, title: str, content: str, html_content: str = None) -> bool:
     """
-    统一消息推送入口，适配所有配置的有效渠道
-    即时通讯渠道统一自动清洗 Markdown 语法，输出优美可读纯文本
+    统一消息推送入口，适配所有配置的有效渠道。
+    即时通讯渠道统一自动清洗 Markdown 语法，输出可读纯文本。
+    返回值：仅当 push_type 已启用且至少一个已配置渠道实际送达成功时返回 True，否则返回 False。
     """
-    if push_type not in Config.PUSH_OPTIONS:
-        return
+    enabled_options = Config.PUSH_OPTIONS or ()
+    if push_type not in enabled_options:
+        return False
 
     plain_content = strip_markdown_syntax(content)
     clean_title = strip_markdown_syntax(title)
+    delivered = False
 
     # 钉钉
     if Config.DINGDING_ACCESS_TOKEN and Config.DINGDING_SECRET:
         try:
             res = dingding_send(plain_content, Config.DINGDING_ACCESS_TOKEN, Config.DINGDING_SECRET, msgtype="text", title=clean_title)
-            if res.get("errcode", 0) != 0:
+            if isinstance(res, dict) and res.get("errcode") == 0:
+                delivered = True
+            else:
                 logger.warning(f"unified_push dingding api error: {res}")
         except Exception as e:
             logger.warning(f"unified_push dingding error: {e}")
 
-    # 飞书
+    # 飞书（同时兼容 v2 `code` 与 v1 `StatusCode` 成功标识）
     if Config.FEISHU_WEBHOOK and Config.FEISHU_SECRET:
         try:
             res = feishu_send(plain_content, Config.FEISHU_WEBHOOK, Config.FEISHU_SECRET, title=clean_title)
-            if res.get("code", 0) != 0:
+            status_val = res.get("code", res.get("StatusCode")) if isinstance(res, dict) else None
+            if status_val == 0:
+                delivered = True
+            else:
                 logger.warning(f"unified_push feishu api error: {res}")
         except Exception as e:
             logger.warning(f"unified_push feishu error: {e}")
@@ -379,7 +387,9 @@ def unified_push(push_type: str, title: str, content: str, html_content: str = N
                 suffix="\n...（内容过长已截断，请登录控制台查看详情）",
             )
             res = wx_work_send(wx_content, Config.WX_WORK_WEBHOOK)
-            if res.get("errcode", 0) != 0:
+            if isinstance(res, dict) and res.get("errcode") == 0:
+                delivered = True
+            else:
                 logger.warning(f"unified_push wx_work api error: {res}")
         except Exception as e:
             logger.warning(f"unified_push wx_work error: {e}")
@@ -393,6 +403,7 @@ def unified_push(push_type: str, title: str, content: str, html_content: str = N
                 escaped_body = html_lib.escape(plain_content).replace('\n', '<br>')
                 email_html = f"<div><h3>{html_lib.escape(clean_title)}</h3><div>{escaped_body}</div></div>"
             send_email(Config.EMAIL_HOST, Config.EMAIL_PORT, Config.EMAIL_USERNAME, Config.EMAIL_PASSWORD, Config.EMAIL_TO, clean_title, email_html)
+            delivered = True
         except Exception as e:
             logger.warning(f"unified_push email error: {e}")
 
@@ -405,10 +416,14 @@ def unified_push(push_type: str, title: str, content: str, html_content: str = N
             if len(tg_msg) > 4000:
                 tg_msg = tg_msg[:3960].rstrip() + "\n...（内容过长已截断，请登录控制台查看详情）"
             res = telegram_send(tg_msg, tg_token, tg_chat)
-            if not res.get("ok"):
+            if isinstance(res, dict) and res.get("ok"):
+                delivered = True
+            else:
                 logger.warning(f"unified_push telegram api error: {res}")
         except Exception as e:
             logger.warning(f"unified_push telegram error: {e}")
+
+    return delivered
 
 
 NUCLEI_SEVERITY_ORDER = ("critical", "high", "medium", "low", "info")

@@ -172,6 +172,8 @@ def create_index():
         "github_cve_history": [
             [("cve_name", 1)],
             [("severity", 1), ("insert_time", -1)],
+            [("last_pushed_at", -1), ("pushed_at", -1), ("insert_time", -1)],
+            [("poc_count", -1), ("last_pushed_at", -1), ("insert_time", -1)],
         ],
         "github_hackers_history": [
             [("owner", 1), ("event_type", 1), ("insert_time", -1)],
@@ -1451,6 +1453,49 @@ def normalize_threat_radar_configs():
         logging.getLogger().error(f"normalize_threat_radar_configs failed: {e}")
 
 
+def backfill_cve_last_pushed_at():
+    """
+    为存量 github_cve_history 文档平滑补齐统一的秒级 `last_pushed_at` 排序字段
+    （格式 `YYYY-MM-DD HH:MM:SS`），保障按最近 PoC 活跃度排序时新旧记录语义一致。
+    """
+    import logging
+    from pymongo import UpdateOne
+    from app.tasks.github_threat_monitor import normalize_cve_push_timestamp
+
+    log = logging.getLogger()
+    try:
+        col = conn_db("github_cve_history")
+        missing_query = {"$or": [{"last_pushed_at": {"$exists": False}}, {"last_pushed_at": ""}, {"last_pushed_at": None}]}
+        cursor = col.find(missing_query, {"pushed_at": 1, "insert_time": 1, "poc_repos": 1})
+        bulk_ops = []
+        updated = 0
+        for doc in cursor:
+            insert_time = doc.get("insert_time") or ""
+            candidates = [normalize_cve_push_timestamp(doc.get("pushed_at"), fallback=insert_time)]
+            for poc in doc.get("poc_repos") or []:
+                if isinstance(poc, dict):
+                    candidates.append(
+                        normalize_cve_push_timestamp(poc.get("pushed_at_time") or poc.get("pushed_at"), fallback="")
+                    )
+            resolved = max(candidates) if candidates else ""
+            if not resolved:
+                resolved = normalize_cve_push_timestamp(insert_time)
+            if not resolved:
+                continue
+            bulk_ops.append(UpdateOne({"_id": doc["_id"]}, {"$set": {"last_pushed_at": resolved}}))
+            if len(bulk_ops) >= 500:
+                res = col.bulk_write(bulk_ops, ordered=False)
+                updated += int(getattr(res, "modified_count", 0) or 0)
+                bulk_ops.clear()
+        if bulk_ops:
+            res = col.bulk_write(bulk_ops, ordered=False)
+            updated += int(getattr(res, "modified_count", 0) or 0)
+        if updated > 0:
+            log.info("backfill_cve_last_pushed_at completed (updated=%s).", updated)
+    except Exception as e:
+        log.error(f"backfill_cve_last_pushed_at failed: {e}")
+
+
 def update_policy_schema():
     """
     🛡️【策略配置架构平滑演进与死字段清理】
@@ -2538,6 +2583,7 @@ def arl_update():
         _run_step("migrate_asset_group_sort_order", migrate_asset_group_sort_order)
         _run_step("migrate_performance_config_schema", migrate_performance_config_schema)
         _run_step("normalize_threat_radar_configs", normalize_threat_radar_configs)
+        _run_step("backfill_cve_last_pushed_at", backfill_cve_last_pushed_at)
         _run_step("update_policy_schema", update_policy_schema)
         _run_step("heal_stale_updating_icp_tasks", heal_stale_updating_icp_tasks)
         _run_step("migrate_icp_auto_group_intent", migrate_icp_auto_group_intent)

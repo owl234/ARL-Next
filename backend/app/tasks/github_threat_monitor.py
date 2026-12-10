@@ -6,6 +6,7 @@ import types
 from typing import Any, Dict, List, Optional, Set, Tuple
 from lxml import etree
 from app import utils
+from app.config import Config
 from app.modules import CeleryAction
 from app.services.github_client import (
     ACCEPT_JSON,
@@ -16,6 +17,7 @@ from app.services.github_client import (
     GithubRateLimitError,
     GithubSearchError,
     github_request,
+    parse_github_tokens,
 )
 from app.utils.push import unified_push
 
@@ -23,6 +25,14 @@ logger = utils.get_logger()
 
 ACCEPT_STAR_JSON = "application/vnd.github.star+json"
 CVE_ID_RE = re.compile(r"(CVE-(?:19|20)\d{2}-\d{4,7})", re.IGNORECASE)
+CVE_NOTIFY_RETRY_WINDOW_SECONDS = 72 * 3600
+CVE_SEARCH_PER_PAGE = 100
+CVE_SEARCH_MAX_PAGES_AUTH = 5
+CVE_SEARCH_MAX_PAGES_ANON = 2
+CVE_SEARCH_WATERMARK_OVERLAP_SECONDS = 2 * 3600
+CVE_PUSH_WINDOW_SECONDS = 72 * 3600
+CVE_MAX_POC_REPOS = 30
+CVE_MAX_SEEN_POC_KEYS = 500
 
 # Severity ordering for CVE push filtering
 CVE_SEVERITY_RANK = {
@@ -143,6 +153,65 @@ def _iso_to_bj_str(raw_str: str, include_time: bool = False) -> str:
     return local_dt.strftime("%Y-%m-%d %H:%M:%S" if include_time else "%Y-%m-%d")
 
 
+def normalize_cve_push_timestamp(raw_value: Any, fallback: Any = "") -> str:
+    """Normalize a CVE push/insert timestamp to uniform UTC+8 `YYYY-MM-DD HH:MM:SS` text for sorting."""
+    if isinstance(raw_value, datetime.datetime):
+        if raw_value.tzinfo is not None:
+            dt = raw_value.astimezone(datetime.timezone(datetime.timedelta(hours=8)))
+            return dt.strftime("%Y-%m-%d %H:%M:%S")
+        return raw_value.strftime("%Y-%m-%d %H:%M:%S")
+
+    text = str(raw_value or "").strip()
+    if text:
+        if re.match(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}", text):
+            return text[:19]
+        if re.match(r"^\d{4}-\d{2}-\d{2}$", text):
+            fb = normalize_cve_push_timestamp(fallback) if fallback else ""
+            if fb.startswith(text):
+                return fb
+            return f"{text} 00:00:00"
+        iso_converted = _iso_to_bj_str(text, include_time=True)
+        if iso_converted:
+            return iso_converted
+
+    if fallback:
+        return normalize_cve_push_timestamp(fallback)
+    return ""
+
+
+def _parse_local_dt(raw_value: Any) -> Optional[datetime.datetime]:
+    if not raw_value:
+        return None
+    if isinstance(raw_value, datetime.datetime):
+        return (
+            raw_value.astimezone().replace(tzinfo=None, microsecond=0)
+            if raw_value.tzinfo is not None
+            else raw_value.replace(microsecond=0)
+        )
+    raw = str(raw_value).strip()
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d"):
+        try:
+            return datetime.datetime.strptime(raw, fmt).replace(microsecond=0)
+        except ValueError:
+            continue
+    parsed_utc = _iso_to_utc_dt(raw)
+    if parsed_utc is not None:
+        return parsed_utc.astimezone().replace(tzinfo=None, microsecond=0)
+    return None
+
+
+def _is_within_notify_retry_window(insert_time: Any, now_dt: datetime.datetime) -> bool:
+    """Restrict automatic CVE alert backfill retries to records inserted within the retry window."""
+    inserted_dt = _parse_local_dt(insert_time)
+    if inserted_dt is None:
+        return False
+    # 与 insert_time 写入侧共用 utils.curr_date() 同源本地时钟，避免跨时区或时钟桩偏移
+    now_local = _parse_local_dt(utils.curr_date()) or _parse_local_dt(now_dt)
+    if now_local is None:
+        return False
+    return (now_local - inserted_dt).total_seconds() <= CVE_NOTIFY_RETRY_WINDOW_SECONDS
+
+
 def _api_repo_to_web_url(repo_api_url: str) -> str:
     if not repo_api_url:
         return ""
@@ -247,10 +316,44 @@ def _sort_poc_repos(poc_repos: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         key=lambda r: (
             int(r.get("quality_score") or 0),
             int(r.get("stars") or 0),
-            str(r.get("pushed_at") or ""),
+            str(r.get("pushed_at_time") or r.get("pushed_at") or ""),
         ),
         reverse=True,
     )
+
+
+def _normalize_poc_key(raw_value: Any) -> str:
+    text = str(raw_value or "").strip()
+    if not text:
+        return ""
+    for prefix in ("https://github.com/", "http://github.com/"):
+        if text.lower().startswith(prefix):
+            text = text[len(prefix):]
+            break
+    return text.strip("/").lower()
+
+
+def _build_seen_poc_keys(
+    existing_keys: List[Any],
+    kept_pocs: List[Dict[str, Any]],
+    candidate_pocs: List[Dict[str, Any]],
+) -> List[str]:
+    """Maintain bounded, deduplicated `owner/repo` keys with retained top PoCs pinned first."""
+    ordered: List[str] = []
+    seen: Set[str] = set()
+    sources = (
+        [_normalize_poc_key(p.get("full_name") or p.get("html_url")) for p in kept_pocs if isinstance(p, dict)]
+        + [_normalize_poc_key(k) for k in existing_keys]
+        + [_normalize_poc_key(p.get("full_name") or p.get("html_url")) for p in candidate_pocs if isinstance(p, dict)]
+    )
+    for key in sources:
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        ordered.append(key)
+        if len(ordered) >= CVE_MAX_SEEN_POC_KEYS:
+            break
+    return ordered
 
 
 def _should_push_cve(cve_doc: Dict[str, Any], best_poc: Dict[str, Any], cve_cfg: Dict[str, Any]) -> bool:
@@ -298,7 +401,7 @@ class ThreatIntelligencePush:
         else:
             push_type = 'github_leak'
 
-        unified_push(push_type, title, body)
+        return bool(unified_push(push_type, title, body))
 
 
 class GithubCveMonitorTask:
@@ -593,32 +696,73 @@ class GithubCveMonitorTask:
                     break
         return matched
 
-    def _search_cve_repos(self, now_dt: datetime.datetime) -> List[Dict[str, Any]]:
+    def _resolve_search_cutoff(self, now_dt: datetime.datetime, last_finish_time: Any = 0) -> datetime.datetime:
+        floor_dt = now_dt - datetime.timedelta(seconds=CVE_PUSH_WINDOW_SECONDS)
+        overlap = datetime.timedelta(seconds=CVE_SEARCH_WATERMARK_OVERLAP_SECONDS)
+        try:
+            ts = float(last_finish_time or 0)
+        except (TypeError, ValueError):
+            ts = 0.0
+        if ts > 0:
+            try:
+                watermark_dt = datetime.datetime.fromtimestamp(ts, tz=datetime.timezone.utc) - overlap
+                ceiling_dt = now_dt - overlap
+                return max(floor_dt, min(watermark_dt, ceiling_dt))
+            except (OverflowError, OSError, ValueError):
+                pass
+        return floor_dt
+
+    def _search_cve_repos(self, now_dt: datetime.datetime, last_finish_time: Any = 0) -> List[Dict[str, Any]]:
         since_date = (now_dt - datetime.timedelta(days=2)).strftime("%Y-%m-%d")
         year = now_dt.year
         queries = [
             f"CVE-20 pushed:>={since_date}",
             f"CVE-{year} pushed:>={since_date}",
         ]
+        has_tokens = bool(parse_github_tokens(getattr(Config, "GITHUB_TOKEN", "")))
+        max_pages = CVE_SEARCH_MAX_PAGES_AUTH if has_tokens else CVE_SEARCH_MAX_PAGES_ANON
+        cutoff_dt = self._resolve_search_cutoff(now_dt, last_finish_time=last_finish_time)
+
         dedup_items: Dict[str, Dict[str, Any]] = {}
+        halted_by_rate_limit = False
         for q in queries:
-            resp, rate_limited = _threat_github_get(
-                "https://api.github.com/search/repositories",
-                params={"q": q, "sort": "updated", "order": "desc", "per_page": 100},
-                timeout=(10, 10),
-                bucket=BUCKET_SEARCH,
-            )
-            if rate_limited:
-                logger.error("GitHub API Rate Limit hit while searching CVEs (%s). Halting scan.", q)
+            if halted_by_rate_limit:
                 break
-            if not resp or not isinstance(resp.data, dict):
-                continue
-            for item in (resp.data.get("items") or [])[:100]:
-                if not isinstance(item, dict):
-                    continue
-                full_name = str(item.get("full_name") or item.get("html_url") or "").strip().lower()
-                if full_name and full_name not in dedup_items:
-                    dedup_items[full_name] = item
+            for page in range(1, max_pages + 1):
+                resp, rate_limited = _threat_github_get(
+                    "https://api.github.com/search/repositories",
+                    params={
+                        "q": q,
+                        "sort": "updated",
+                        "order": "desc",
+                        "per_page": CVE_SEARCH_PER_PAGE,
+                        "page": page,
+                    },
+                    timeout=(10, 10),
+                    bucket=BUCKET_SEARCH,
+                )
+                if rate_limited:
+                    logger.error(
+                        "GitHub API Rate Limit hit while searching CVEs (%s, page=%s). Halting remaining pages.",
+                        q,
+                        page,
+                    )
+                    halted_by_rate_limit = True
+                    break
+                if not resp or not isinstance(resp.data, dict):
+                    break
+                raw_items = resp.data.get("items") or []
+                page_items = [it for it in raw_items if isinstance(it, dict)][:CVE_SEARCH_PER_PAGE]
+                reached_cutoff = False
+                for item in page_items:
+                    full_name = _normalize_poc_key(item.get("full_name") or item.get("html_url"))
+                    if full_name and full_name not in dedup_items:
+                        dedup_items[full_name] = item
+                    marker_dt = _iso_to_utc_dt(str(item.get("updated_at") or item.get("pushed_at") or ""))
+                    if marker_dt is not None and marker_dt < cutoff_dt:
+                        reached_cutoff = True
+                if len(page_items) < CVE_SEARCH_PER_PAGE or reached_cutoff:
+                    break
         return list(dedup_items.values())
 
     def run(self):
@@ -627,12 +771,11 @@ class GithubCveMonitorTask:
         now_dt = datetime.datetime.now(datetime.timezone.utc)
 
         try:
-            items = self._search_cve_repos(now_dt)
-            if not items:
-                return
-
             db = utils.conn_db(self.collection)
             cve_cfg = utils.conn_db("system_config").find_one({"_id": "cve_radar_config"}) or {}
+            items = self._search_cve_repos(now_dt, last_finish_time=cve_cfg.get("last_finish_time", 0))
+            if not items:
+                return
 
             # Group filtered candidate PoC repos by CVE ID
             grouped_pocs: Dict[str, List[Dict[str, Any]]] = {}
@@ -655,6 +798,7 @@ class GithubCveMonitorTask:
                     continue
 
                 pushed_at_date = _iso_to_bj_str(pushed_at_str, include_time=False)
+                pushed_at_time = _iso_to_bj_str(pushed_at_str, include_time=True)
                 quality_score, risk_flags = evaluate_poc_repo(item, now_dt=now_dt)
                 repo_url = str(item.get("html_url") or "").strip()
                 full_name = str(item.get("full_name") or repo_url).strip()
@@ -668,6 +812,7 @@ class GithubCveMonitorTask:
                     "size": int(item.get("size") or 0),
                     "language": str(item.get("language") or ""),
                     "pushed_at": pushed_at_date,
+                    "pushed_at_time": pushed_at_time,
                     "quality_score": quality_score,
                     "risk_flags": risk_flags,
                 }
@@ -687,11 +832,23 @@ class GithubCveMonitorTask:
                         best_new["description"],
                     ])
 
+                    insert_time = utils.curr_date()
+                    latest_pushed_date = max(str(p.get("pushed_at") or "") for p in sorted_new)
+                    latest_pushed_at = max(
+                        normalize_cve_push_timestamp(
+                            p.get("pushed_at_time") or p.get("pushed_at"),
+                            fallback=insert_time,
+                        )
+                        for p in sorted_new
+                    )
+                    kept_pocs = sorted_new[:CVE_MAX_POC_REPOS]
+                    seen_poc_keys = _build_seen_poc_keys([], kept_pocs, sorted_new)
                     doc = {
                         "cve_name": cve_id,
                         "cve_url": best_new["html_url"],
-                        "pushed_at": best_new["pushed_at"],
-                        "insert_time": utils.curr_date(),
+                        "pushed_at": latest_pushed_date or best_new["pushed_at"],
+                        "last_pushed_at": latest_pushed_at,
+                        "insert_time": insert_time,
                         "desc": meta["desc"],
                         "severity": meta["severity"],
                         "cvss_score": meta["cvss_score"],
@@ -699,8 +856,9 @@ class GithubCveMonitorTask:
                         "affected_products": meta["affected_products"],
                         "ghsa_id": meta["ghsa_id"],
                         "intel_source": meta["intel_source"],
-                        "poc_repos": sorted_new[:15],
-                        "poc_count": len(sorted_new[:15]),
+                        "poc_repos": kept_pocs,
+                        "seen_poc_keys": seen_poc_keys,
+                        "poc_count": len(seen_poc_keys),
                         "best_quality_score": best_new["quality_score"],
                         "risk_flags": best_new["risk_flags"],
                         "nuclei_matched": nuclei_matched,
@@ -715,19 +873,19 @@ class GithubCveMonitorTask:
                     )
                     if result.upserted_id is not None:
                         logger.info("New CVE found: %s (severity=%s, pocs=%s)", cve_id, meta["severity"], len(sorted_new))
-                        if _should_push_cve(doc, best_new, cve_cfg):
-                            self._push_cve_alert(doc, best_new)
+                        if _should_push_cve(doc, best_new, cve_cfg) and self._push_cve_alert(doc, best_new):
                             db.update_one({"_id": result.upserted_id}, {"$set": {"pushed_notified": True}})
                 else:
                     # Merge multiple PoCs into existing CVE without swallowing higher-quality PoCs
                     merged_map: Dict[str, Dict[str, Any]] = {}
                     for old_poc in existing.get("poc_repos") or []:
                         if isinstance(old_poc, dict) and old_poc.get("full_name"):
-                            merged_map[old_poc["full_name"].lower()] = old_poc
+                            merged_map[_normalize_poc_key(old_poc["full_name"])] = old_poc
                     if not merged_map and existing.get("cve_url"):
                         legacy_url = str(existing["cve_url"])
-                        merged_map[legacy_url.lower()] = {
-                            "full_name": legacy_url.replace("https://github.com/", "").strip("/"),
+                        legacy_slug = legacy_url.replace("https://github.com/", "").strip("/")
+                        merged_map[_normalize_poc_key(legacy_slug or legacy_url)] = {
+                            "full_name": legacy_slug,
                             "html_url": legacy_url,
                             "description": "",
                             "stars": 0,
@@ -739,19 +897,40 @@ class GithubCveMonitorTask:
                             "risk_flags": [],
                         }
                     for npoc in sorted_new:
-                        merged_map[npoc["full_name"].lower()] = npoc
+                        merged_map[_normalize_poc_key(npoc["full_name"] or npoc["html_url"])] = npoc
 
-                    merged_pocs = _sort_poc_repos(list(merged_map.values()))[:15]
+                    all_candidates = list(merged_map.values())
+                    merged_pocs = _sort_poc_repos(all_candidates)[:CVE_MAX_POC_REPOS]
+                    seen_poc_keys = _build_seen_poc_keys(
+                        existing.get("seen_poc_keys") or [],
+                        merged_pocs,
+                        all_candidates,
+                    )
+                    poc_count = min(
+                        CVE_MAX_SEEN_POC_KEYS,
+                        max(len(seen_poc_keys), int(existing.get("poc_count") or 0)),
+                    )
                     top_poc = merged_pocs[0]
                     latest_pushed = max(
-                        [str(existing.get("pushed_at") or "")] + [str(p.get("pushed_at") or "") for p in merged_pocs]
+                        [str(existing.get("pushed_at") or "")] + [str(p.get("pushed_at") or "") for p in sorted_new + merged_pocs]
                     )
+                    existing_insert_time = existing.get("insert_time") or ""
+                    ts_candidates = [
+                        normalize_cve_push_timestamp(existing.get("last_pushed_at"), fallback=""),
+                        normalize_cve_push_timestamp(existing.get("pushed_at"), fallback=existing_insert_time),
+                    ] + [
+                        normalize_cve_push_timestamp(p.get("pushed_at_time") or p.get("pushed_at"), fallback="")
+                        for p in sorted_new + merged_pocs
+                    ]
+                    latest_pushed_at = max(ts_candidates) if ts_candidates else ""
 
                     update_fields: Dict[str, Any] = {
                         "poc_repos": merged_pocs,
-                        "poc_count": len(merged_pocs),
+                        "seen_poc_keys": seen_poc_keys,
+                        "poc_count": poc_count,
                         "cve_url": top_poc["html_url"],
                         "pushed_at": latest_pushed,
+                        "last_pushed_at": latest_pushed_at,
                         "best_quality_score": top_poc["quality_score"],
                         "risk_flags": top_poc["risk_flags"],
                     }
@@ -781,11 +960,15 @@ class GithubCveMonitorTask:
                             " ".join(update_fields.get("affected_products") or existing.get("affected_products") or []),
                         ])
 
-                    # Push once only if earlier record had never been notified (e.g. first PoC was suspicious)
+                    # Push once only if earlier record had never been delivered and is still within retry window
                     already_notified = existing.get("pushed_notified", True)
                     merged_view = {**existing, **update_fields}
-                    if not already_notified and _should_push_cve(merged_view, top_poc, cve_cfg):
-                        self._push_cve_alert(merged_view, top_poc)
+                    if (
+                        not already_notified
+                        and _is_within_notify_retry_window(existing_insert_time, now_dt)
+                        and _should_push_cve(merged_view, top_poc, cve_cfg)
+                        and self._push_cve_alert(merged_view, top_poc)
+                    ):
                         update_fields["pushed_notified"] = True
 
                     db.update_one({"cve_name": cve_id}, {"$set": update_fields})
@@ -812,7 +995,7 @@ class GithubCveMonitorTask:
         lines.append(f"**漏洞描述**: \n{doc.get('desc') or '暂无描述'}")
 
         title = f"🚨 发现新公开的 {cve_id} Github 利用代码！"
-        ThreatIntelligencePush.push_msg(title, "\n".join(lines) + "\n")
+        return ThreatIntelligencePush.push_msg(title, "\n".join(lines) + "\n")
 
 
 class GithubToolsMonitorTask:

@@ -219,7 +219,7 @@
           <template #tab>
             <span class="gh-tab-label">
               <span>{{ pageText('pages.cveMonitoring') }}</span>
-              <span class="gh-tab-badge">{{ cveData.length }}</span>
+              <span class="gh-tab-badge">{{ cveAllTotal }}</span>
             </span>
           </template>
         </a-tab-pane>
@@ -502,6 +502,7 @@
               size="small"
               class="gh-width-160"
               allowClear
+              @change="onCveKeywordInput"
               @pressEnter="onCveSearch"
             />
           </div>
@@ -513,6 +514,7 @@
               size="small"
               class="gh-width-180"
               allowClear
+              @change="onCveKeywordInput"
               @pressEnter="onCveSearch"
             />
           </div>
@@ -530,6 +532,19 @@
               <a-select-option value="high">{{ pageText('pages.githubCveSevHigh') }}</a-select-option>
               <a-select-option value="medium">{{ pageText('pages.githubCveSevMedium') }}</a-select-option>
               <a-select-option value="low">{{ pageText('pages.githubCveSevLow') }}</a-select-option>
+            </a-select>
+          </div>
+          <div class="arl-filter-item">
+            <span class="arl-filter-label">{{ pageText('pages.githubCveSortLabel') }}</span>
+            <a-select
+              v-model:value="cveSearchForm.sort_by"
+              size="small"
+              class="gh-width-120"
+              @change="onCveSearch"
+            >
+              <a-select-option value="active">{{ pageText('pages.githubCveSortActive') }}</a-select-option>
+              <a-select-option value="insert_time">{{ pageText('pages.githubCveSortInsertTime') }}</a-select-option>
+              <a-select-option value="poc_count">{{ pageText('pages.githubCveSortPocCount') }}</a-select-option>
             </a-select>
           </div>
           <div class="gh-inline-switch-box">
@@ -1235,7 +1250,7 @@
           preserveSelectedRowKeys: true
         }"
         :loading="cveLoading"
-        :dataSource="pagedCveData"
+        :dataSource="cveData"
         :columns="cveColumns"
         :pagination="false"
         size="small"
@@ -1254,7 +1269,7 @@
                 <a-tag v-if="record.severity && record.severity !== 'unknown'" :color="cveSeverityColor(record.severity)">
                   {{ cveSeverityLabel(record.severity) }}<template v-if="record.cvss_score !== null && record.cvss_score !== undefined"> {{ record.cvss_score }}</template>
                 </a-tag>
-                <a-tag v-if="isTodayRecord(record.insert_time, record.pushed_at)" color="red">
+                <a-tag v-if="isTodayRecord(record.insert_time, record.last_pushed_at, record.pushed_at)" color="red">
                   {{ pageText('pages.githubTodayNewTag') }}
                 </a-tag>
               </div>
@@ -1268,7 +1283,7 @@
                   class="gh-clickable-tag"
                   @click="openCvePocDrawer(record)"
                 >
-                  {{ pageText('pages.githubCvePocCountTag', { count: record.poc_count || record.poc_repos.length }) }}
+                  {{ pageText('pages.githubCvePocCountTag', { count: formatCvePocCount(record) }) }}
                 </a-tag>
                 <a-tag v-if="hasSuspiciousPocFlag(record)" color="warning">
                   {{ pageText('pages.githubCveSuspiciousPocTag') }}
@@ -1300,6 +1315,9 @@
               </a-tag>
             </div>
           </template>
+          <template v-else-if="column.key === 'last_pushed_at'">
+            <span>{{ record.last_pushed_at || record.pushed_at || '-' }}</span>
+          </template>
           <template v-else-if="column.key === 'action'">
             <div class="gh-row-actions">
               <a-button size="small" type="primary" ghost @click="goToNucleiSearch(record.cve_name)">
@@ -1320,14 +1338,14 @@
 
       <div class="arl-pagination-bar">
         <div class="pagination-info">
-          {{ pageText('tasks.paginationSummary', { pages: Math.ceil(filteredCveData.length / cvePagination.pageSize) || 1, total: filteredCveData.length }) }}
+          {{ pageText('tasks.paginationSummary', { pages: Math.ceil(cveTotal / cvePagination.pageSize) || 1, total: cveTotal }) }}
         </div>
         <a-pagination
           size="small"
           :pageSizeOptions="$pageSizeOptions"
           v-model:current="cvePagination.current"
           v-model:pageSize="cvePagination.pageSize"
-          :total="filteredCveData.length"
+          :total="cveTotal"
           show-size-changer
           @change="onCveTableChange"
           @showSizeChange="onCveTableChange"
@@ -1933,6 +1951,13 @@
       @close="cvePocDrawerVisible = false"
     >
       <template v-if="cvePocDrawerRecord">
+        <a-alert
+          v-if="(cvePocDrawerRecord.poc_count || 0) > (cvePocDrawerRecord.poc_repos?.length || 0)"
+          type="info"
+          show-icon
+          class="gh-drawer-msg-alert"
+          :message="pageText('pages.githubCvePocTruncatedHint', { total: formatCvePocCount(cvePocDrawerRecord), shown: cvePocDrawerRecord.poc_repos.length })"
+        />
         <div v-for="poc in (cvePocDrawerRecord.poc_repos || [])" :key="poc.full_name" class="gh-poc-card">
           <div class="gh-repo-line">
             <a :href="poc.html_url" target="_blank" rel="noopener noreferrer" class="gh-primary-link">
@@ -4342,9 +4367,34 @@ const submitHackerModal = async () => {
 // ==========================================
 const cveLoading = ref(false);
 const cveData = ref([]);
-const cveSearchForm = reactive({ cve_name: '', desc: '', severity: undefined, todayOnly: false, onlyAssetMatched: false });
-const appliedCveSearchForm = reactive({ cve_name: '', desc: '', severity: undefined, todayOnly: false, onlyAssetMatched: false });
-const onCveSearch = () => { Object.assign(appliedCveSearchForm, cveSearchForm); cvePagination.current = 1; };
+const cveTotal = ref(0);
+const cveAllTotal = ref(0);
+let cveFetchSeq = 0;
+let cveSearchTimer = null;
+const cveSearchForm = reactive({
+  cve_name: '',
+  desc: '',
+  severity: undefined,
+  sort_by: 'active',
+  todayOnly: false,
+  onlyAssetMatched: false,
+});
+const onCveSearch = () => {
+  if (cveSearchTimer) {
+    clearTimeout(cveSearchTimer);
+    cveSearchTimer = null;
+  }
+  cvePagination.current = 1;
+  fetchCveData();
+};
+const onCveKeywordInput = () => {
+  if (cveSearchTimer) clearTimeout(cveSearchTimer);
+  cveSearchTimer = setTimeout(() => {
+    cveSearchTimer = null;
+    cvePagination.current = 1;
+    fetchCveData();
+  }, 300);
+};
 
 const cvePocDrawerVisible = ref(false);
 const cvePocDrawerRecord = ref(null);
@@ -4376,26 +4426,11 @@ const hasSuspiciousPocFlag = (record) => {
   return flags.includes('commercial_lure') || flags.includes('suspicious_lure');
 };
 
-const filteredCveData = computed(() =>
-  cveData.value.filter((item) => {
-    if (appliedCveSearchForm.cve_name && !item.cve_name.toLowerCase().includes(appliedCveSearchForm.cve_name.toLowerCase())) {
-      return false;
-    }
-    if (appliedCveSearchForm.desc && !(item.desc || '').toLowerCase().includes(appliedCveSearchForm.desc.toLowerCase())) {
-      return false;
-    }
-    if (appliedCveSearchForm.severity && String(item.severity || 'unknown').toLowerCase() !== appliedCveSearchForm.severity) {
-      return false;
-    }
-    if (appliedCveSearchForm.todayOnly && !isTodayRecord(item.insert_time, item.pushed_at)) {
-      return false;
-    }
-    if (appliedCveSearchForm.onlyAssetMatched && !(item.asset_matched_tags && item.asset_matched_tags.length > 0)) {
-      return false;
-    }
-    return true;
-  })
-);
+const CVE_MAX_TRACKED_POC_COUNT = 500;
+const formatCvePocCount = (record) => {
+  const count = Number(record?.poc_count || record?.poc_repos?.length || 0);
+  return count >= CVE_MAX_TRACKED_POC_COUNT ? `${CVE_MAX_TRACKED_POC_COUNT}+` : String(count);
+};
 
 const cvePagination = reactive({ current: 1, pageSize: globalPageSize.value });
 
@@ -4418,15 +4453,27 @@ watch(() => hackersPagination.pageSize, (newSize) => { globalPageSize.value = ne
 watch(() => cvePagination.pageSize, (newSize) => { globalPageSize.value = newSize; });
 watch(() => resultPagination.pageSize, (newSize) => { globalPageSize.value = newSize; });
 
-const pagedCveData = computed(() => {
-  const start = (cvePagination.current - 1) * cvePagination.pageSize;
-  return filteredCveData.value.slice(start, start + cvePagination.pageSize);
-});
-const onCveTableChange = (page, pageSize) => { cvePagination.current = page; cvePagination.pageSize = pageSize; };
+const onCveTableChange = (page, pageSize) => {
+  const sizeChanged = pageSize !== cvePagination.pageSize;
+  cvePagination.current = sizeChanged ? 1 : page;
+  cvePagination.pageSize = pageSize;
+  fetchCveData();
+};
 const resetCveSearch = () => {
-  Object.assign(cveSearchForm, { cve_name: '', desc: '', severity: undefined, todayOnly: false, onlyAssetMatched: false });
-  Object.assign(appliedCveSearchForm, cveSearchForm);
+  if (cveSearchTimer) {
+    clearTimeout(cveSearchTimer);
+    cveSearchTimer = null;
+  }
+  Object.assign(cveSearchForm, {
+    cve_name: '',
+    desc: '',
+    severity: undefined,
+    sort_by: 'active',
+    todayOnly: false,
+    onlyAssetMatched: false,
+  });
   cvePagination.current = 1;
+  fetchCveData();
 };
 
 const cveSelectedRowKeys = ref([]);
@@ -4504,22 +4551,51 @@ const confirmThreatBatchDelete = (kind) => {
 const cveColumns = [
   { get title() { return pageText('pages.cveIdLabel2'); }, dataIndex: 'cve_name', key: 'cve_name', width: 200 },
   { get title() { return pageText('pages.officialDescription'); }, dataIndex: 'desc', key: 'desc' },
-  { get title() { return pageText('pages.latestPush'); }, dataIndex: 'pushed_at', key: 'pushed_at', width: 120 },
+  { get title() { return pageText('pages.latestPush'); }, dataIndex: 'last_pushed_at', key: 'last_pushed_at', width: 165 },
   { get title() { return pageText('pages.recordedAtLabel2'); }, dataIndex: 'insert_time', key: 'insert_time', width: 165 },
   { get title() { return pageText('tasks.actions'); }, key: 'action', width: 195 },
 ];
 
 const fetchCveData = async () => {
+  const seq = ++cveFetchSeq;
   cveLoading.value = true;
   try {
-    const res = await request.get('/github_threat/cve_history');
+    const params = {
+      page: cvePagination.current,
+      size: cvePagination.pageSize,
+      sort_by: cveSearchForm.sort_by || 'active',
+    };
+    const cveName = (cveSearchForm.cve_name || '').trim();
+    const descKw = (cveSearchForm.desc || '').trim();
+    if (cveName) params.cve_name = cveName;
+    if (descKw) params.desc = descKw;
+    if (cveSearchForm.severity) params.severity = cveSearchForm.severity;
+    if (cveSearchForm.todayOnly) params.today_only = 'true';
+    if (cveSearchForm.onlyAssetMatched) params.asset_matched = 'true';
+
+    const res = await request.get('/github_threat/cve_history', { params });
+    if (seq !== cveFetchSeq) return;
     if (res.code === 200) {
-      cveData.value = res.data || [];
+      const rows = Array.isArray(res.data) ? res.data : [];
+      const total = typeof res.total === 'number' ? res.total : rows.length;
+      const allTotal = typeof res.all_total === 'number' ? res.all_total : total;
+      if (rows.length === 0 && total > 0 && cvePagination.current > 1) {
+        cvePagination.current = Math.max(1, Math.ceil(total / cvePagination.pageSize));
+        fetchCveData();
+        return;
+      }
+      cveData.value = rows;
+      cveTotal.value = total;
+      cveAllTotal.value = allTotal;
     }
   } catch {
-    message.error(pageText('pages.failedToLoadCveMonitoringRecords'));
+    if (seq === cveFetchSeq) {
+      message.error(pageText('pages.failedToLoadCveMonitoringRecords'));
+    }
   } finally {
-    cveLoading.value = false;
+    if (seq === cveFetchSeq) {
+      cveLoading.value = false;
+    }
   }
 };
 
@@ -4819,6 +4895,10 @@ onDeactivated(() => {
 });
 
 onUnmounted(() => {
+  if (cveSearchTimer) {
+    clearTimeout(cveSearchTimer);
+    cveSearchTimer = null;
+  }
   stopResultSyslogTimer();
   stopBackgroundPoll();
 });

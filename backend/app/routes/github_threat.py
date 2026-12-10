@@ -346,14 +346,39 @@ def delete_hackers_target():
 
 @github_threat_bp.route('/cve_history', methods=['GET'])
 def get_cve_history():
+    raw_size = (request.args.get('size') or '').strip()
+    if raw_size:
+        try:
+            size = max(1, min(500, int(raw_size)))
+        except (TypeError, ValueError):
+            size = 20
+    else:
+        try:
+            size = max(1, min(500, int(request.args.get('limit', 100))))
+        except (TypeError, ValueError):
+            size = 100
+
     try:
-        limit = max(1, min(500, int(request.args.get('limit', 100))))
+        page = max(1, int(request.args.get('page', 1)))
     except (TypeError, ValueError):
-        limit = 100
+        page = 1
+    skip = (page - 1) * size
+
+    sort_map = {
+        'active': [('last_pushed_at', -1), ('pushed_at', -1), ('insert_time', -1)],
+        'insert_time': [('insert_time', -1)],
+        'poc_count': [('poc_count', -1), ('last_pushed_at', -1), ('insert_time', -1)],
+    }
+    sort_by = (request.args.get('sort_by') or 'active').strip().lower()
+    if sort_by not in sort_map:
+        sort_by = 'active'
 
     severity = (request.args.get('severity') or '').strip().lower()
     nuclei_matched = (request.args.get('nuclei_matched') or '').strip().lower()
     asset_matched = (request.args.get('asset_matched') or '').strip().lower()
+    today_only = (request.args.get('today_only') or '').strip().lower()
+    cve_name = (request.args.get('cve_name') or '').strip()
+    desc_kw = (request.args.get('desc') or '').strip()
     keyword = (request.args.get('q') or '').strip()
 
     and_clauses = []
@@ -368,6 +393,22 @@ def get_cve_history():
         and_clauses.append({"nuclei_matched": {"$ne": True}})
     if asset_matched in ('true', '1'):
         and_clauses.append({"asset_matched_tags": {"$exists": True, "$ne": []}})
+    if today_only in ('true', '1'):
+        today_prefix = str(utils.curr_date() or '')[:10]
+        if today_prefix:
+            today_re = {"$regex": f"^{re.escape(today_prefix)}"}
+            and_clauses.append({
+                "$or": [
+                    {"insert_time": today_re},
+                    {"last_pushed_at": today_re},
+                    {"pushed_at": today_re},
+                ]
+            })
+    if cve_name:
+        and_clauses.append({"cve_name": {"$regex": re.escape(cve_name), "$options": "i"}})
+    if desc_kw:
+        desc_re = {"$regex": re.escape(desc_kw), "$options": "i"}
+        and_clauses.append({"$or": [{"desc": desc_re}, {"affected_products": desc_re}]})
     if keyword:
         kw_re = {"$regex": re.escape(keyword), "$options": "i"}
         and_clauses.append({"$or": [{"cve_name": kw_re}, {"desc": kw_re}, {"affected_products": kw_re}]})
@@ -378,17 +419,35 @@ def get_cve_history():
     elif len(and_clauses) > 1:
         query = {"$and": and_clauses}
 
-    data = list(utils.conn_db("github_cve_history").find(query, {"_id": 0}).sort("insert_time", -1).limit(limit))
+    col = utils.conn_db("github_cve_history")
+    total = col.count_documents(query)
+    all_total = total if not query else col.count_documents({})
+    cursor = col.find(query, {"_id": 0, "seen_poc_keys": 0}).sort(sort_map[sort_by])
+    if skip > 0:
+        cursor = cursor.skip(skip)
+    data = list(cursor.limit(size))
     for item in data:
         item.setdefault("severity", "unknown")
         item.setdefault("poc_repos", [])
         item.setdefault("poc_count", len(item["poc_repos"]) or (1 if item.get("cve_url") else 0))
+        if not item.get("last_pushed_at"):
+            item["last_pushed_at"] = item.get("pushed_at") or item.get("insert_time") or ""
         item.setdefault("nuclei_matched", False)
         item.setdefault("asset_matched_tags", [])
         item.setdefault("affected_products", [])
         item.setdefault("cwes", [])
         item.setdefault("risk_flags", [])
-    return utils.build_ret(ErrorMsg.Success, data)
+
+    # 保持 data 为数组以兼容存量调用方，分页总数与全库总数挂在顶层字段
+    ret = utils.build_ret(ErrorMsg.Success, data)
+    ret.update({
+        "total": total,
+        "all_total": all_total,
+        "page": page,
+        "size": size,
+        "sort_by": sort_by,
+    })
+    return ret
 
 
 @github_threat_bp.route('/cve_history/delete', methods=['POST'])

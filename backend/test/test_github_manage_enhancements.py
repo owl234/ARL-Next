@@ -1899,3 +1899,403 @@ def test_github_phase4_hackers_radar_baseline_diff_stars_gists_and_event_filter(
     hcfg_get = tclient.get("/api/github_threat/hackers_config", headers=_auth_headers()).json["data"]
     assert hcfg_get["track_stars"] is True
     assert hcfg_get["track_gists"] is False
+
+
+def test_cve_history_server_pagination_sorting_and_filters(app_env):
+    mods = _setup_github_env(app_env)
+    from datetime import datetime, timedelta
+    from app import utils as app_utils
+    from flask import Flask
+
+    base_dt = datetime.strptime(str(app_utils.curr_date())[:10], "%Y-%m-%d")
+    today = base_dt.strftime("%Y-%m-%d")
+    d_minus_1 = (base_dt - timedelta(days=1)).strftime("%Y-%m-%d")
+    d_minus_5 = (base_dt - timedelta(days=5)).strftime("%Y-%m-%d")
+    d_minus_6 = (base_dt - timedelta(days=6)).strftime("%Y-%m-%d")
+    d_minus_9 = (base_dt - timedelta(days=9)).strftime("%Y-%m-%d")
+    app_env.db.github_cve_history.insert_many([
+        {
+            "cve_name": "CVE-2026-142748",
+            "cve_url": "https://github.com/dinosn/CVE-2026-142748",
+            "desc": "Code injection in .NET Framework",
+            "affected_products": ["Microsoft .NET Framework 4.8"],
+            "severity": "critical",
+            "pushed_at": today,
+            "last_pushed_at": f"{today} 10:25:39",
+            "insert_time": f"{d_minus_9} 02:48:57",
+            "poc_count": 15,
+            "asset_matched_tags": ["IIS"],
+        },
+        {
+            "cve_name": "CVE-2026-200001",
+            "cve_url": "https://github.com/org/poc-a",
+            "desc": "Newer insert but older push",
+            "affected_products": ["DemoApp"],
+            "severity": "medium",
+            "pushed_at": d_minus_5,
+            "last_pushed_at": f"{d_minus_5} 09:00:00",
+            "insert_time": f"{d_minus_1} 20:00:00",
+            "poc_count": 1,
+        },
+        {
+            "cve_name": "CVE-2026-200002",
+            "cve_url": "https://github.com/org/poc-b",
+            "desc": "Inserted today with moderate PoC count",
+            "affected_products": ["Gateway"],
+            "severity": "high",
+            "pushed_at": d_minus_6,
+            "last_pushed_at": f"{d_minus_6} 08:00:00",
+            "insert_time": f"{today} 08:15:00",
+            "poc_count": 4,
+        },
+    ])
+
+    web = Flask("cve-pagination-test")
+    web.config["TESTING"] = True
+    web.register_blueprint(mods.gh_threat_route.github_threat_bp, url_prefix="/api/github_threat")
+    tclient = web.test_client()
+
+    # Default sort_by=active brings CVE-2026-142748 to the top despite older insert_time
+    page1 = tclient.get("/api/github_threat/cve_history?page=1&size=2", headers=_auth_headers()).json
+    assert page1["code"] == 200
+    assert isinstance(page1["data"], list)
+    assert [r["cve_name"] for r in page1["data"]] == ["CVE-2026-142748", "CVE-2026-200001"]
+    assert page1["total"] == 3
+    assert page1["all_total"] == 3
+    assert page1["page"] == 1
+    assert page1["size"] == 2
+    assert page1["sort_by"] == "active"
+
+    page2 = tclient.get("/api/github_threat/cve_history?page=2&size=2", headers=_auth_headers()).json
+    assert [r["cve_name"] for r in page2["data"]] == ["CVE-2026-200002"]
+
+    # Sort by insert_time and poc_count
+    by_insert = tclient.get("/api/github_threat/cve_history?sort_by=insert_time", headers=_auth_headers()).json
+    assert by_insert["data"][0]["cve_name"] == "CVE-2026-200002"
+    assert by_insert["data"][-1]["cve_name"] == "CVE-2026-142748"
+
+    by_poc = tclient.get("/api/github_threat/cve_history?sort_by=poc_count", headers=_auth_headers()).json
+    assert [r["cve_name"] for r in by_poc["data"]] == ["CVE-2026-142748", "CVE-2026-200002", "CVE-2026-200001"]
+
+    # Dedicated server filters keep total=filtered and all_total=collection size
+    by_id = tclient.get("/api/github_threat/cve_history?cve_name=142748", headers=_auth_headers()).json
+    assert [r["cve_name"] for r in by_id["data"]] == ["CVE-2026-142748"]
+    assert by_id["total"] == 1
+    assert by_id["all_total"] == 3
+
+    by_desc = tclient.get("/api/github_threat/cve_history?desc=.NET%20Framework%204.8", headers=_auth_headers()).json
+    assert [r["cve_name"] for r in by_desc["data"]] == ["CVE-2026-142748"]
+
+    # today_only matches either insert_time or last_pushed_at/pushed_at on today's date
+    today_active = tclient.get("/api/github_threat/cve_history?today_only=true", headers=_auth_headers()).json
+    assert {r["cve_name"] for r in today_active["data"]} == {"CVE-2026-142748", "CVE-2026-200002"}
+    assert today_active["total"] == 2
+    assert today_active["all_total"] == 3
+
+
+def test_cve_push_notified_requires_delivery_and_respects_72h_retry_window(app_env):
+    _setup_github_env(app_env)
+    from datetime import datetime, timedelta, timezone
+
+    deliver_flag = {"ok": False}
+    push_calls = []
+
+    def fake_unified_push(push_type, title, body):
+        push_calls.append((push_type, title))
+        return deliver_flag["ok"]
+
+    app_env.monkeypatch.setitem(sys.modules, "app.utils.push", types.SimpleNamespace(unified_push=fake_unified_push))
+    monitor_mod = load_source(app_env.monkeypatch, "app.tasks.github_threat_monitor", "app/tasks/github_threat_monitor.py")
+
+    now_utc = datetime.now(timezone.utc).replace(microsecond=0)
+    first_push_iso = (now_utc - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    second_push_iso = (now_utc - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    curr_local = datetime.strptime(str(monitor_mod.utils.curr_date())[:19], "%Y-%m-%d %H:%M:%S")
+    stale_insert = (curr_local - timedelta(hours=80)).strftime("%Y-%m-%d %H:%M:%S")
+
+    app_env.db.github_cve_history.insert_one({
+        "cve_name": "CVE-2026-990002",
+        "cve_url": "https://github.com/org/stale-poc",
+        "desc": "Stale unnotified CVE",
+        "severity": "critical",
+        "pushed_at": first_push_iso[:10],
+        "last_pushed_at": monitor_mod._iso_to_bj_str(first_push_iso, include_time=True),
+        "insert_time": stale_insert,
+        "poc_repos": [],
+        "poc_count": 1,
+        "pushed_notified": False,
+    })
+
+    step = {"val": 1}
+
+    def fake_http(url, params=None, headers=None, **kwargs):
+        if "/search/repositories" in url:
+            pushed_ts = first_push_iso if step["val"] == 1 else second_push_iso
+            items = [
+                {
+                    "name": "CVE-2026-990001",
+                    "full_name": "sec/CVE-2026-990001",
+                    "html_url": "https://github.com/sec/CVE-2026-990001",
+                    "description": "Valid Python proof of concept for remote issue",
+                    "stargazers_count": 10,
+                    "forks_count": 2,
+                    "size": 30,
+                    "language": "Python",
+                    "fork": False,
+                    "created_at": first_push_iso,
+                    "pushed_at": pushed_ts,
+                    "owner": {"login": "sec"},
+                }
+            ]
+            if step["val"] == 2:
+                items.append({
+                    "name": "CVE-2026-990002",
+                    "full_name": "sec/CVE-2026-990002",
+                    "html_url": "https://github.com/sec/CVE-2026-990002",
+                    "description": "Updated PoC for stale unnotified CVE record",
+                    "stargazers_count": 12,
+                    "forks_count": 1,
+                    "size": 25,
+                    "language": "Python",
+                    "fork": False,
+                    "created_at": first_push_iso,
+                    "pushed_at": second_push_iso,
+                    "owner": {"login": "sec"},
+                })
+            return types.SimpleNamespace(status_code=200, headers={}, json=lambda: {"items": items})
+        if "/advisories" in url:
+            return types.SimpleNamespace(status_code=200, headers={}, json=lambda: [])
+        return types.SimpleNamespace(status_code=404, headers={}, text="", json=lambda: {})
+
+    with patch.object(monitor_mod.utils, "http_req", side_effect=fake_http):
+        # Step 1: delivery returns False (e.g. push_options disabled / channel failure) -> stays False
+        monitor_mod.GithubCveMonitorTask().run()
+        doc1 = app_env.db.github_cve_history.find_one({"cve_name": "CVE-2026-990001"})
+        assert doc1 is not None
+        assert doc1["pushed_notified"] is False
+        assert doc1["last_pushed_at"] == monitor_mod._iso_to_bj_str(first_push_iso, include_time=True)
+
+        # Step 2: delivery recovers -> fresh CVE retries & flips to True, stale (>72h) CVE is NOT re-pushed
+        deliver_flag["ok"] = True
+        step["val"] = 2
+        push_calls.clear()
+        monitor_mod.GithubCveMonitorTask().run()
+        doc1_after = app_env.db.github_cve_history.find_one({"cve_name": "CVE-2026-990001"})
+        doc2_after = app_env.db.github_cve_history.find_one({"cve_name": "CVE-2026-990002"})
+        assert doc1_after["pushed_notified"] is True
+        assert doc1_after["last_pushed_at"] == monitor_mod._iso_to_bj_str(second_push_iso, include_time=True)
+        assert doc2_after["pushed_notified"] is False
+        assert doc2_after["last_pushed_at"] == monitor_mod._iso_to_bj_str(second_push_iso, include_time=True)
+        assert len(push_calls) == 1
+        assert "CVE-2026-990001" in push_calls[0][1]
+
+
+def test_unified_push_return_value_reflects_actual_delivery(app_env):
+    _setup_github_env(app_env)
+    push_mod = load_source(app_env.monkeypatch, "app.utils.push", "app/utils/push.py")
+
+    def _reset_channels(push_options, feishu=False):
+        app_env.monkeypatch.setattr(push_mod.Config, "PUSH_OPTIONS", push_options, raising=False)
+        app_env.monkeypatch.setattr(push_mod.Config, "DINGDING_ACCESS_TOKEN", "", raising=False)
+        app_env.monkeypatch.setattr(push_mod.Config, "DINGDING_SECRET", "", raising=False)
+        app_env.monkeypatch.setattr(push_mod.Config, "FEISHU_WEBHOOK", "https://open.example.com/hook" if feishu else "", raising=False)
+        app_env.monkeypatch.setattr(push_mod.Config, "FEISHU_SECRET", "sec" if feishu else "", raising=False)
+        app_env.monkeypatch.setattr(push_mod.Config, "WX_WORK_WEBHOOK", "", raising=False)
+        app_env.monkeypatch.setattr(push_mod.Config, "EMAIL_HOST", "", raising=False)
+        app_env.monkeypatch.setattr(push_mod.Config, "EMAIL_USERNAME", "", raising=False)
+        app_env.monkeypatch.setattr(push_mod.Config, "EMAIL_PASSWORD", "", raising=False)
+        app_env.monkeypatch.setattr(push_mod.Config, "EMAIL_TO", "", raising=False)
+        app_env.monkeypatch.setattr(push_mod.Config, "TG_BOT_TOKEN", "", raising=False)
+        app_env.monkeypatch.setattr(push_mod.Config, "TG_CHAT_ID", "", raising=False)
+
+    # Disabled event switch
+    _reset_channels([], feishu=True)
+    with patch.object(push_mod, "feishu_send", return_value={"code": 0}) as feishu_mock:
+        assert push_mod.unified_push("github_cve", "title", "body") is False
+        feishu_mock.assert_not_called()
+
+    # Enabled switch but no channels configured
+    _reset_channels(["github_cve"], feishu=False)
+    assert push_mod.unified_push("github_cve", "title", "body") is False
+
+    # Configured channel returns error payload
+    _reset_channels(["github_cve"], feishu=True)
+    with patch.object(push_mod, "feishu_send", return_value={"code": 19021, "msg": "sign fail"}):
+        assert push_mod.unified_push("github_cve", "title", "body") is False
+
+    # Configured channel succeeds (v2 code=0 and v1 StatusCode=0)
+    with patch.object(push_mod, "feishu_send", return_value={"code": 0}):
+        assert push_mod.unified_push("github_cve", "title", "body") is True
+    with patch.object(push_mod, "feishu_send", return_value={"StatusCode": 0}):
+        assert push_mod.unified_push("github_cve", "title", "body") is True
+
+
+def test_backfill_cve_last_pushed_at_is_idempotent(app_env):
+    _setup_github_env(app_env)
+    app_env.monkeypatch.setitem(sys.modules, "app.utils.push", types.SimpleNamespace(unified_push=Mock(return_value=True)))
+    load_source(app_env.monkeypatch, "app.tasks.github_threat_monitor", "app/tasks/github_threat_monitor.py")
+    arlupdate_mod = load_source(app_env.monkeypatch, "app.utils.arlupdate", "app/utils/arlupdate.py")
+
+    app_env.db.github_cve_history.insert_many([
+        {
+            "cve_name": "CVE-2026-142748",
+            "pushed_at": "2026-12-10",
+            "insert_time": "2026-12-09 02:48:57",
+        },
+        {
+            "cve_name": "CVE-2026-142749",
+            "pushed_at": "2026-12-09",
+            "insert_time": "2026-12-09 14:22:11",
+        },
+        {
+            "cve_name": "CVE-2026-142750",
+            "pushed_at": "2026-12-10",
+            "last_pushed_at": "2026-12-10 09:30:00",
+            "insert_time": "2026-12-09 01:00:00",
+        },
+    ])
+
+    arlupdate_mod.backfill_cve_last_pushed_at()
+    assert app_env.db.github_cve_history.find_one({"cve_name": "CVE-2026-142748"})["last_pushed_at"] == "2026-12-10 00:00:00"
+    assert app_env.db.github_cve_history.find_one({"cve_name": "CVE-2026-142749"})["last_pushed_at"] == "2026-12-09 14:22:11"
+    assert app_env.db.github_cve_history.find_one({"cve_name": "CVE-2026-142750"})["last_pushed_at"] == "2026-12-10 09:30:00"
+
+    # Re-running keeps timestamps intact
+    arlupdate_mod.backfill_cve_last_pushed_at()
+    assert app_env.db.github_cve_history.find_one({"cve_name": "CVE-2026-142748"})["last_pushed_at"] == "2026-12-10 00:00:00"
+
+
+def test_cve_search_pagination_watermark_anon_cap_and_rate_limit(app_env):
+    _setup_github_env(app_env)
+    from datetime import datetime, timedelta, timezone
+
+    app_env.monkeypatch.setitem(sys.modules, "app.utils.push", types.SimpleNamespace(unified_push=Mock(return_value=True)))
+    monitor_mod = load_source(app_env.monkeypatch, "app.tasks.github_threat_monitor", "app/tasks/github_threat_monitor.py")
+    monitor_mod.CVE_SEARCH_PER_PAGE = 2  # keep fixture compact while exercising exact page boundary
+
+    now_utc = datetime(2026, 12, 10, 4, 0, 0, tzinfo=timezone.utc)
+    recent_iso = (now_utc - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    old_iso = (now_utc - timedelta(hours=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def _make_item(slug, updated_iso):
+        return {"full_name": slug, "name": slug.split("/")[-1], "updated_at": updated_iso, "pushed_at": updated_iso}
+
+    # 1. Authenticated: stops early once updated_at crosses last_finish_time - 2h watermark
+    app_env.cfg.Config.GITHUB_TOKEN = "placeholder-token-value"
+    calls = []
+
+    def fake_get_watermark(url, params=None, **kwargs):
+        page = params["page"]
+        q = params["q"]
+        calls.append((q, page))
+        ts = recent_iso if page == 1 else old_iso
+        items = [_make_item(f"org/r-{q[:8]}-{page}-a", ts), _make_item(f"org/r-{q[:8]}-{page}-b", ts)]
+        return types.SimpleNamespace(data={"items": items}, not_modified=False), False
+
+    last_finish = (now_utc - timedelta(hours=6)).timestamp()  # cutoff = now - 8h
+    with patch.object(monitor_mod, "_threat_github_get", side_effect=fake_get_watermark):
+        res = monitor_mod.GithubCveMonitorTask()._search_cve_repos(now_utc, last_finish_time=last_finish)
+    assert [p for _, p in calls] == [1, 2, 1, 2]
+    assert len(res) == 8
+
+    # 2. Unauthenticated without watermark: capped at CVE_SEARCH_MAX_PAGES_ANON (2 pages per query)
+    app_env.cfg.Config.GITHUB_TOKEN = ""
+    anon_calls = []
+
+    def fake_get_anon(url, params=None, **kwargs):
+        page = params["page"]
+        q = params["q"]
+        anon_calls.append((q, page))
+        items = [_make_item(f"org/a-{q[:8]}-{page}-1", recent_iso), _make_item(f"org/a-{q[:8]}-{page}-2", recent_iso)]
+        return types.SimpleNamespace(data={"items": items}, not_modified=False), False
+
+    with patch.object(monitor_mod, "_threat_github_get", side_effect=fake_get_anon):
+        monitor_mod.GithubCveMonitorTask()._search_cve_repos(now_utc, last_finish_time=0)
+    assert [p for _, p in anon_calls] == [1, 2, 1, 2]
+
+    # 3. Authenticated with no watermark hits max 5 pages, and rate limit preserves already fetched items
+    app_env.cfg.Config.GITHUB_TOKEN = "placeholder-token-value"
+    rl_calls = []
+
+    def fake_get_rl(url, params=None, **kwargs):
+        page = params["page"]
+        rl_calls.append((params["q"], page))
+        if page == 3:
+            return None, True
+        items = [_make_item(f"org/rl-{page}-1", recent_iso), _make_item(f"org/rl-{page}-2", recent_iso)]
+        return types.SimpleNamespace(data={"items": items}, not_modified=False), False
+
+    with patch.object(monitor_mod, "_threat_github_get", side_effect=fake_get_rl):
+        partial = monitor_mod.GithubCveMonitorTask()._search_cve_repos(now_utc, last_finish_time=0)
+    assert len(rl_calls) == 3
+    assert len(partial) == 4
+
+
+def test_cve_poc_retains_top_30_tracks_dedup_count_and_allows_size_500(app_env):
+    mods = _setup_github_env(app_env)
+    from datetime import datetime, timezone
+    from flask import Flask
+
+    app_env.monkeypatch.setitem(sys.modules, "app.utils.push", types.SimpleNamespace(unified_push=Mock(return_value=True)))
+    monitor_mod = load_source(app_env.monkeypatch, "app.tasks.github_threat_monitor", "app/tasks/github_threat_monitor.py")
+
+    recent_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    batch1 = [
+        {
+            "name": "CVE-2026-142748",
+            "full_name": f"owner{i}/CVE-2026-142748",
+            "html_url": f"https://github.com/owner{i}/CVE-2026-142748",
+            "description": f"Valid proof of concept repository number {i}",
+            "stargazers_count": i,
+            "forks_count": 0,
+            "size": 20,
+            "language": "Python",
+            "fork": False,
+            "created_at": recent_iso,
+            "updated_at": recent_iso,
+            "pushed_at": recent_iso,
+            "owner": {"login": f"owner{i}"},
+        }
+        for i in range(1, 36)
+    ]
+    # Second batch overlaps owner1..owner5 and introduces owner36..owner40
+    batch2 = batch1[:5] + [
+        {**batch1[0], "full_name": f"owner{i}/CVE-2026-142748", "html_url": f"https://github.com/owner{i}/CVE-2026-142748", "stargazers_count": i}
+        for i in range(36, 41)
+    ]
+    current_batch = {"items": batch1}
+
+    with patch.object(monitor_mod.GithubCveMonitorTask, "_search_cve_repos", side_effect=lambda *a, **kw: current_batch["items"]), \
+         patch.object(monitor_mod.GithubCveMonitorTask, "enrich_cve_metadata", return_value={
+             "desc": "Critical RCE", "severity": "critical", "cvss_score": 9.8,
+             "cwes": ["CWE-94"], "affected_products": [".NET"], "ghsa_id": "GHSA-test", "intel_source": "ghsa",
+         }):
+        monitor_mod.GithubCveMonitorTask().run()
+        doc_p1 = app_env.db.github_cve_history.find_one({"cve_name": "CVE-2026-142748"})
+        assert len(doc_p1["poc_repos"]) == 30
+        assert doc_p1["poc_count"] == 35
+        assert len(doc_p1["seen_poc_keys"]) == 35
+
+        current_batch["items"] = batch2
+        monitor_mod.GithubCveMonitorTask().run()
+        doc_p2 = app_env.db.github_cve_history.find_one({"cve_name": "CVE-2026-142748"})
+        assert len(doc_p2["poc_repos"]) == 30
+        assert doc_p2["poc_count"] == 40
+        assert doc_p2["poc_repos"][0]["full_name"] == "owner40/CVE-2026-142748"
+
+    # API hides internal seen_poc_keys and accepts size=500 (clamped at 500)
+    web = Flask("cve-caps-test")
+    web.config["TESTING"] = True
+    web.register_blueprint(mods.gh_threat_route.github_threat_bp, url_prefix="/api/github_threat")
+    tclient = web.test_client()
+
+    resp = tclient.get("/api/github_threat/cve_history?page=1&size=500", headers=_auth_headers()).json
+    assert resp["code"] == 200
+    assert resp["size"] == 500
+    assert len(resp["data"]) == 1
+    assert "seen_poc_keys" not in resp["data"][0]
+    assert resp["data"][0]["poc_count"] == 40
+    assert len(resp["data"][0]["poc_repos"]) == 30
+
+    resp_over = tclient.get("/api/github_threat/cve_history?page=1&size=999", headers=_auth_headers()).json
+    assert resp_over["size"] == 500
