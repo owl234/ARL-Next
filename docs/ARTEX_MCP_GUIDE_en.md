@@ -124,10 +124,10 @@ In **Security Policy**:
 In the right-hand **Read-Only Tool Playground** on **Setup & Testing**, select `list_asset_groups` or `get_attack_surface_summary` using your newly issued key and click **Run**. Confirm HTTP `200`, latency (ms), estimated tokens, and a matching entry in **Call Monitoring**.
 
 <p align="center">
-  <img src="../img/artex-arl-mcp-center.jpg" alt="ARL-Next MCP Center ARTEX tab (Streamable HTTP, skill ZIP export, and ScopeSentry sync URL)" width="850">
+  <img src="../img/mcp-center.png" alt="ARL-Next MCP Center ARTEX tab (skill ZIP export, ScopeSentry sync URL, and online playground)" width="850">
 </p>
 
-*Note: The teal badge in `v1.5.4` still reads "9 tools", while the live permission pills beneath it show the actual `9/9` read-only and `2/2` dispatch counts. For persistent access, click **`+ New Dedicated Key`** (`+ 新建专属 Key`) instead of using the temporary Web session token.*
+*Note: The screenshot shows the ARTEX tab with `Local Stdio` selected (the default when accessed via IP/`localhost`; switch to `Streamable HTTP (Recommended)` for remote connections), alongside the skill ZIP export, `/mcp/scopesentry` sync URL, and read-only playground. The teal badge still reads "9 tools", while the live permission pills beneath it show the actual `9/9` read-only and `2/2` dispatch counts. For persistent access, click **`+ New Dedicated Key`** (`+ 新建专属 Key`) instead of using the temporary Web session token.*
 
 ---
 

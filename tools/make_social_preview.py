@@ -28,11 +28,11 @@ DST = REPO / "img" / "social-preview.png"
 FONT_EN = "/System/Library/Fonts/Supplemental/Arial Bold.ttf"
 FONT_CN = "/System/Library/Fonts/Hiragino Sans GB.ttc"
 
-BG_TOP = (13, 20, 38)
-BG_BOT = (24, 33, 62)
-GRID = (22, 32, 58)
-ACCENT = (79, 192, 141)      # ARL-Next green
-GLOW_BLUE = (59, 130, 246)
+BG_TOP = (15, 23, 42)
+BG_BOT = (24, 34, 58)
+GRID = (26, 38, 66)
+ACCENT = (71, 158, 245)       # Fluent 2 dark accent blue (#479EF5)
+GLOW_BLUE = (15, 108, 189)    # Fluent 2 primary blue (#0F6CBD)
 TEXT_MAIN = (245, 247, 250)
 TEXT_SUB = (196, 206, 226)
 PILL_BG = (30, 42, 72)
@@ -77,13 +77,17 @@ def main():
     for gy in range(0, H, 48):
         d.line([(0, gy), (W, gy)], fill=GRID, width=1)
 
-    # accent glows: green top-left, blue bottom-right
-    glow = Image.new("RGB", (520, 320), ACCENT)
-    glow = glow.filter(ImageFilter.GaussianBlur(120))
-    base.paste(Image.blend(Image.new("RGB", (520, 320), BG_TOP), glow, 0.35), (-130, -110))
-    glow2 = Image.new("RGB", (560, 340), GLOW_BLUE)
-    glow2 = glow2.filter(ImageFilter.GaussianBlur(130))
-    base.paste(Image.blend(Image.new("RGB", (560, 340), BG_BOT), glow2, 0.28), (880, 420))
+    # smooth radial accent glows (RGBA blurred ellipses to avoid hard box seams)
+    def add_glow(canvas, center, rx, ry, color, alpha, blur):
+        layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        ld = ImageDraw.Draw(layer)
+        cx, cy = center
+        ld.ellipse([cx - rx, cy - ry, cx + rx, cy + ry], fill=(*color, alpha))
+        layer = layer.filter(ImageFilter.GaussianBlur(blur))
+        return Image.alpha_composite(canvas.convert("RGBA"), layer).convert("RGB")
+
+    base = add_glow(base, (90, 60), 340, 220, ACCENT, alpha=72, blur=110)
+    base = add_glow(base, (1120, 560), 360, 240, GLOW_BLUE, alpha=95, blur=120)
     d = ImageDraw.Draw(base)
 
     left_x = 56
@@ -123,11 +127,14 @@ def main():
     resample = getattr(Image, "Resampling", Image).LANCZOS
     shot = shot.resize((sw, sh), resample)
     shot = rounded(shot, 16)
-    sh_w, sh_h = sw + 60, sh + 60
-    shadow = Image.new("L", (sh_w, sh_h), 0)
-    ImageDraw.Draw(shadow).rounded_rectangle([0, 0, sh_w, sh_h], 24, fill=110)
-    shadow = shadow.filter(ImageFilter.GaussianBlur(28))
-    base.paste(Image.new("RGB", (sh_w, sh_h), (0, 0, 0)), (card_x - 22, card_y - 14), shadow)
+    shadow_layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    ImageDraw.Draw(shadow_layer).rounded_rectangle(
+        [card_x - 2, card_y + 10, card_x + sw + 10, card_y + sh + 18],
+        22,
+        fill=(0, 0, 0, 130),
+    )
+    shadow_layer = shadow_layer.filter(ImageFilter.GaussianBlur(24))
+    base = Image.alpha_composite(base.convert("RGBA"), shadow_layer).convert("RGB")
     card = Image.new("RGBA", (sw + 8, sh + 8), (0, 0, 0, 0))
     ImageDraw.Draw(card).rounded_rectangle([0, 0, sw + 8, sh + 8], 20, outline=ACCENT, width=3)
     base.paste(card, (card_x, card_y), card)

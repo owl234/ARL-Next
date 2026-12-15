@@ -53,7 +53,7 @@
 | Use Case | Challenge | How ARL-Next Helps |
 | :--- | :--- | :--- |
 | **Enterprise Attack Surface Inventory & Governance** | Assets across subsidiaries are fragmented; shadow web apps, mobile apps, and mini-programs are hard to track continuously | Correlates websites, mobile apps, mini-programs, and quick apps via corporate OSINT (Tianyancha / MIIT ICP) into hierarchical asset groups with a 12-dimensional asset profile drawer |
-| **Authorized Pentesting & Bug Bounty Recon** | Chaining subdomain, port, fingerprint, JS extraction, and vulnerability scanners manually yields scattered outputs | Orchestrates subdomain brute-forcing, adaptive port scanning, 8,800+ Web fingerprints, WIH JS endpoint extraction, and Nuclei / PoC scanning in one workspace with unified search and export |
+| **Authorized Pentesting & Bug Bounty Recon** | Chaining subdomain, port, fingerprint, JS extraction, and vulnerability scanners manually yields scattered outputs | Orchestrates subdomain brute-forcing, port scanning, 8,800+ Web fingerprints, WIH JS endpoint extraction, and Nuclei / PoC scanning in one workspace with unified search, website timeline notes, and multi-sheet Excel export |
 | **Continuous Exposure & Leak Monitoring** | Newly exposed services, emerging CVEs, and GitHub credential leaks often go unnoticed until exploitation | Combines scheduled scans and incremental asset group monitoring with CVE feeds, a GitHub leak triage workbench, and severity-filtered Nuclei webhook alerts |
 | **AI Agent-Assisted Security Analysis** | Analysts spend repetitive time pivoting across pages to assemble exposure summaries for a host or organization | Connects Cursor, Claude Desktop, and other MCP clients through the built-in **MCP Center** for natural-language asset profiling, enterprise lookups, and scoped scan dispatch |
 
@@ -63,10 +63,10 @@
 
 ### 1. Enterprise Asset Mapping & Hierarchical Asset Groups
 * **Flexible Group Creation**: Create asset groups immediately by entering IPs, CIDRs, and domains manually, or run multi-source corporate reconnaissance (Tianyancha & MIIT ICP) covering **websites, mobile apps, mini-programs, and quick apps** with automatic group creation, batch stop, checkpoint resume, and in-place detail backfill.
-* **Multi-Tier Groups & Panoramic Profiling**: Manage multi-tier corporate hierarchies (including group dissolution and transfer); drill down via the **12-dimensional asset profile drawer** inside Asset Group details, or query across tasks in **Asset search** across the same **12 asset tab dimensions** (including Nuclei results, with port services and Python plugin services unified under Services).
+* **Multi-Tier Groups, 4-Mode Search & Website Timeline Notes**: Manage multi-tier corporate hierarchies (including group dissolution and transfer); drill down via the **12-dimensional asset profile drawer** inside Asset Group details; query in **Asset search** with **four-mode scope filtering** (All / All Managed Groups / By Organization / Specific Group) across the same **12 asset tab dimensions**; and maintain shared **website timeline notes** across Asset Search, Task Detail, and Asset Group Detail with filtering, batch append, and read-only Excel/Profile/MCP integration.
 
 ### 2. Attack Surface Discovery & Vulnerability Detection
-* **Full Reconnaissance Pipeline**: Covers subdomain discovery and dictionary brute-forcing, Nmap 7.95 port scanning (with adaptive host discovery modes), an **8,800+ Web technology fingerprint repository**, and task/policy-level optional headless site screenshots.
+* **Full Reconnaissance Pipeline**: Covers subdomain discovery and dictionary brute-forcing, Nmap 7.95 port scanning (defaulting to `-Pn` direct scan with optional host discovery), an **8,800+ Web technology fingerprint repository**, and task/policy-level optional headless site screenshots.
 * **WIH Sensitive Info & API Discovery**: Built-in pure-Python streaming extractor identifies sensitive data from HTML and same-origin JS, statically extracts relative API endpoint candidates, and performs controlled same-origin GET reachability checks.
 * **Nuclei & Python PoC Orchestration**: Integrates Nuclei community and custom multi-protocol templates (`web` / `network` / `dns` bucketing, custom-only policies, and online single-target live dry-run debugging) alongside a Python PoC plugin pool (PoC verification, weak-credential checks, service identification) with reusable scan policies.
 
@@ -82,22 +82,32 @@
 ### 5. Multi-Protocol Proxy, Online Operations & Multilingual UI
 * **Unified Proxy Pool & 3-Domain Routing**: Manage `HTTP` / `HTTPS` / `SOCKS5` proxy pools with independent egress strategies for `scan`, `osint`, and `intel` traffic, internal CIDR and custom `NO_PROXY` bypass allowlists, and inline health probes.
 * **5-Domain Settings & Flexible Operations**: Settings organized across **Intel & APIs / Proxy & Guardrails / Scan & Arsenal / Alerts & Webhooks / System Ops** with `/` quick search; includes scan exclusion guardrails (IP / domain), a 3-pane wordlist arsenal, live tuning of worker-process and per-task packet concurrency, Web console online upgrades, and full backup & migration restore.
-* **Multilingual & Modern UX**: Real-time switching across **Simplified Chinese, English, and Russian (`zh-CN` / `en-US` / `ru-RU`)**, dark/light themes, customizable sidebar ordering, sticky table headers and action bars, and local pagination persistence.
+* **Multilingual & Fluent 2 Light/Dark UX**: Real-time switching across **Simplified Chinese, English, and Russian (`zh-CN` / `en-US` / `ru-RU`)**, built on **Fluent 2 light/dark themes with 5 enterprise color presets**, customizable sidebar ordering, virtualized dense tables, sticky table headers and action bars, and local pagination persistence.
 
 ---
 
 ## <span id="preview"></span>📸 Interface Preview
 
-* **Global Dashboard**: Visualizes attack surface posture, recent reconnaissance activity, vulnerability distribution, and threat feeds alongside host resource telemetry (CPU / memory / disk), task queue status, TOP 5 Web fingerprints, and active pipeline progress.
+* **Global Dashboard**: Visualizes attack surface posture, recent reconnaissance activity, vulnerability distribution, and threat feeds alongside host resource telemetry (CPU / memory / disk), task queue status, TOP 5 Web fingerprints, and active pipeline progress (automatically adapts to your GitHub light/dark theme).
 
   <p align="center">
-    <img src="./img/dashboard.png" alt="ARL-Next Global Dashboard" width="850">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="./img/dashboard-dark.png">
+      <source media="(prefers-color-scheme: light)" srcset="./img/dashboard.png">
+      <img src="./img/dashboard.png" alt="ARL-Next Global Dashboard" width="850">
+    </picture>
   </p>
 
 <details>
-<summary><b>🖼️ Click to expand more core application views (Asset Groups & Profile · Tasks · Threat Intel · MCP Center · System Settings — 9 screenshots)</b></summary>
+<summary><b>🖼️ Click to expand more core application views (Dark Mode · Asset Groups & Profile · Asset Search & Site Notes · Tasks & Export · Planning · Threat Intel · MCP Center · System Settings — 14 screenshots)</b></summary>
 
 <br/>
+
+* **Fluent 2 Dark Theme**: Unified charcoal surface hierarchy and high-contrast dual-mode chart palettes designed for extended security operations.
+
+  <p align="center">
+    <img src="./img/dashboard-dark.png" alt="ARL-Next Fluent 2 Dark Theme Dashboard" width="850">
+  </p>
 
 * **Hierarchical Asset Groups & Panoramic Asset Profile**: Manage multi-tier group hierarchies, correlate corporate OSINT assets, map external attack surfaces (ASM), and drill down via the 12-dimensional asset profile drawer.
 
@@ -117,32 +127,52 @@
     <img src="./img/asset-group-profile.png" alt="12-Dimensional Asset Profile Drawer" width="850">
   </p>
 
-* **Task Dispatch & Full Lifecycle Management**: Quick scan presets (Quick discovery / Standard discovery / Full discovery) and custom policies integrated with Nuclei, Python plugins, and 8,800+ Web fingerprints, tracking task stages and incremental group sync summaries.
+* **Asset Search 4-Mode Scope Filtering & Website Timeline Notes**: Query across All / All Managed Groups / By Organization / Specific Group scopes across 12 asset dimensions; attach shared website timeline notes via table columns and the slide-out drawer with filtering, batch append, and read-only Excel/Profile/MCP integration.
 
   <p align="center">
-    <img src="./img/task-new.png" alt="Task Creation & Policy Selection" width="800">
+    <img src="./img/asset-search.png" alt="Asset Search Four-Mode Scope Filtering and Dense Table" width="850">
   </p>
 
   <p align="center">
-    <img src="./img/task-management1.png" alt="Task Lifecycle Management" width="800">
+    <img src="./img/site-notes-drawer.png" alt="Website Timeline Notes Drawer" width="680">
   </p>
 
-* **Threat Intelligence & Credential Leak Radar**: Tracks global CVE feeds and monitors GitHub repositories for sensitive code and credential disclosures.
+* **Task Dispatch, Full Lifecycle Management & Batch Excel Export**: Quick scan presets (Quick discovery / Standard discovery / Full discovery), two-mode port host discovery, and custom policies with asset yield tracking, incremental sync summaries, and deduplicated 13-sheet batch Excel export.
 
   <p align="center">
-    <img src="./img/threat-intel-radar.png" alt="Threat Intelligence Radar" width="800">
+    <img src="./img/task-new.png" alt="Task Creation & Policy Selection" width="420">
+  </p>
+
+  <p align="center">
+    <img src="./img/task-management1.png" alt="Task Lifecycle Management" width="850">
+  </p>
+
+  <p align="center">
+    <img src="./img/task-excel-export.png" alt="Batch Multi-Sheet Excel Export Modal" width="700">
+  </p>
+
+* **Unified Planning & Scheduling Center**: Single capsule table combining scheduled scans and continuous asset monitoring with clickable status cards and immediate on-demand dispatch.
+
+  <p align="center">
+    <img src="./img/planning-tasks.png" alt="Unified Planning and Scheduling Center" width="850">
+  </p>
+
+* **Threat Intelligence & Credential Leak Radar**: Tracks global CVE feeds (server-side pagination and PoC activity sorting) and monitors GitHub repositories for sensitive code and credential disclosures.
+
+  <p align="center">
+    <img src="./img/threat-intel-radar.png" alt="Threat Intelligence Radar" width="850">
   </p>
 
 * **MCP Service Governance Center**: Visually manages AI Agent connections, scoped API keys, tool-level switches, query and rate quotas, and call audit logs.
 
   <p align="center">
-    <img src="./img/mcp-center.png" alt="MCP Service Governance Center" width="800">
+    <img src="./img/mcp-center.png" alt="MCP Service Governance Center" width="850">
   </p>
 
 * **System Settings & Wordlist Arsenal**: Five workflow domains (Intel & APIs, Proxy & Guardrails, Scan & Arsenal, Alerts & Webhooks, System Ops) with `/` quick search, a 3-pane wordlist workbench (cross-category search, tiered preview, export, inline maintenance), live concurrency tuning, and alert webhook configuration.
 
   <p align="center">
-    <img src="./img/system-settings.png" alt="System Settings and Wordlist Arsenal" width="800">
+    <img src="./img/system-settings.png" alt="System Settings and Wordlist Arsenal" width="850">
   </p>
 
 </details>
@@ -567,6 +597,30 @@ ARL-Next benefits from the open-source security community. Special thanks to:
 * **Open-Source Lineage**: Originally evolved from the open-source project [ARL (Asset Reconnaissance Lighthouse)](https://github.com/TophantTechnology/ARL), with community references from [Aabyss-Team/ARL](https://github.com/Aabyss-Team/ARL) and [adysec/ARL](https://github.com/adysec/ARL).
 * **Fingerprint Repository**: Thanks to the **Weiling Security Team** (<img src="./img/weiling.jpg" width="18" height="18" align="absmiddle" /> WeChat Official Account) for providing the Web technology fingerprint repository.
 * **Module References**: Corporate OSINT and threat monitoring modules drew inspiration from [ICP_Query](https://github.com/HG-ha/ICP_Query) and [github-cve-monitor](https://github.com/yhy0/github-cve-monitor).
+
+### 💡 Community Inspiration & Contributors
+
+Special thanks to the following community members for feature inspiration, UX polish, and troubleshooting insights:
+
+<table align="center">
+  <tr>
+    <td align="center" style="padding: 10px 24px;">
+      <img src="./img/contributor_biananhua.jpg" width="48" height="48" style="border-radius: 50%;" alt="彼岸花" title="Thanks to 彼岸花 for inspiring website timeline notes!"/><br/>
+      <b>彼岸花</b><br/>
+      <sub>Website timeline notes inspiration</sub>
+    </td>
+    <td align="center" style="padding: 10px 24px;">
+      <img src="./img/contributor_h0ng.jpg" width="48" height="48" style="border-radius: 50%;" alt="H0ng" title="Thanks to H0ng for Excel export modal layout feedback!"/><br/>
+      <b>H0ng</b><br/>
+      <sub>Excel export modal layout refinement</sub>
+    </td>
+    <td align="center" style="padding: 10px 24px;">
+      <img src="./img/contributor_felix.jpg" width="48" height="48" style="border-radius: 50%;" alt="Felix" title="Thanks to Felix for one-click updater troubleshooting insights!"/><br/>
+      <b>Felix</b><br/>
+      <sub>One-click updater troubleshooting &amp; fix</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 

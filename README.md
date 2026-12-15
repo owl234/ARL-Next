@@ -55,7 +55,7 @@
 | 适用场景 | 你面临的问题 | 在 ARL-Next 中的用法 |
 | :--- | :--- | :--- |
 | **企业暴露面盘点与资产治理** | 集团与子公司资产分散、边界模糊，影子站点、APP 与小程序难以持续归口管理 | 通过企业名称或天眼查 / 工信部多源测绘自动关联网站、APP、小程序与快应用，沉淀为多级资产组并下钻 12 维资产画像 |
-| **授权渗透与 SRC 前期收集** | 手工串联子域、端口、指纹、JS 提取与漏洞扫描工具繁琐，结果分散且难以回溯 | 统一调度子域爆破、自适应端口扫描、8,800+ Web 指纹、WIH JS 接口提取与 Nuclei / PoC 探测，结果集中检索与导出 |
+| **授权渗透与 SRC 前期收集** | 手工串联子域、端口、指纹、JS 提取与漏洞扫描工具繁琐，结果分散且难以回溯 | 统一调度子域爆破、端口扫描、8,800+ Web 指纹、WIH JS 接口提取与 Nuclei / PoC 探测，结果集中检索、站点时间线笔记跟进与多工作表 Excel 导出 |
 | **长期资产变更与泄露监控** | 新上线服务、新披露 CVE 及 GitHub 代码凭据泄露难以及时发现 | 配置计划任务与资产组增量监控，结合 CVE 情报、GitHub 泄露研判工作台与 Nuclei 分级 Webhook 推送，及时感知暴露变化 |
 | **AI Agent 自动化安全协同** | 安全分析师在多页面间反复查库、拼凑暴露面报告耗时耗力 | 通过内置 **MCP 中心** 对接 Cursor、Claude Desktop 等客户端，用自然语言查资产画像、企业生态或受控调度扫描任务 |
 
@@ -65,10 +65,10 @@
 
 ### 1. 企业全景测绘与多级资产组治理
 * **双模式灵活建组**：支持手工录入（混填 IP / CIDR / 域名）零门槛建组，也支持联动天眼查与工信部备案多源数据开展企业全景测绘，覆盖**网站、APP、小程序、快应用**等生态资产，提供自动建组、批量停止、断点续跑与原位详情补全。
-* **多级集团与全景资产画像**：支持集团与下属资产组的层级管理（支持解散与划转）；在资产组详情提供 **12 维资产画像抽屉**，在「资产搜索」页提供覆盖相同 **12 个资产页签维度**（含 Nuclei 结果，端口服务与 Python 插件服务归入「服务」维度）的跨任务条件检索。
+* **多级集团、四档检索与站点时间线笔记**：支持集团与下属资产组的层级管理（支持解散与划转）；在资产组详情提供 **12 维资产画像抽屉**；「资产搜索」页支持**四档数据范围筛选**（全库 / 全部已纳管资产组 / 按集团 / 指定资产组）与相同 **12 个资产页签维度**的跨任务检索；内置跨页共享的**站点时间线笔记**（覆盖资产搜索、任务详情与资产组详情三页，支持筛选、批量追加与 Excel/画像/MCP 只读联动）。
 
 ### 2. 攻击面发现与多维漏洞探测
-* **完整侦察流水线**：覆盖子域收集与字典爆破、Nmap 7.95 端口扫描（支持自适应存活探测策略）、**8,800+ Web 组件指纹库**与任务/策略级可选站点无头截图。
+* **完整侦察流水线**：覆盖子域收集与字典爆破、Nmap 7.95 端口扫描（默认 `-Pn` 直扫，可选主机存活探测）、**8,800+ Web 组件指纹库**与任务/策略级可选站点无头截图。
 * **WIH 敏感信息与接口挖掘**：内置纯 Python 流式提取引擎，可从站点 HTML 与同源 JS 中提取敏感特征、静态识别相对 API 路由候选并执行受控的同源 GET 可达性验证。
 * **Nuclei 与 PoC 插件协同**：集成 Nuclei 社区与自建多协议模板（支持 `web` / `network` / `dns` 分桶、纯自建模板策略与在线单目标即时调试），并内置 Python PoC 插件池（PoC 验证、弱口令检测、服务识别），支持策略模板复用。
 
@@ -84,22 +84,32 @@
 ### 5. 多协议代理、在线运维与多语言体验
 * **统一代理池与三域分流**：支持 `HTTP` / `HTTPS` / `SOCKS5` 代理节点池管理，按 `scan`（扫描探针）、`osint`（企业测绘）、`intel`（威胁情报与模板同步）三域配置独立出口策略、内网与自定义 `NO_PROXY` 旁路白名单，并支持在线探针测活。
 * **五域系统设置与弹性运维**：按「情报凭据 / 代理与红线 / 扫描与武器库 / 告警与回调 / 系统运维」五域分区并支持 `/` 快捷检索；内置禁扫红线（IP / 域名）、三栏式字典武器库、Worker 进程与单任务发包并发动态热调、Web 控制台在线升级及全量数据备份与迁移恢复。
-* **三语国际化与现代交互**：内置**简体中文、English、Русский**三语切换，支持明暗主题、自定义侧栏顺序、表头与操作栏悬浮吸附及分页状态本地保存。
+* **三语国际化与 Fluent 2 双主题交互**：内置**简体中文、English、Русский**三语切换，采用 **Fluent 2 明暗双主题与 5 组企业预设色板**，支持自定义侧栏顺序、虚拟滚动高密度表格、表头与操作栏悬浮吸附及分页状态本地保存。
 
 ---
 
 ## <span id="preview"></span>📸 界面预览
 
-* **全局仪表盘 (Dashboard)**：集中呈现资产暴露面态势、近期侦察动向、漏洞风险分布与威胁情报，集成宿主机资源占用（CPU / 内存 / 磁盘）、扫描调度队列监控、Web 指纹 TOP 5 分布与侦察流水线状态。
+* **全局仪表盘 (Dashboard)**：集中呈现资产暴露面态势、近期侦察动向、漏洞风险分布与威胁情报，集成宿主机资源占用（CPU / 内存 / 磁盘）、扫描调度队列监控、Web 指纹 TOP 5 分布与侦察流水线状态（支持随浏览器/GitHub 明暗主题自动切换预览）。
 
   <p align="center">
-    <img src="./img/dashboard.png" alt="ARL-Next 全局仪表盘" width="850">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="./img/dashboard-dark.png">
+      <source media="(prefers-color-scheme: light)" srcset="./img/dashboard.png">
+      <img src="./img/dashboard.png" alt="ARL-Next 全局仪表盘" width="850">
+    </picture>
   </p>
 
 <details>
-<summary><b>🖼️ 点击展开查看更多核心业务界面（资产组与画像 · 任务调度 · 威胁情报 · MCP 中心 · 系统设置，共 9 张）</b></summary>
+<summary><b>🖼️ 点击展开查看更多核心业务界面（深色主题 · 资产组与画像 · 资产搜索与站点笔记 · 任务调度与导出 · 计划调度 · 威胁情报 · MCP 中心 · 系统设置，共 14 张）</b></summary>
 
 <br/>
+
+* **Fluent 2 深色主题体验**：全站统一炭灰层级表面与高对比度双模式图表配色，适配长时安全运营与夜间排查。
+
+  <p align="center">
+    <img src="./img/dashboard-dark.png" alt="ARL-Next Fluent 2 深色主题总览" width="850">
+  </p>
 
 * **多级资产组与全景资产画像**：统一管理集团多级组织架构，联动企业生态资产关联分析 (OSINT)、网络暴露面测绘 (ASM) 与 12 维资产画像抽屉下钻。
 
@@ -119,32 +129,52 @@
     <img src="./img/asset-group-profile.png" alt="12 维全景资产画像抽屉" width="850">
   </p>
 
-* **任务下发与全生命周期管理**：提供快捷预设（快速侦查 / 常规探测 / 深度全量）与自定义策略选择，联动 Nuclei、Python 插件池与 8,800+ Web 指纹库，全程追踪任务状态与增量同步结果。
+* **资产搜索四档范围筛选与站点时间线笔记**：支持全库 / 全部已纳管资产组 / 按集团 / 指定资产组四档检索与 12 维页签切换；内置跨页共享的站点时间线笔记列与抽屉，支持筛选、批量追加与 Excel/画像/MCP 只读联动。
 
   <p align="center">
-    <img src="./img/task-new.png" alt="任务新建与策略选择" width="800">
+    <img src="./img/asset-search.png" alt="资产搜索四档范围筛选与高密度表格" width="850">
   </p>
 
   <p align="center">
-    <img src="./img/task-management1.png" alt="任务全生命周期管理" width="800">
+    <img src="./img/site-notes-drawer.png" alt="站点时间线笔记抽屉" width="680">
   </p>
 
-* **威胁情报与代码泄露雷达**：追踪最新 CVE 漏洞情报，自动化监听并研判 GitHub 关联代码与凭据泄露。
+* **任务下发、全生命周期管理与批量 Excel 导出**：提供快捷预设（快速侦查 / 常规探测 / 深度全量）、端口存活两档设置与自定义策略，追踪资产产出与增量同步，支持 13 维可选工作表跨任务去重合并导出 Excel 报告。
 
   <p align="center">
-    <img src="./img/threat-intel-radar.png" alt="威胁情报雷达" width="800">
+    <img src="./img/task-new.png" alt="任务新建与策略选择" width="420">
+  </p>
+
+  <p align="center">
+    <img src="./img/task-management1.png" alt="任务全生命周期管理" width="850">
+  </p>
+
+  <p align="center">
+    <img src="./img/task-excel-export.png" alt="任务批量多工作表 Excel 导出弹窗" width="700">
+  </p>
+
+* **统一计划与调度中心**：单表胶囊视图融合扫描计划任务与资产持续监控，支持按状态聚合筛选与手动立即派发。
+
+  <p align="center">
+    <img src="./img/planning-tasks.png" alt="统一计划与调度中心" width="850">
+  </p>
+
+* **威胁情报与代码泄露雷达**：追踪最新 CVE 漏洞情报（服务端分页与最近 PoC 活跃度排序），自动化监听并研判 GitHub 关联代码与凭据泄露。
+
+  <p align="center">
+    <img src="./img/threat-intel-radar.png" alt="威胁情报雷达" width="850">
   </p>
 
 * **MCP 服务治理中心**：可视化管理 AI Agent 接入配置与安全策略，支持签发细粒度 Scope 专用密钥、配置单工具开关、速率与条数配额及查看调用审计流水。
 
   <p align="center">
-    <img src="./img/mcp-center.png" alt="MCP 服务治理中心" width="800">
+    <img src="./img/mcp-center.png" alt="MCP 服务治理中心" width="850">
   </p>
 
 * **系统设置与字典武器库**：按情报凭据、代理与红线、扫描与武器库、告警与回调、系统运维五域分区并支持 `/` 快捷检索；内置三栏式字典武器库（跨分类检索、分级预览、导出与在线维护）、并发扩缩容及告警回调通道配置。
 
   <p align="center">
-    <img src="./img/system-settings.png" alt="系统设置与字典武器库" width="800">
+    <img src="./img/system-settings.png" alt="系统设置与字典武器库" width="850">
   </p>
 
 </details>
@@ -569,6 +599,30 @@ graph TD
 * **开源溯源**：早期架构脱胎并演进自开源项目 [ARL (资产侦察灯塔)](https://github.com/TophantTechnology/ARL)，并参考了 [Aabyss-Team/ARL](https://github.com/Aabyss-Team/ARL) 与 [adysec/ARL](https://github.com/adysec/ARL) 等社区实践。
 * **指纹数据**：特别鸣谢 **威零安全团队** (<img src="./img/weiling.jpg" width="18" height="18" align="absmiddle" /> 公众号) 提供的高质量 Web 指纹库支撑。
 * **模块参考**：企业测绘与威胁监控模块参考了 [ICP_Query](https://github.com/HG-ha/ICP_Query) 与 [github-cve-monitor](https://github.com/yhy0/github-cve-monitor) 的设计思路。
+
+### 💡 社区灵感与共建致谢
+
+感谢以下社区师傅在功能演进、交互体验与问题排查中提供的宝贵灵感与反馈：
+
+<table align="center">
+  <tr>
+    <td align="center" style="padding: 10px 24px;">
+      <img src="./img/contributor_biananhua.jpg" width="48" height="48" style="border-radius: 50%;" alt="彼岸花" title="感谢 彼岸花 提供站点时间线笔记灵感！"/><br/>
+      <b>彼岸花</b><br/>
+      <sub>站点时间线笔记功能灵感</sub>
+    </td>
+    <td align="center" style="padding: 10px 24px;">
+      <img src="./img/contributor_h0ng.jpg" width="48" height="48" style="border-radius: 50%;" alt="H0ng" title="感谢 H0ng 提供任务 Excel 导出排版校正建议！"/><br/>
+      <b>H0ng</b><br/>
+      <sub>Excel 导出弹窗排版校正</sub>
+    </td>
+    <td align="center" style="padding: 10px 24px;">
+      <img src="./img/contributor_felix.jpg" width="48" height="48" style="border-radius: 50%;" alt="Felix" title="感谢 Felix 提供一键系统更新异常排查与修复灵感！"/><br/>
+      <b>Felix</b><br/>
+      <sub>一键系统更新异常排查与修复</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 

@@ -124,10 +124,10 @@ flowchart LR
 在 **「接入与联调」** 右侧 **「只读工具在线试跑台」** 填入刚签发的只读 Key，选择 `list_asset_groups` 或 `get_attack_surface_summary` 点击 **「立即试跑」**，确认返回 HTTP `200`、耗时（ms）与估算 Token 数，且 **「调用监控」** 中已记录审计流水。
 
 <p align="center">
-  <img src="../img/artex-arl-mcp-center.jpg" alt="ARL-Next MCP 中心 ARTEX 页签（Streamable HTTP、技能包导出与 ScopeSentry 同步地址）" width="850">
+  <img src="../img/mcp-center.png" alt="ARL-Next MCP 中心 ARTEX 页签（技能包导出、ScopeSentry 同步地址与在线试跑台）" width="850">
 </p>
 
-*注：上图展示了 ARTEX 页签与 `Streamable HTTP (推荐)` 模式（页面上方浅蓝徽标仍为 `v1.5.4` 旧文案“9 项工具”，实际有效权限如左侧标签所示为 `只读 9/9`、`写调度 2/2`）；长期接入请点击右上角 **`+ 新建专属 Key`** 替代临时会话凭据。*
+*注：上图展示了 ARTEX 页签（IP/本地访问下默认停在 `本地脚本 (Stdio 桥接)`，远程接入请按上方说明切至 `Streamable HTTP (推荐)`，页内同时提供技能包 ZIP 导出与 `/mcp/scopesentry` 同步地址；页面上方浅蓝徽标仍为历史文案“9 项工具”，实际有效权限如左侧标签所示为 `只读 9/9`、`写调度 2/2`）；长期接入请点击右上角 **`+ 新建专属 Key`** 替代临时会话凭据。*
 
 ---
 

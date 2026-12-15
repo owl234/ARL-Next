@@ -7,9 +7,9 @@
 
 ## 核心能力速览
 
-- **攻击面测绘与漏洞探测**：覆盖子域爆破、端口扫描（支持自适应主机存活策略）、站点指纹/可选截图、WIH JS 接口提取与同源可达性探测、Nuclei 社区/自建多协议模板及在线单目标调试。
-- **企业全景测绘与资产组治理**：联动天眼查与工信部备案多源数据（网站、APP、小程序、快应用），支持自动建组、断点续跑、原位详情补全及资产组增量监控。
-- **多协议代理池与三语国际化**：提供 HTTP/HTTPS/SOCKS5 代理节点池与 `scan` / `osint` / `intel` 三域分流；内置简体中文 / English / Русский 三语切换、MCP 治理中心与全量数据备份恢复。
+- **攻击面测绘与漏洞探测**：覆盖子域爆破、端口扫描（默认 `-Pn` 直扫，可选主机存活探测）、站点指纹/可选截图、WIH JS 接口提取与同源可达性探测、Nuclei 社区/自建多协议模板及在线单目标调试。
+- **企业全景测绘与资产组治理**：联动天眼查与工信部备案多源数据（网站、APP、小程序、快应用），支持自动建组、断点续跑、原位详情补全、四档范围检索、站点时间线笔记及资产组增量监控。
+- **多协议代理池与三语 Fluent 2 控制台**：提供 HTTP/HTTPS/SOCKS5 代理节点池与 `scan` / `osint` / `intel` 三域分流；内置 Fluent 2 明暗双主题、简体中文 / English / Русский 三语切换、MCP 治理中心与全量数据备份恢复。
 - 各版本完整变更见 [`CHANGELOG.md`](../CHANGELOG.md)。
 
 ---
@@ -115,7 +115,7 @@ chmod +x start-prod.sh && bash start-prod.sh
 
 部署完成后访问 `https://<你的服务器IP>:5173`（首次自签名证书按浏览器提示继续前往）。
 
-<p align="center"><img src="../img/quickstart-login.png" alt="登录页" width="520"></p>
+<p align="center"><img src="../img/quickstart-login.png" alt="登录页" width="760"></p>
 
 | 验证层级 | 默认账号 | 默认密码 | 说明 |
 | :--- | :--- | :--- | :--- |
@@ -142,7 +142,7 @@ docker exec arl-web-prod cat /tmp/arl_initial_admin_password
 
 在「资产范围」直接填写目标，支持混填 IP、CIDR 与域名（如 `1.1.1.1, baidu.com, 192.168.1.0/24`），多个以逗号或换行分隔。
 
-<p align="center"><img src="../img/quickstart-group-manual.png" alt="手工录入资产" width="420"></p>
+<p align="center"><img src="../img/quickstart-group-manual.png" alt="手工录入资产" width="620"></p>
 
 <details>
 <summary><b>进阶：企业全景测绘建组（需天眼查凭据 / 异步等待）</b></summary>
@@ -150,7 +150,7 @@ docker exec arl-web-prod cat /tmp/arl_initial_admin_password
 
 选择「🏢 企业全景测绘建组」，在「企业目标」粘贴天眼查链接（如 `company/25174642`）、GID 或企业工商全称：
 
-<p align="center"><img src="../img/quickstart-group-wizard.png" alt="企业全景测绘建组" width="420"></p>
+<p align="center"><img src="../img/quickstart-group-wizard.png" alt="企业全景测绘建组" width="620"></p>
 
 - 输入 **GID / 天眼查链接**：需要先在「系统设置 → 情报凭据」配置天眼查商业凭据，否则弹窗提示去配置。
 - 输入 **企业工商全称**：走工信部官方备案检索，无需商业凭据；后端若匹配到天眼查主体会自动升级为全景双轨测绘。
@@ -166,7 +166,7 @@ docker exec arl-web-prod cat /tmp/arl_initial_admin_password
 
 进入「任务管理」→ 先点击「资产侦查任务」切换视图 → 点击「新建侦查任务」（弹窗标题「新建资产侦查任务」）：
 
-<p align="center"><img src="../img/quickstart-task-list.png" alt="任务管理" width="850"></p>
+<p align="center"><img src="../img/task-management1.png" alt="任务管理" width="850"></p>
 
 1. 「任务名称」填写可辨识的名称（如 `某集团边界资产探测_2026Q3`）。
 2. 「关联资产组（可选）」如已建组可直接选择；选择后扫描完成会自动同步到该组，且全部目标必须属于该组范围。
@@ -174,7 +174,7 @@ docker exec arl-web-prod cat /tmp/arl_initial_admin_password
 4. 快捷预设直接点「快速侦查」。
 5. 点击「下发任务」。
 
-<p align="center"><img src="../img/quickstart-task-new.png" alt="新建任务弹窗" width="380"></p>
+<p align="center"><img src="../img/task-new.png" alt="新建任务弹窗" width="400"></p>
 
 <details>
 <summary><b>进阶：常规探测 / 深度全量怎么选</b></summary>
@@ -191,7 +191,7 @@ docker exec arl-web-prod cat /tmp/arl_initial_admin_password
 
 ## 步骤 4：查看结果（约 2 分钟）
 
-<p align="center"><img src="../img/quickstart-dashboard.png" alt="仪表盘" width="850"></p>
+<p align="center"><img src="../img/dashboard.png" alt="仪表盘" width="850"></p>
 
 - 在「任务管理」按状态筛选跟进：`进行中`、`排队中`、`已完成`、`已停止`、`异常失败`；运行阶段会显示为「进行中 · <阶段名>」（如「进行中 · 端口扫描」）。
 - 任务完成后进入任务详情查看域名、站点、服务、漏洞分布；已关联资产组的任务会透出资产组标签，点击可穿透至资产组。

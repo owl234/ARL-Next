@@ -7,9 +7,9 @@
 
 ## Core Capabilities Overview
 
-- **Attack Surface Mapping & Vulnerability Detection**: Covers subdomain enumeration, port scanning (with adaptive host discovery), web fingerprinting and optional screenshots, WIH JS API endpoint discovery with same-origin probing, and Nuclei community/custom multi-protocol templates with online dry-run debugging.
-- **Enterprise Panorama Recon & Asset Group Governance**: Combines Tianyancha and MIIT filing sources (websites, mobile apps, mini-programs, fast apps) with auto-grouping, checkpoint resume, in-place detail backfill, and incremental asset group monitoring.
-- **Multi-Protocol Proxy Pool & Trilingual Console**: Provides HTTP/HTTPS/SOCKS5 proxy pooling with `scan` / `osint` / `intel` domain routing, instant 简体中文 / English / Русский switching, an MCP Governance Center, and full-system backup and restore.
+- **Attack Surface Mapping & Vulnerability Detection**: Covers subdomain enumeration, port scanning (defaulting to `-Pn` direct scan with optional host discovery), web fingerprinting and optional screenshots, WIH JS API endpoint discovery with same-origin probing, and Nuclei community/custom multi-protocol templates with online dry-run debugging.
+- **Enterprise Panorama Recon & Asset Group Governance**: Combines Tianyancha and MIIT filing sources (websites, mobile apps, mini-programs, fast apps) with auto-grouping, checkpoint resume, in-place detail backfill, 4-mode scope filtering, website timeline notes, and incremental asset group monitoring.
+- **Multi-Protocol Proxy Pool & Trilingual Fluent 2 Console**: Provides HTTP/HTTPS/SOCKS5 proxy pooling with `scan` / `osint` / `intel` domain routing, Fluent 2 light/dark themes, instant 简体中文 / English / Русский switching, an MCP Governance Center, and full-system backup and restore.
 - Full release history: [`CHANGELOG_en.md`](../CHANGELOG_en.md).
 
 ---
@@ -115,7 +115,7 @@ chmod +x start-prod.sh && bash start-prod.sh
 
 Then open `https://<your-server-ip>:5173` (accept the self-signed certificate warning on first visit).
 
-<p align="center"><img src="../img/quickstart-login.png" alt="Login" width="520"></p>
+<p align="center"><img src="../img/quickstart-login.png" alt="Login" width="760"></p>
 
 | Layer | Default user | Default password | Notes |
 | :--- | :--- | :--- | :--- |
@@ -142,7 +142,7 @@ Open "Asset Group" in the sidebar → "New Asset Group" → pick "✍️ Manual 
 
 Fill "Scope" directly; mixed IP, CIDR, and domains are accepted (e.g. `1.1.1.1, baidu.com, 192.168.1.0/24`), separated by commas or newlines.
 
-<p align="center"><img src="../img/quickstart-group-manual.png" alt="Manual asset entry" width="420"></p>
+<p align="center"><img src="../img/quickstart-group-manual.png" alt="Manual asset entry" width="620"></p>
 
 <details>
 <summary><b>Advanced: enterprise panorama recon → group (needs Tianyancha credential / async wait)</b></summary>
@@ -150,7 +150,7 @@ Fill "Scope" directly; mixed IP, CIDR, and domains are accepted (e.g. `1.1.1.1, 
 
 Pick "🏢 Enterprise panorama recon → group" and paste a Tianyancha link (e.g. `company/25174642`), GID, or the registered company name into "Enterprise target":
 
-<p align="center"><img src="../img/quickstart-group-wizard.png" alt="Enterprise panorama recon" width="420"></p>
+<p align="center"><img src="../img/quickstart-group-wizard.png" alt="Enterprise panorama recon" width="620"></p>
 
 - **GID / Tianyancha link**: configure the commercial Tianyancha credential first under "System Settings → Intel & APIs", otherwise a dialog prompts you to configure it.
 - **Registered company name**: goes through the official MIIT ICP filing lookup with no commercial credential; the backend auto-upgrades to dual-track panorama recon when it matches a Tianyancha entity.
@@ -166,7 +166,7 @@ Pick "🏢 Enterprise panorama recon → group" and paste a Tianyancha link (e.g
 
 Open "Task Management" → click "Asset Recon Tasks" to switch views → "New recon task" (dialog title "New asset recon task"):
 
-<p align="center"><img src="../img/quickstart-task-list.png" alt="Task management" width="850"></p>
+<p align="center"><img src="../img/task-management1.png" alt="Task management" width="850"></p>
 
 1. "Task name": give it a recognizable name.
 2. "Related asset group (optional)": pick the group when ready; results sync to it on completion, and every target must fall inside that group's scope.
@@ -174,7 +174,7 @@ Open "Task Management" → click "Asset Recon Tasks" to switch views → "New re
 4. Click the "Fast recon" preset directly.
 5. Click submit ("Submit Task").
 
-<p align="center"><img src="../img/quickstart-task-new.png" alt="New asset recon task" width="380"></p>
+<p align="center"><img src="../img/task-new.png" alt="New asset recon task" width="400"></p>
 
 <details>
 <summary><b>Advanced: standard probe vs deep full</b></summary>
@@ -191,7 +191,7 @@ Open "Task Management" → click "Asset Recon Tasks" to switch views → "New re
 
 ## Step 4: Review results (~2 min)
 
-<p align="center"><img src="../img/quickstart-dashboard.png" alt="Dashboard" width="850"></p>
+<p align="center"><img src="../img/dashboard.png" alt="Dashboard" width="850"></p>
 
 - In "Task Management", filter by status: `running` (In progress), `waiting` (Queued), `done` (Completed), `stop` (Stopped), `error` (Failed); running phases render as "In progress · \<phase\>" (e.g. port scan).
 - Open the task detail for domains, sites, services, and vulnerability breakdowns; tasks linked to a group expose the group tag for jump-through.
