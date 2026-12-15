@@ -201,7 +201,9 @@ function countSingleExpandedIps(token) {
  * @returns {number} 展开后的 IPv4 数量
  */
 export function countExpandedTargetIps(target) {
-  return splitTargets(target).reduce((sum, token) => sum + countSingleExpandedIps(token), 0);
+  // 粘贴的 URL 与后端一致，按解析后的主机名计数，同一主机只计一次
+  const hosts = new Set(splitTargets(target).map((token) => urlTargetToHost(token) || token));
+  return Array.from(hosts).reduce((sum, token) => sum + countSingleExpandedIps(token), 0);
 }
 
 /**
