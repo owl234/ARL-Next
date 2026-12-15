@@ -423,6 +423,38 @@ def build_asset_profile(target: str, task_id: str = "", scope_id: str = ""):
                 if c_item:
                     cert_list.append(c_item)
 
+        # 只读透出站点人工时间线笔记（控制条数与单条长度，避免画像上下文膨胀）
+        if web_list or same_ip_sites:
+            try:
+                from app.services import site_note_service
+
+                all_site_urls = [entry.get("url") for entry in web_list + same_ip_sites if entry.get("url")]
+                all_keys = [site_note_service.normalize_site_key(u) for u in all_site_urls]
+                summaries_map = site_note_service.get_site_note_summaries_map(all_keys)
+                primary_keys = [site_note_service.normalize_site_key(entry.get("url") or "") for entry in web_list if entry.get("url")]
+                notes_map = (
+                    site_note_service.get_site_notes_map(
+                        primary_keys,
+                        max_per_site=site_note_service.MCP_PROFILE_MAX_NOTES,
+                    )
+                    if primary_keys
+                    else {}
+                )
+                for entry in web_list:
+                    key = site_note_service.normalize_site_key(entry.get("url") or "")
+                    summary = summaries_map.get(key)
+                    if summary and summary.get("note_count", 0) > 0:
+                        entry["note_count"] = summary["note_count"]
+                        entry["notes"] = site_note_service.format_notes_for_mcp_profile(notes_map.get(key, []))
+                for entry in same_ip_sites:
+                    key = site_note_service.normalize_site_key(entry.get("url") or "")
+                    summary = summaries_map.get(key)
+                    if summary and summary.get("note_count", 0) > 0:
+                        entry["note_count"] = summary["note_count"]
+                        entry["latest_note"] = summary.get("latest_note") or ""
+            except Exception as note_err:
+                logger.warning("build_asset_profile enrich site notes error: %s", note_err)
+
         if not cert_list and all_ips_to_query:
             cert_docs = _query_collection("cert", {"ip": {"$in": all_ips_to_query}}, limit=5)
             for c in cert_docs:
@@ -2207,6 +2239,30 @@ def search_mcp_assets(
             has_more = (skip + len(items)) < exact_total
         else:
             total_matched = (skip + len(items)) if not has_more else (skip + len(items) + 1)
+
+    if coll_name == "site" and items:
+        try:
+            from app.services import site_note_service
+
+            site_keys = [
+                site_note_service.normalize_site_key(it.get("site") or "")
+                for it in items
+                if isinstance(it, dict) and it.get("site")
+            ]
+            summaries_map = site_note_service.get_site_note_summaries_map(site_keys)
+            for it in items:
+                if not isinstance(it, dict) or not it.get("site"):
+                    continue
+                key = site_note_service.normalize_site_key(it.get("site") or "")
+                summary = summaries_map.get(key)
+                if summary and summary.get("note_count", 0) > 0:
+                    it["note_count"] = summary["note_count"]
+                    if summary.get("latest_note"):
+                        it["latest_note"] = summary["latest_note"]
+                    if summary.get("latest_note_at"):
+                        it["latest_note_at"] = summary["latest_note_at"]
+        except Exception as note_err:
+            logger.warning("search_mcp_assets enrich site notes error: %s", note_err)
 
     if is_multi_scope and items:
         enrich_items_with_scope_meta(items, db_getter=utils.conn_db)

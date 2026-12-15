@@ -825,5 +825,6 @@ from .assetOverview import ns as asset_overview_ns
 from .mcp import ns as mcp_ns
 from .nuclei import ns as nuclei_ns
 from .backup import ns as backup_ns
+from .site_note import ns as site_note_ns
 
 

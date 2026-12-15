@@ -2,7 +2,7 @@ from bson import ObjectId
 from flask_restx import fields, Namespace, reqparse
 from app.utils import get_logger, auth
 from . import base_query_fields, ARLResource, get_arl_parser
-from .http_status import HttpStatusCodes, HttpStatusResource
+from .http_status import HasNoteFlag, HttpStatusCodes, HttpStatusResource
 from app.helpers.asset_scope_filter import ASSET_SCOPE_EXTRA_SEARCH_FIELDS, ScopeFilterError
 from app.modules import ErrorMsg, TaskTag
 from app import utils, services
@@ -35,7 +35,9 @@ base_search_fields = {
     "save_date__dlt": fields.String(description="发现时间小于等于"),
     "update_date__dgt": fields.String(description="更新时间大于等于"),
     "update_date__dlt": fields.String(description="更新时间小于等于"),
-    'tag': fields.String(description="标签列表")
+    'tag': fields.String(description="标签列表"),
+    'has_note': HasNoteFlag(description="笔记状态筛选：true（仅有笔记）| false（无笔记）"),
+    'note': fields.String(description="笔记内容关键词模糊搜索")
 }
 base_search_fields.update(ASSET_SCOPE_EXTRA_SEARCH_FIELDS)
 
@@ -53,6 +55,7 @@ add_site_fields = ns.model('addAssetSite',  {
 @ns.route('/')
 class ARLAssetSite(HttpStatusResource):
     asset_scope_filter_enabled = True
+    site_note_filter_enabled = True
     parser = get_arl_parser(base_search_fields, location='args')
 
     @auth
@@ -120,6 +123,7 @@ class ARLAssetSite(HttpStatusResource):
 @ns.route('/export/')
 class ARLSiteExport(HttpStatusResource):
     asset_scope_filter_enabled = True
+    site_note_filter_enabled = True
     parser = get_arl_parser(base_search_fields, location='args')
 
     @auth
@@ -190,6 +194,7 @@ save_asset_site_result_set_fields = ns.model('SaveAssetSiteResultSetFields', {
 @ns.route('/save_result_set/')
 class ARLSaveResultSet(HttpStatusResource):
     asset_scope_filter_enabled = True
+    site_note_filter_enabled = True
     parser = get_arl_parser(site_search_fields, location='args')
     MAX_SELECTED_IDS = 500
 
@@ -670,6 +675,11 @@ class ARLAssetSubdomainChain(ARLResource):
 
             # 统一对前置同步拉取的资产进行脱敏清洗
             clean_site_items = sanitize_chain_items(site_items)
+            try:
+                from app.services import site_note_service
+                site_note_service.enrich_site_items_with_notes(clean_site_items, include_notes_limit=20)
+            except Exception as note_err:
+                logger.warning(f"subdomain_chain enrich site notes error: {note_err}")
             clean_domain_items = sanitize_chain_items(domain_items)
             clean_ip_items = sanitize_chain_items(ip_items)
 

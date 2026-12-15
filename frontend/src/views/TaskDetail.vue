@@ -193,6 +193,15 @@
 
           <div class="arl-actions-group">
             <a-button
+              v-if="activeTab === 'site' && canSelectAssets"
+              size="small"
+              :disabled="!hasSelected"
+              @click="openBatchNoteModal"
+            >
+              <template #icon><file-text-outlined /></template>
+              {{ hasSelected ? taskText('assets.batchAddNoteCount', { count: selectedRowKeys.length }) : taskText('assets.batchAddNote') }}
+            </a-button>
+            <a-button
               v-if="canDeleteAssets"
               danger
               size="small"
@@ -381,6 +390,10 @@
               {{ record.title }}
             </div>
           </a-tooltip>
+        </template>
+
+        <template v-else-if="column.key === 'note'">
+          <SiteNoteCell :record="record" @open="openSiteNoteDrawer" />
         </template>
 
         <template v-else-if="column.key === 'headers'">
@@ -696,6 +709,27 @@
 
     <WihApiDetailsDrawer v-model:open="wihApiDetailsOpen" :record="wihApiDetailsRecord" :context-key="route.fullPath + ':' + activeTab" />
 
+    <!-- 站点时间线笔记抽屉 -->
+    <SiteNoteDrawer
+      v-model:open="siteNoteDrawerOpen"
+      :site="siteNoteDrawerSite"
+      :site-title="siteNoteDrawerTitle"
+      :status="siteNoteDrawerStatus"
+      source-type="site"
+      :task-id="taskId"
+      @updated="handleSiteNoteUpdated"
+    />
+
+    <!-- 批量追加站点笔记弹窗 -->
+    <BatchSiteNoteModal
+      v-model:open="batchNoteModalOpen"
+      :sites="batchNoteSites"
+      :selected-count="selectedRowKeys.length"
+      source-type="batch"
+      :task-id="taskId"
+      @submitted="handleBatchNoteSubmitted"
+    />
+
     <!-- 综合C段详情弹窗 (提取为组件) -->
     <CidrDetailModal v-model:open="cipDetailModalVisible" :record="currentCidrRecord" />
 
@@ -831,10 +865,15 @@ import {
   SearchOutlined,
   UndoOutlined,
   ExclamationCircleOutlined,
-  CloseOutlined
+  CloseOutlined,
+  FileTextOutlined
 } from '@ant-design/icons-vue';
 import CidrDetailModal from '../components/CidrDetailModal.vue';
 import WihApiDetailsDrawer from '../components/WihApiDetailsDrawer.vue';
+import SiteNoteCell from '../components/SiteNoteCell.vue';
+import SiteNoteDrawer from '../components/SiteNoteDrawer.vue';
+import BatchSiteNoteModal from '../components/BatchSiteNoteModal.vue';
+import { applySiteNoteSummaryToList, applyBatchNoteSummariesToList } from '../utils/siteNotes';
 import { isApiEndpointRecord } from '../utils/wihApi';
 import EnterpriseTaskDetailPanel from '../components/EnterpriseTaskDetailPanel.vue';
 import { formatTaskStatus, formatTaskStatusColor } from '../constants/taskStatus';
@@ -1159,7 +1198,18 @@ syncQueryCounts();
 
 const selectedRowKeys = ref([]);
 const selectionTracker = createSelectionLabelTracker();
+const selectedSiteUrlMap = new Map();
 const hasSelected = computed(() => selectedRowKeys.value.length > 0);
+const rememberSiteSelectionUrls = (rows) => {
+  if (effectiveTab.value !== 'site' || !Array.isArray(rows)) return;
+  for (const row of rows) {
+    const key = getAssetRowKey(row);
+    const url = row?.site || row?.url || '';
+    if (key != null && key !== '' && url) {
+      selectedSiteUrlMap.set(String(key), String(url));
+    }
+  }
+};
 const onSelectChange = (keys, selectedRows) => {
   selectedRowKeys.value = keys;
   selectionTracker.syncSelection(
@@ -1169,10 +1219,72 @@ const onSelectChange = (keys, selectedRows) => {
     getAssetRowKey,
     (row) => getAssetRecordDisplayLabel(effectiveTab.value, row)
   );
+  if (effectiveTab.value === 'site') {
+    rememberSiteSelectionUrls(dataSource.value);
+    rememberSiteSelectionUrls(selectedRows);
+    const keepSet = new Set((keys || []).map(k => String(k)));
+    for (const key of Array.from(selectedSiteUrlMap.keys())) {
+      if (!keepSet.has(key)) selectedSiteUrlMap.delete(key);
+    }
+  }
 };
 const clearSelection = () => {
   selectedRowKeys.value = [];
   selectionTracker.clear();
+  selectedSiteUrlMap.clear();
+};
+
+// 站点时间线笔记状态与联动
+const siteNoteDrawerOpen = ref(false);
+const siteNoteDrawerSite = ref('');
+const siteNoteDrawerTitle = ref('');
+const siteNoteDrawerStatus = ref('');
+const batchNoteModalOpen = ref(false);
+const batchNoteSites = ref([]);
+
+const openSiteNoteDrawer = (record) => {
+  const siteUrl = record?.site || record?.url || '';
+  if (!siteUrl) return;
+  siteNoteDrawerSite.value = siteUrl;
+  siteNoteDrawerTitle.value = record?.title || '';
+  siteNoteDrawerStatus.value = record?.status ?? '';
+  siteNoteDrawerOpen.value = true;
+};
+
+const handleSiteNoteUpdated = ({ siteKey, summary }) => {
+  if (!siteKey || !summary) return;
+  applySiteNoteSummaryToList(dataSource.value, siteKey, summary);
+  tabCache.invalidateMemoryCache('site');
+  notifyAssetMutated();
+  lastObservedMutationVersion = assetMutationVersion.value;
+  if (effectiveTab.value === 'site' && (searchForm.value?.has_note || searchForm.value?.note)) {
+    fetchData();
+  }
+};
+
+const openBatchNoteModal = () => {
+  if (effectiveTab.value !== 'site' || !hasSelected.value) return;
+  rememberSiteSelectionUrls(dataSource.value);
+  const sites = selectedRowKeys.value
+    .map(k => selectedSiteUrlMap.get(String(k)))
+    .filter(Boolean);
+  if (!sites.length) {
+    message.warning(taskText('assets.noteNoValidSite'));
+    return;
+  }
+  batchNoteSites.value = sites;
+  batchNoteModalOpen.value = true;
+};
+
+const handleBatchNoteSubmitted = ({ summaries }) => {
+  applyBatchNoteSummariesToList(dataSource.value, summaries);
+  tabCache.invalidateMemoryCache('site');
+  notifyAssetMutated();
+  lastObservedMutationVersion = assetMutationVersion.value;
+  clearSelection();
+  if (effectiveTab.value === 'site' && (searchForm.value?.has_note || searchForm.value?.note)) {
+    fetchData();
+  }
 };
 let lastObservedMutationVersion = assetMutationVersion.value;
 
@@ -1226,7 +1338,17 @@ const tabConfig = reactive({
       { get label() { return taskText('tasks.headers'); }, key: 'headers', operator: '=' },
       { get label() { return taskText('tasks.fingerprints'); }, key: 'finger', operator: '=' },
       { get label() { return taskText('tasks.faviconHash'); }, key: 'favicon.hash', operator: '=' },
-      { get label() { return taskText('tasks.tags'); }, key: 'tag', operator: '=' }
+      { get label() { return taskText('tasks.tags'); }, key: 'tag', operator: '=' },
+      {
+        get label() { return taskText('assets.noteStatus'); },
+        key: 'has_note',
+        type: 'select',
+        options: [
+          { get label() { return taskText('assets.hasNotesOption'); }, value: 'true' },
+          { get label() { return taskText('assets.noNotesOption'); }, value: 'false' },
+        ]
+      },
+      { get label() { return taskText('assets.noteKeyword'); }, key: 'note', operator: '=' }
     ],
     cols: [
       { get title() { return taskText('tasks.no'); }, key: 'index', width: 60, align: 'center' },
@@ -1234,6 +1356,7 @@ const tabConfig = reactive({
       { get title() { return taskText('tasks.websites'); }, key: 'site', width: 250 },
       { get title() { return taskText('tasks.statusCode'); }, dataIndex: 'status', key: 'status', width: 100, align: 'center' },
       { get title() { return taskText('tasks.title'); }, dataIndex: 'title', key: 'title', width: 200 },
+      { get title() { return taskText('assets.siteNotes'); }, key: 'note', width: 220 },
       { get title() { return taskText('tasks.headers'); }, key: 'headers', width: 500 },
       { get title() { return taskText('tasks.fingerprints'); }, key: 'finger', width: 150 },
       { get title() { return taskText('tasks.discoveredAt'); }, dataIndex: 'save_date', key: 'save_date', width: 170, sorter: true },
@@ -1638,6 +1761,7 @@ const fetchData = async (isPolling = false) => {
         getAssetRowKey,
         (row) => getAssetRecordDisplayLabel(effectiveTab.value, row)
       );
+      rememberSiteSelectionUrls(items);
       lastFetchedPage = pagination.current;
       lastFetchedSize = pagination.pageSize;
       tabCache.updateMemoryCache(effectiveTab.value, dataSource.value, pagination.total, pagination.pageSize);

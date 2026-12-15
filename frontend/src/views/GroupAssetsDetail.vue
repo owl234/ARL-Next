@@ -413,6 +413,10 @@
           </a-tooltip>
         </template>
 
+        <template v-else-if="column.key === 'note'">
+          <SiteNoteCell :record="record" @open="openSiteNoteDrawer" />
+        </template>
+
         <template v-else-if="column.key === 'headers'">
           <div class="scroll-x"><pre>{{ record.headers }}</pre></div>
         </template>
@@ -725,6 +729,10 @@
             <template #icon><delete-outlined /></template>
             {{ assetText('tasks.deleteSelected') }}
           </a-button>
+          <a-button v-if="activeTab === 'site'" size="small" @click="openBatchNoteModal">
+            <template #icon><file-text-outlined /></template>
+            {{ assetText('assets.batchAddNoteCount', { count: selectedRowKeys.length }) }}
+          </a-button>
           <a-button v-if="activeTab === 'site'" type="primary" size="small" @click="openRiskModal">
             <template #icon><bug-outlined /></template>
             {{ assetText('assets.riskScanCount', { count: selectedRowKeys.length }) }}
@@ -883,6 +891,28 @@
       :target="chainDrawerTarget"
       :scope-id="scope_id"
       @close="handleDrawerClose"
+      @note-updated="handleSiteNoteUpdated"
+    />
+
+    <!-- 站点时间线笔记抽屉 -->
+    <SiteNoteDrawer
+      v-model:open="siteNoteDrawerOpen"
+      :site="siteNoteDrawerSite"
+      :site-title="siteNoteDrawerTitle"
+      :status="siteNoteDrawerStatus"
+      source-type="asset_site"
+      :scope-id="scope_id"
+      @updated="handleSiteNoteUpdated"
+    />
+
+    <!-- 批量追加站点笔记弹窗 -->
+    <BatchSiteNoteModal
+      v-model:open="batchNoteModalOpen"
+      :sites="batchNoteSites"
+      :selected-count="selectedRowKeys.length"
+      source-type="batch"
+      :scope-id="scope_id"
+      @submitted="handleBatchNoteSubmitted"
     />
 
     <!-- 原始数据 JSON 抽屉 -->
@@ -991,6 +1021,10 @@ import { isApiEndpointRecord } from '../utils/wihApi';
 import EnterpriseOsintPanel from '../components/EnterpriseOsintPanel.vue';
 import ChainDrawer from '../components/ChainDrawer.vue';
 import RawDataDrawer from '../components/RawDataDrawer.vue';
+import SiteNoteCell from '../components/SiteNoteCell.vue';
+import SiteNoteDrawer from '../components/SiteNoteDrawer.vue';
+import BatchSiteNoteModal from '../components/BatchSiteNoteModal.vue';
+import { applySiteNoteSummaryToList, applyBatchNoteSummariesToList } from '../utils/siteNotes';
 import { copyText } from '../utils/clipboard';
 import {
   ArrowLeftOutlined,
@@ -1013,7 +1047,8 @@ import {
   CloseOutlined,
   DeleteOutlined,
   CheckCircleOutlined,
-  SafetyCertificateOutlined
+  SafetyCertificateOutlined,
+  FileTextOutlined
 } from '@ant-design/icons-vue';
 import { useGlobalPageSize } from '../utils/useGlobalPageSize';
 import { formatTaskStatus, formatTaskStatusColor } from '../constants/taskStatus';
@@ -1604,8 +1639,19 @@ watch(globalPageSize, (newSize) => {
 
 const selectedRowKeys = ref([]);
 const selectionTracker = createSelectionLabelTracker();
+const selectedSiteUrlMap = new Map();
 const getAssetRowKey = (record) => record?._id || record?.id || record?.name || record?.cidr_ip;
 const hasSelected = computed(() => selectedRowKeys.value.length > 0);
+const rememberSiteSelectionUrls = (rows) => {
+  if (effectiveTab.value !== 'site' || !Array.isArray(rows)) return;
+  for (const row of rows) {
+    const key = getAssetRowKey(row);
+    const url = row?.site || row?.url || '';
+    if (key != null && key !== '' && url) {
+      selectedSiteUrlMap.set(String(key), String(url));
+    }
+  }
+};
 const onSelectChange = (keys, selectedRows) => {
   selectedRowKeys.value = keys;
   selectionTracker.syncSelection(
@@ -1615,10 +1661,72 @@ const onSelectChange = (keys, selectedRows) => {
     getAssetRowKey,
     (row) => getAssetRecordDisplayLabel(effectiveTab.value, row)
   );
+  if (effectiveTab.value === 'site') {
+    rememberSiteSelectionUrls(dataSource.value);
+    rememberSiteSelectionUrls(selectedRows);
+    const keepSet = new Set((keys || []).map(k => String(k)));
+    for (const key of Array.from(selectedSiteUrlMap.keys())) {
+      if (!keepSet.has(key)) selectedSiteUrlMap.delete(key);
+    }
+  }
 };
 const clearSelection = () => {
   selectedRowKeys.value = [];
   selectionTracker.clear();
+  selectedSiteUrlMap.clear();
+};
+
+// 站点时间线笔记状态与联动
+const siteNoteDrawerOpen = ref(false);
+const siteNoteDrawerSite = ref('');
+const siteNoteDrawerTitle = ref('');
+const siteNoteDrawerStatus = ref('');
+const batchNoteModalOpen = ref(false);
+const batchNoteSites = ref([]);
+
+const openSiteNoteDrawer = (record) => {
+  const siteUrl = record?.site || record?.url || '';
+  if (!siteUrl) return;
+  siteNoteDrawerSite.value = siteUrl;
+  siteNoteDrawerTitle.value = record?.title || '';
+  siteNoteDrawerStatus.value = record?.status ?? '';
+  siteNoteDrawerOpen.value = true;
+};
+
+const handleSiteNoteUpdated = ({ siteKey, summary }) => {
+  if (!siteKey || !summary) return;
+  applySiteNoteSummaryToList(dataSource.value, siteKey, summary);
+  tabCache.invalidateMemoryCache('site');
+  notifyAssetMutated();
+  lastObservedMutationVersion = assetMutationVersion.value;
+  if (effectiveTab.value === 'site' && (searchForm.value?.has_note || searchForm.value?.note)) {
+    fetchData();
+  }
+};
+
+const openBatchNoteModal = () => {
+  if (effectiveTab.value !== 'site' || !hasSelected.value) return;
+  rememberSiteSelectionUrls(dataSource.value);
+  const sites = selectedRowKeys.value
+    .map(k => selectedSiteUrlMap.get(String(k)))
+    .filter(Boolean);
+  if (!sites.length) {
+    message.warning(assetText('assets.noteNoValidSite'));
+    return;
+  }
+  batchNoteSites.value = sites;
+  batchNoteModalOpen.value = true;
+};
+
+const handleBatchNoteSubmitted = ({ summaries }) => {
+  applyBatchNoteSummariesToList(dataSource.value, summaries);
+  tabCache.invalidateMemoryCache('site');
+  notifyAssetMutated();
+  lastObservedMutationVersion = assetMutationVersion.value;
+  clearSelection();
+  if (effectiveTab.value === 'site' && (searchForm.value?.has_note || searchForm.value?.note)) {
+    fetchData();
+  }
 };
 let lastObservedMutationVersion = assetMutationVersion.value;
 
@@ -1774,6 +1882,16 @@ const tabConfig = reactive({
       { get label() { return assetText('tasks.fingerprints'); }, key: 'finger', operator: '=' },
       { get label() { return assetText('tasks.faviconHash'); }, key: 'favicon.hash', operator: '=' },
       { get label() { return assetText('tasks.tags'); }, key: 'tag', operator: '=' },
+      {
+        get label() { return assetText('assets.noteStatus'); },
+        key: 'has_note',
+        type: 'select',
+        options: [
+          { get label() { return assetText('assets.hasNotesOption'); }, value: 'true' },
+          { get label() { return assetText('assets.noNotesOption'); }, value: 'false' },
+        ]
+      },
+      { get label() { return assetText('assets.noteKeyword'); }, key: 'note', operator: '=' },
       { get label() { return assetText('tasks.discoveredAt'); }, key: 'save_date', type: 'dateRange' },
       { get label() { return assetText('assets.updatedAtLabel'); }, key: 'update_date', type: 'dateRange' }
     ],
@@ -1782,6 +1900,7 @@ const tabConfig = reactive({
       { get title() { return assetText('tasks.websites'); }, dataIndex: 'site', key: 'site', width: 260 },
       { get title() { return assetText('tasks.statusCode'); }, dataIndex: 'status', key: 'status', width: 75, align: 'center' },
       { get title() { return assetText('tasks.title'); }, dataIndex: 'title', key: 'title', width: 200 },
+      { get title() { return assetText('assets.siteNotes'); }, key: 'note', width: 220 },
       { get title() { return assetText('tasks.headers'); }, key: 'headers', width: 360 },
       { get title() { return assetText('tasks.fingerprints'); }, key: 'finger', width: 200 },
       { get title() { return assetText('assets.discoveredUpdatedAtLabel'); }, dataIndex: 'save_date', key: 'save_date', width: 185, sorter: true },
@@ -2152,6 +2271,7 @@ const fetchData = async () => {
         getAssetRowKey,
         (row) => getAssetRecordDisplayLabel(effectiveTab.value, row)
       );
+      rememberSiteSelectionUrls(items);
       lastFetchedPage = pagination.current;
       lastFetchedSize = pagination.pageSize;
       // 更新当前 Tab 内存数据缓存并持久化轻量搜索状态

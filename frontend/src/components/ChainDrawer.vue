@@ -165,6 +165,23 @@
                     <span class="kv-label">{{ assetText('assets.fingerprints') }}</span>
                     <a-tag v-for="(f, fIdx) in siteItem.finger" :key="f.name || f || fIdx" color="blue">{{ f.name || f }}</a-tag>
                   </div>
+                  <div class="site-note-inline-row">
+                    <span class="kv-label">{{ assetText('assets.siteNotes') }}</span>
+                    <template v-if="Number(siteItem.note_count || 0) > 0">
+                      <a-tag color="blue" class="chain-note-count-tag">
+                        {{ assetText('assets.noteCountBadge', { count: siteItem.note_count }) }}
+                      </a-tag>
+                      <span class="chain-note-preview" :title="siteItem.latest_note">{{ siteItem.latest_note }}</span>
+                    </template>
+                    <button
+                      type="button"
+                      class="chain-note-action-btn"
+                      @click.stop="openSiteNoteDrawer(siteItem)"
+                    >
+                      <file-text-outlined />
+                      <span>{{ Number(siteItem.note_count || 0) > 0 ? assetText('assets.noteViewAll') : assetText('assets.addSiteNote') }}</span>
+                    </button>
+                  </div>
                 </div>
                 <div v-if="siteItem.screenshot" class="drawer-site-shot">
                   <AuthenticatedImage :src="`/api${siteItem.screenshot}`" :alt="assetText('tasks.screenshot')" />
@@ -577,6 +594,17 @@
         </button>
       </a-tooltip>
     </transition>
+    <!-- 嵌套站点笔记抽屉（高于画像抽屉层级） -->
+    <SiteNoteDrawer
+      v-model:open="noteDrawerOpen"
+      :site="noteDrawerSite"
+      :site-title="noteDrawerTitle"
+      :status="noteDrawerStatus"
+      source-type="chain"
+      :scope-id="scopeId"
+      :z-index="1020"
+      @updated="handleChainNoteUpdated"
+    />
   </a-drawer>
 </template>
 
@@ -603,14 +631,17 @@ import {
   RadarChartOutlined,
   CodeOutlined,
   FireOutlined,
-  VerticalAlignTopOutlined
+  VerticalAlignTopOutlined,
+  FileTextOutlined
 } from '@ant-design/icons-vue';
 import request from '../utils/request';
 import { isCustomNucleiResult } from '../utils/nucleiHelpers';
 import AuthenticatedImage from './AuthenticatedImage.vue';
 import AssetTimeCell from './AssetTimeCell.vue';
+import SiteNoteDrawer from './SiteNoteDrawer.vue';
 import { formatGeo } from '../utils/formatGeo';
 import { copyText } from '../utils/clipboard';
+import { applySiteNoteSummaryToList } from '../utils/siteNotes';
 
 const { t: assetText } = useI18n({ useScope: 'global' });
 
@@ -629,7 +660,28 @@ const props = defineProps({
   }
 });
 
-const emit = defineEmits(['update:open', 'close']);
+const emit = defineEmits(['update:open', 'close', 'note-updated']);
+
+const noteDrawerOpen = ref(false);
+const noteDrawerSite = ref('');
+const noteDrawerTitle = ref('');
+const noteDrawerStatus = ref('');
+
+const openSiteNoteDrawer = (siteItem) => {
+  const siteUrl = siteItem?.site || siteItem?.url || '';
+  if (!siteUrl) return;
+  noteDrawerSite.value = siteUrl;
+  noteDrawerTitle.value = siteItem?.title || '';
+  noteDrawerStatus.value = siteItem?.status ?? '';
+  noteDrawerOpen.value = true;
+};
+
+const handleChainNoteUpdated = ({ siteKey, summary }) => {
+  if (chainData.value && Array.isArray(chainData.value.site)) {
+    applySiteNoteSummaryToList(chainData.value.site, siteKey, summary);
+  }
+  emit('note-updated', { siteKey, summary });
+};
 
 const loading = ref(false);
 const chainData = ref(null);
@@ -1081,6 +1133,7 @@ watch(
 );
 
 const handleClose = () => {
+  noteDrawerOpen.value = false;
   emit('update:open', false);
   emit('close');
 };
@@ -1571,6 +1624,48 @@ const downloadChainJson = () => {
   flex-wrap: wrap;
   align-items: center;
   gap: 4px;
+}
+
+.site-note-inline-row {
+  margin-top: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.chain-note-count-tag {
+  margin: 0;
+  font-size: 11px;
+  line-height: 18px;
+}
+
+.chain-note-preview {
+  color: var(--arl-text-color);
+  max-width: 340px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chain-note-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--arl-border-color);
+  background: var(--arl-bg-card);
+  color: var(--arl-theme-text, var(--arl-theme-color));
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 0.2s ease, background-color 0.2s ease;
+}
+
+.chain-note-action-btn:hover {
+  border-color: var(--arl-theme-color);
+  background: var(--arl-theme-soft-bg);
 }
 
 .drawer-site-shot {

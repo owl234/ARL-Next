@@ -179,6 +179,10 @@ def create_index():
             [("owner", 1), ("event_type", 1), ("insert_time", -1)],
             [("full_name", 1), ("event_type", 1)],
         ],
+        "site_note": [
+            [("site_key", 1), ("created_at", -1), ("_id", -1)],
+            [("created_at", -1)],
+        ],
     }
     for col_name, idx_list in compound_indexes.items():
         for idx_keys in idx_list:

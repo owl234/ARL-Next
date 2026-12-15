@@ -5,7 +5,7 @@ from app.utils import get_logger, auth
 from app.modules import ErrorMsg
 from app import utils
 from . import base_query_fields, ARLResource, get_arl_parser
-from .http_status import HttpStatusCodes, HttpStatusResource
+from .http_status import HasNoteFlag, HttpStatusCodes, HttpStatusResource
 
 
 ns = Namespace('site', description="站点信息")
@@ -26,6 +26,8 @@ base_search_fields = {
     'favicon.hash': fields.Integer(description="favicon hash"),
     'task_id': fields.String(description="任务 ID"),
     'tag': fields.String(description="标签列表"),
+    'has_note': HasNoteFlag(description="笔记状态筛选：true（仅有笔记）| false（无笔记）"),
+    'note': fields.String(description="笔记内容关键词模糊搜索"),
     "save_date__dgt": fields.String(description="发现时间大于等于"),
     "save_date__dlt": fields.String(description="发现时间小于等于"),
 }
@@ -37,6 +39,7 @@ base_search_fields.update(base_query_fields)
 
 @ns.route('/')
 class ARLSite(HttpStatusResource):
+    site_note_filter_enabled = True
     parser = get_arl_parser(base_search_fields, location='args')
 
     @auth
@@ -53,6 +56,7 @@ class ARLSite(HttpStatusResource):
 
 @ns.route('/export/')
 class ARLSiteExport(HttpStatusResource):
+    site_note_filter_enabled = True
     parser = get_arl_parser(base_search_fields, location='args')
 
     @auth
@@ -75,6 +79,7 @@ save_result_set_fields = ns.model('SaveSiteResultSetFields', {
 
 @ns.route('/save_result_set/')
 class ARLSaveResultSet(HttpStatusResource):
+    site_note_filter_enabled = True
     parser = get_arl_parser(site_search_fields, location='args')
     MAX_SELECTED_IDS = 500
 

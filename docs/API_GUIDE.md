@@ -380,6 +380,22 @@ rules:
   - 进行中/排队中任务允许按导出时刻已入库数据快照导出，并在「任务概览」标注实时任务状态。
   - 后端使用 `openpyxl` 流式写入并对所有文本单元格执行字面值转义与 XML 非法字符清理；单个工作表上限 **50,000** 行，达到上限时截断并通过响应头 `X-Export-Truncated`（`1` / `0`）与 `X-Export-Truncated-Sheets`（逗号分隔维度标识）告知客户端（同步通过 `Access-Control-Expose-Headers` 暴露）。
 
+### 站点时间线笔记（`/api/site_note/`）与站点筛选联动
+
+站点笔记存储在独立集合 `site_note` 中，按标准化站点 URL（`scheme://host[:port][path]`，区分协议、小写主机、去除默认端口 `:80`/`:443` 与根尾斜杠）在任务详情页、资产组详情页与资产搜索页之间共享同一条跟进时间线，不随任务、站点或资产组删除而级联清空：
+
+| 接口 | 方法 | 说明 | 核心参数 / 请求体 |
+| :--- | :--- | :--- | :--- |
+| `/api/site_note/` | `GET` | 分页查询单站点时间线（时间倒序） | Query：`site`（必填）、`page`（默认 1）、`size`（默认 50，最大 200） |
+| `/api/site_note/` | `POST` | 向单站点追加一条多行纯文本笔记 | JSON：`{"site": "https://app.example.com", "content": "...", "source_type": "asset_site \| site \| chain \| batch", "scope_id": "<可选>", "task_id": "<可选>"}` |
+| `/api/site_note/update/` | `POST` | 编辑单条笔记正文（自动记录 `updated_at` 与 `updated_by`） | JSON：`{"_id": "<note_id>", "content": "..."}` |
+| `/api/site_note/delete/` | `POST` | 删除单条笔记 | JSON：`{"_id": "<note_id>"}` |
+| `/api/site_note/batch_add/` | `POST` | 批量向多站点追加同一条笔记（自动按标准化 URL 去重） | JSON：`{"sites": ["https://a.example.com", "..."], "content": "...", "source_type": "batch", "scope_id": "<可选>", "task_id": "<可选>"}` |
+
+- **校验与约束**：单条 `content` 去除首尾空白后须为 1–2000 字符纯文本；`batch_add` 单次上限 **500** 个去重站点；非法参数或空值返回 HTTP 400。
+- **站点列表富化与筛选**：`GET /api/site/` 与 `GET /api/asset_site/` 返回项自动附带 `site_key`、`note_count`、`latest_note`、`latest_note_at`、`latest_note_by`；同时支持新增筛选参数 `has_note`（`true` 仅有笔记 / `false` 无笔记）与 `note`（笔记内容关键词大小写不敏感模糊搜索），并同步生效于 `/api/site/export/`、`/api/asset_site/export/`、`/api/site/save_result_set/` 与 `/api/asset_site/save_result_set/`。
+- **画像、导出与 MCP 联动**：`GET /api/asset_site/subdomain_chain/` 返回的站点数组同步附带笔记摘要及最近 20 条记录；任务 Excel 导出（`GET /api/export/<task_id>` 与 `POST /api/export/batch/`）的「站点」工作表自动附带「笔记」列；MCP 资产画像与站点搜索只读透出站点笔记摘要与近期记录（暂不开放 MCP 写入工具）。
+
 ---
 
 ## 5. 错误码约定与客户端分支建议

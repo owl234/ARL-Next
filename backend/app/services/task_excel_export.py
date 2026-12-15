@@ -358,8 +358,8 @@ def _iter_cursor_docs(collection, query, projection=None, limit=None):
 
 
 def _collect_site_rows(db_getter, task_ids, task_labels, deduplicate, max_rows):
-    headers = ["站点", "标题", "状态码", "Web服务", "指纹", "Favicon Hash", "IP", "标签", "发现时间", "来源任务"]
-    widths = [38, 36, 10, 22, 36, 18, 18, 22, 20, 28]
+    headers = ["站点", "标题", "状态码", "Web服务", "指纹", "Favicon Hash", "IP", "标签", "发现时间", "来源任务", "笔记"]
+    widths = [38, 36, 10, 22, 36, 18, 18, 22, 20, 28, 48]
     projection = {
         "site": 1, "title": 1, "status": 1, "http_server": 1,
         "finger": 1, "favicon.hash": 1, "ip": 1, "tag": 1,
@@ -367,11 +367,34 @@ def _collect_site_rows(db_getter, task_ids, task_labels, deduplicate, max_rows):
     }
     query = {"task_id": {"$in": task_ids}}
 
+    def _build_notes_lookup(site_urls):
+        if not site_urls:
+            return None, None, {}
+        try:
+            import importlib.util
+            import sys
+            from pathlib import Path
+
+            svc = sys.modules.get("app.services.site_note_service")
+            if svc is None:
+                if "app.services" in sys.modules:
+                    from app.services import site_note_service as svc
+                else:
+                    svc_path = Path(__file__).resolve().with_name("site_note_service.py")
+                    spec = importlib.util.spec_from_file_location("site_note_service_standalone", svc_path)
+                    svc = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(svc)
+            keys = [svc.normalize_site_key(u) for u in site_urls if u]
+            notes_map = svc.get_site_notes_map(keys, db_getter=db_getter)
+            return svc.normalize_site_key, svc.format_notes_for_excel, notes_map
+        except Exception:
+            return None, None, {}
+
     if not deduplicate:
-        rows = []
+        raw_rows = []
         truncated = False
         for doc in _iter_cursor_docs(db_getter("site"), query, projection, limit=max_rows + 1):
-            if len(rows) >= max_rows:
+            if len(raw_rows) >= max_rows:
                 truncated = True
                 break
             fingers = _unique_ordered_list(
@@ -380,7 +403,7 @@ def _collect_site_rows(db_getter, task_ids, task_labels, deduplicate, max_rows):
             raw_tag = doc.get("tag")
             tags = _unique_ordered_list(raw_tag if isinstance(raw_tag, list) else ([raw_tag] if raw_tag else []))
             favicon = doc.get("favicon") if isinstance(doc.get("favicon"), dict) else {}
-            rows.append([
+            raw_rows.append([
                 doc.get("site") or "",
                 doc.get("title") or "",
                 doc.get("status"),
@@ -392,6 +415,11 @@ def _collect_site_rows(db_getter, task_ids, task_labels, deduplicate, max_rows):
                 _format_datetime(doc.get("save_date")),
                 task_labels.get(str(doc.get("task_id") or ""), ""),
             ])
+        norm_fn, fmt_fn, notes_map = _build_notes_lookup([r[0] for r in raw_rows])
+        rows = []
+        for r in raw_rows:
+            note_text = fmt_fn(notes_map.get(norm_fn(r[0]), [])) if (norm_fn and fmt_fn and notes_map) else ""
+            rows.append([*r, note_text])
         return headers, widths, rows, truncated
 
     merged = OrderedDict()
@@ -442,11 +470,13 @@ def _collect_site_rows(db_getter, task_ids, task_labels, deduplicate, max_rows):
                 "tasks": [t_label] if t_label else [],
             }
 
+    norm_fn, fmt_fn, notes_map = _build_notes_lookup([r["site"] for r in merged.values()])
     rows = [
         [
             r["site"], r["title"], r["status"], r["http_server"],
             ", ".join(r["fingers"]), r["fav_hash"], r["ip"],
             ", ".join(r["tags"]), r["save_date"], ", ".join(r["tasks"]),
+            fmt_fn(notes_map.get(norm_fn(r["site"]), [])) if (norm_fn and fmt_fn and notes_map) else "",
         ]
         for r in merged.values()
     ]

@@ -144,6 +144,23 @@ def get_site_data(task_id):
     return data
 
 
+def get_site_notes_for_export(site_urls):
+    if not site_urls:
+        return {}
+    try:
+        from app.services import site_note_service
+        keys = [site_note_service.normalize_site_key(u) for u in site_urls if u]
+        notes_map = site_note_service.get_site_notes_map(keys)
+        return {
+            site_note_service.normalize_site_key(u): site_note_service.format_notes_for_excel(
+                notes_map.get(site_note_service.normalize_site_key(u), [])
+            )
+            for u in site_urls if u
+        }
+    except Exception:
+        return {}
+
+
 def get_domain_data(task_id):
     data = utils.conn_db('domain').find({'task_id': task_id})
     return data
@@ -349,16 +366,37 @@ class SaveTask(object):
         ws.column_dimensions['C'].width = 60.0
         ws.column_dimensions['D'].width = 20.0
         ws.column_dimensions['E'].width = 30.0
+        ws.column_dimensions['F'].width = 48.0
         ws.title = "站点"
-        column_tilte = ["site", "title", "指纹", "状态码", "favicon hash"]
+        column_tilte = ["site", "title", "指纹", "状态码", "favicon hash", "笔记"]
         append_literal_row(ws, column_tilte)
-        for item in get_site_data(self.task_id):
+        site_items = list(get_site_data(self.task_id))
+        formatted_notes_map = {}
+        normalize_key_fn = None
+        notes_loader = globals().get("get_site_notes_for_export")
+        if site_items and callable(notes_loader):
+            try:
+                from app.services import site_note_service
+                normalize_key_fn = site_note_service.normalize_site_key
+            except Exception:
+                normalize_key_fn = lambda s: (s or "").strip().rstrip("/").lower()
+            try:
+                formatted_notes_map = notes_loader([item.get("site") or "" for item in site_items if item.get("site")]) or {}
+            except Exception:
+                formatted_notes_map = {}
+        for item in site_items:
             row = []
             row.append(self.ignore_illegal(item["site"]))
             row.append(self.ignore_illegal(item["title"]))
             row.append(" \r\n".join([self.ignore_illegal(x["name"]) for x in item["finger"]]))
             row.append(item["status"])
             row.append(item["favicon"].get("hash", ""))
+            note_text = ""
+            if formatted_notes_map:
+                raw_site = item.get("site") or ""
+                s_key = normalize_key_fn(raw_site) if callable(normalize_key_fn) else raw_site
+                note_text = formatted_notes_map.get(s_key) or formatted_notes_map.get(raw_site) or ""
+            row.append(self.ignore_illegal(note_text) if note_text else "")
             append_literal_row(ws, row)
 
         self.set_style(ws)

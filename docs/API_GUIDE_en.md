@@ -378,6 +378,22 @@ All task collections (`site`, `domain`, `ip`, `cert`, `service`, `fileleak`, `ur
   - Running or queued tasks are exported as a snapshot of currently stored records, with live status labeled in Task Overview.
   - The server streams output via `openpyxl` write-only mode with literal string cell encoding (mitigating formula injection) and XML control-character sanitization. Each sheet is capped at **50,000** rows; truncation is recorded in Task Overview and reported via `X-Export-Truncated` (`1` / `0`) and `X-Export-Truncated-Sheets` (comma-separated sheet keys), exposed through `Access-Control-Expose-Headers`.
 
+### Website Timeline Notes (`/api/site_note/`) & Site Query Integration
+
+Website notes are stored in a standalone `site_note` collection keyed by normalized site URL (`scheme://host[:port][path]`, preserving scheme, lowercasing host, stripping default `:80`/`:443` ports and root trailing slash). The same follow-up timeline is shared across Task Details, Asset Group Details, and Asset Search, and is retained independently when tasks, site rows, or asset groups are deleted:
+
+| Endpoint | Method | Purpose | Query / JSON Payload |
+| :--- | :--- | :--- | :--- |
+| `/api/site_note/` | `GET` | Paginated timeline for a single site (reverse chronological) | Query: `site` (required), `page` (default `1`), `size` (default `50`, max `200`) |
+| `/api/site_note/` | `POST` | Append a multiline plain-text note entry | JSON: `{"site": "https://app.example.com", "content": "...", "source_type": "asset_site \| site \| chain \| batch", "scope_id": "<optional>", "task_id": "<optional>"}` |
+| `/api/site_note/update/` | `POST` | Edit an existing note entry (records `updated_at` and `updated_by`) | JSON: `{"_id": "<note_id>", "content": "..."}` |
+| `/api/site_note/delete/` | `POST` | Delete a single note entry | JSON: `{"_id": "<note_id>"}` |
+| `/api/site_note/batch_add/` | `POST` | Append the same note to multiple sites (deduplicated by normalized URL) | JSON: `{"sites": ["https://a.example.com", "..."], "content": "...", "source_type": "batch", "scope_id": "<optional>", "task_id": "<optional>"}` |
+
+- **Validation & Limits**: `content` must be 1–2000 non-whitespace characters of plain text; `batch_add` accepts up to **500** deduplicated sites per request; invalid or empty parameters return HTTP 400.
+- **List Enrichment & Filtering**: `GET /api/site/` and `GET /api/asset_site/` enrich returned rows with `site_key`, `note_count`, `latest_note`, `latest_note_at`, and `latest_note_by`. Both endpoints also accept `has_note` (`true` for noted sites / `false` for unnoted sites) and `note` (case-insensitive substring match against note content), which automatically apply to `/api/site/export/`, `/api/asset_site/export/`, `/api/site/save_result_set/`, and `/api/asset_site/save_result_set/`.
+- **Profile, Export & MCP Integration**: `GET /api/asset_site/subdomain_chain/` enriches site records with note summaries and up to 20 recent entries; task Excel exports (`GET /api/export/<task_id>` and `POST /api/export/batch/`) include a Notes column on the Site sheet; MCP asset profile and site search expose site notes read-only (MCP note-writing tools are not exposed).
+
 ---
 
 ## 5. Error Code Conventions & Client Branching

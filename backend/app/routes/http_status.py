@@ -1,8 +1,42 @@
-"""HTTP 状态码多选参数，仅用于 HTTP 资产查询。"""
+"""HTTP 状态码多选参数与站点笔记筛选富化基类。"""
 import re
 from flask import has_request_context, request
 from flask_restx import fields
+from app.utils import conn_db as conn
 from . import ARLResource
+
+
+def _load_site_note_service():
+    import importlib.util
+    import sys
+    from pathlib import Path
+
+    cached = sys.modules.get('app.services.site_note_service') or sys.modules.get('_arl_site_note_service_standalone')
+    if cached is not None:
+        return cached
+    if 'app.services' in sys.modules:
+        try:
+            from app.services import site_note_service
+            return site_note_service
+        except ImportError:
+            pass
+    try:
+        base_dir = Path(__file__).resolve().parents[1] if '__file__' in globals() else Path.cwd() / 'backend' / 'app'
+        candidates = [
+            base_dir / 'services' / 'site_note_service.py',
+            Path.cwd() / 'app' / 'services' / 'site_note_service.py',
+            Path.cwd() / 'backend' / 'app' / 'services' / 'site_note_service.py',
+        ]
+        for svc_path in candidates:
+            if svc_path.is_file():
+                spec = importlib.util.spec_from_file_location('_arl_site_note_service_standalone', svc_path)
+                mod = importlib.util.module_from_spec(spec)
+                sys.modules['_arl_site_note_service_standalone'] = mod
+                spec.loader.exec_module(mod)
+                return mod
+    except Exception:
+        return None
+    return None
 
 
 def parse_http_status_codes(value):
@@ -21,6 +55,24 @@ def parse_http_status_codes(value):
     return sorted(set(codes))
 
 
+def parse_has_note_flag(value):
+    """解析 has_note 筛选参数：空值忽略，仅接受 true/false/1/0/yes/no。"""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return value
+    if not isinstance(value, str):
+        raise ValueError("has_note 参数仅支持 true 或 false")
+    text = value.strip().lower()
+    if not text:
+        return None
+    if text in ('true', '1', 'yes'):
+        return True
+    if text in ('false', '0', 'no'):
+        return False
+    raise ValueError("has_note 参数仅支持 true 或 false")
+
+
 class HttpStatusCodes(fields.String):
     def format(self, value, name=None, op=None):
         if name and has_request_context() and len(request.args.getlist(name)) > 1:
@@ -28,12 +80,31 @@ class HttpStatusCodes(fields.String):
         return parse_http_status_codes(value)
 
 
+class HasNoteFlag(fields.String):
+    def format(self, value, name=None, op=None):
+        if name and has_request_context() and len(request.args.getlist(name)) > 1:
+            raise ValueError("has_note 参数不能重复提交")
+        return parse_has_note_flag(value)
+
+
 class HttpStatusResource(ARLResource):
+    site_note_filter_enabled = False
+
     def build_db_query(self, args):
         # 显式限制字段，不支持任意字段或 MongoDB 操作符输入。
+        self._last_note_filter_meta = {}
         filters = {key: args.get(key) for key in ('status__in', 'status_code__in')}
+        skip_keys = set(filters.keys())
+
+        raw_has_note = None
+        raw_note = None
+        if getattr(self, 'site_note_filter_enabled', False):
+            raw_has_note = args.get('has_note')
+            raw_note = args.get('note')
+            skip_keys.update(('has_note', 'note'))
+
         query = super().build_db_query({key: value for key, value in args.items()
-                                       if key not in filters})
+                                       if key not in skip_keys})
         for key, codes in filters.items():
             if codes is None:
                 continue
@@ -46,4 +117,32 @@ class HttpStatusResource(ARLResource):
                 query[field] = condition
             else:
                 query[field] = {'$in': codes}
+
+        if getattr(self, 'site_note_filter_enabled', False) and (
+            raw_has_note is not None or (isinstance(raw_note, str) and raw_note.strip())
+        ):
+            svc = _load_site_note_service()
+            if svc is not None:
+                query, note_meta = svc.apply_note_filter_to_site_query(
+                    query,
+                    has_note=raw_has_note,
+                    note_keyword=raw_note,
+                    db_getter=conn,
+                )
+                self._last_note_filter_meta = note_meta
+
         return query
+
+    def build_data(self, args=None, collection=None):
+        data = super().build_data(args=args, collection=collection)
+        note_meta = getattr(self, '_last_note_filter_meta', None) or {}
+        self._last_note_filter_meta = {}
+
+        if isinstance(data, dict) and data.get('code') == 200:
+            svc = _load_site_note_service()
+            if svc is not None:
+                if note_meta and isinstance(data.get('query'), dict):
+                    data['query'] = svc.sanitize_echo_query(data['query'], note_meta)
+                if collection in ('site', 'asset_site') and data.get('items'):
+                    svc.enrich_site_items_with_notes(data['items'], db_getter=conn)
+        return data
