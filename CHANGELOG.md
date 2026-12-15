@@ -6,6 +6,32 @@
 
 ---
 
+## [v1.6.0] - 2026-12-15
+
+> 特别感谢社区师傅 **彼岸花**（站点时间线笔记灵感）、**H0ng**（任务 Excel 导出弹窗排版校正建议）与 **Felix**（一键系统更新异常排查与修复灵感）对本版本演进提供的启发与反馈，同时感谢社区赞助者 **Black Man** 的支持。
+
+### 🚀 新增功能
+- **站点时间线笔记（独立集合跨页共享与全链路只读联动）**（灵感致谢：**彼岸花**）：新增独立 `site_note` 集合（`arlupdate.py` 补充非唯一复合索引）、`backend/app/services/site_note_service.py` 与 `backend/app/routes/site_note.py`（`GET/POST /api/site_note/`、`POST /api/site_note/update/`、`POST /api/site_note/delete/`、`POST /api/site_note/batch_add/`）；在资产搜索、任务详情与资产组详情三页统一上线「笔记」列（`SiteNoteCell.vue`）、右侧时间线笔记抽屉（`SiteNoteDrawer.vue`）、`has_note` / `note` 筛选及批量追加弹窗（`BatchSiteNoteModal.vue`），并同步接入单任务/批量 Excel 导出（`export.py`、`task_excel_export.py`）、全链路资产画像抽屉（`ChainDrawer.vue`）及 MCP `get_asset_profile` / `search_assets` 只读返回。
+- **资产搜索四档数据范围筛选与 MCP 多作用域检索**：新增公共范围解析模块 `backend/app/helpers/asset_scope_filter.py`，为全部 13 张 `asset_*` 路由与 `/api/asset_overview/count` 统一接入 `scope_ids`（单次上限 100）与 `group_id`（含 `unassigned` 与空集团零回退短路），并批量补齐 `scope_name` / `group_name`；前端 `AssetSearch.vue` 新增四档数据范围栏（全库 / 全部已纳管资产组 / 按集团 / 指定资产组）与 URL 双向同步、跨组归属列及口径提示，并联动仪表盘已纳管下钻、资产组页集团检索入口及资产组详情 Nuclei 严重级别筛选；同步扩展 MCP `search_assets` 与 `get_attack_surface_summary` 支持 `scope_ids` / `group_id`（同步双副本 `mcp-server/server.py` 与 `frontend/public/mcp/server.py`）。
+- **全站 Fluent 2 明暗视觉升级与企业色板**：收敛默认主题为 Fluent 微软蓝（`#0F6CBD`，深色提亮 `#479EF5`）与 5 组企业预设色板（含历史预设平滑迁移至 `theme.js` v3），重构浅色侧栏与仪表盘总览布局及双模式图表配色，全面收敛各业务视图深色模式对比度与高密度表格溢出；同步升级 `Login.vue` 柔和主题适配、右上角主题/语言切换、智能聚焦、回车跳转、Caps Lock 提示、401 密码回焦、429 `Retry-After` 倒计时与安全站内 `redirect` 回跳。
+- **ARTEX MCP 与资产同步双语接入指南及全站双语截图刷新**：新增 `docs/ARTEX_MCP_GUIDE.md` 与 `docs/ARTEX_MCP_GUIDE_en.md`（覆盖三协议接入、配套技能包导入、`task:dispatch` 双门禁与 `/mcp/scopesentry` 资产同步）；全量刷新双语 `README*.md`、`docs/QUICKSTART*.md` 与 `docs/ARTEX_MCP_GUIDE*.md` 的 Fluent 2 截图（新增深色总览、资产搜索四档范围筛选、站点时间线笔记抽屉、统一调度中心与批量 Excel 导出弹窗 5 张新图，首屏启用 `<picture>` 明暗自适应，清理 4 张冗余旧副本），并升级 `tools/make_social_preview.py` 为 Fluent 蓝系平滑光晕/阴影重绘 `img/social-preview.png`。
+
+### 🛠️ 性能与重构
+- **端口扫描存活探测收敛为 `skip`/`probe` 两档并默认 `-Pn` 直扫**：简化 `portScan.py`、`policy.py`、`domain.py`、`ip.py` 与前端任务/策略表单的主机存活策略，移除易误跳禁 Ping 非标端口主机的 `auto` 档位，默认采用 `skip`（`-Pn` 直扫），扫描稀疏大网段时保留手动切换 `probe`（`-PE -PS`）并新增大网段数量提醒（`targetParse.js`）；`arlupdate.py` 新增幂等迁移 `migrate_host_discovery_auto_to_skip` 将存量活跃策略与调度配置中的 `auto` 平滑迁移为 `skip`（不改写历史任务审计原值）。
+- **CVE 雷达服务端分页、活跃度排序与采集上限扩充**：重构 `github_threat.py` 与 `GithubManage.vue` CVE 漏洞雷达为服务端真分页与按最近 PoC 活跃度（`last_pushed_at`）排序，补充 `today_only` / `asset_matched` 服务端筛选与防乱序请求令牌；`github_threat_monitor.py` 扩充搜索翻页上限（鉴权 5 页 / 匿名 2 页，每页 100 条）、引入 2 小时游标重叠窗口与每 CVE 最多 30 条 PoC 展示 / 500 条去重键上限；`arlupdate.py` 新增 `backfill_cve_last_pushed_at` 与 `github_cve_history` 活跃度复合索引。
+- **资产搜索页与任务 Excel 导出弹窗交互重构**（排版校正致谢：**H0ng**）：`AssetSearch.vue` 收敛顶栏胶囊与 Hero 布局、外置高频高级筛选栏并统一表格语义标签与虚拟滚动渲染；优化 `TaskExcelExportModal.vue` 分组卡片排版结构、工作表计数与跨页任务复核清单交互体验。
+
+### 🐛 问题修复与加固
+- **一键系统更新 Python 3.6 兼容、多槽状态令牌与全链路自愈加固**（排查与修复灵感致谢：**Felix**）：修复 `updater/updater.py` 在 CentOS 7 等 Python 3.6 宿主机上的标准库/语法不兼容问题（避免 3.7+ 语法与 `ThreadingHTTPServer` 缺失），并在 `.github/workflows/release-images.yml` `arl-web` 推送前冒烟门禁与 `start-prod.sh` 重启前预检中强制执行 Python 3.6 AST 与导入校验；`updater_token.py` 升级为带文件锁的 16 槽位并发状态令牌池，缓解多标签页并发查询互相覆写令牌引发的鉴权失效；`updater.py` 与 `start-prod.sh` 补齐 `DEPLOY_LOCK_FILE` 互斥锁（部署在途返回 HTTP 409 `deploy_in_progress`）、前端容器未重建时的 Nginx 热重载校验及 `SystemUpdatePanel.vue` 状态机/三语文案加固。
+- **跨资产组隔离级联删除与整型范围查询修复**：加固 `asset_cascade_service.py` 在跨资产组多选删除时按每条记录真实 `scope_id` 隔离执行级联清理，规避跨组越界删除；修复 `ARLResource` 同时传入整型 `__gt` 与 `__lt` 条件时后者覆盖前者的问题，并为 `asset_url` 补齐 `content_length` 区间过滤参数。
+- **CVE 雷达推送送达标记修正与前端全量单测对齐**：`push.py` 的 `unified_push` 改为返回真实投递布尔结果，`github_threat_monitor.py` 仅在至少一个渠道实际送达时才标记 `push_sent=True`（并在 72 小时重试窗口内允许失败补推）；同步补齐 5 份历史前端 VM 测试夹具，全量 273 项前端单测与 90 项变更相关后端单测全部通过。
+
+### 🛡️ 安全与配置
+- **一键更新接口请求体上限与超时防护**：`updater/updater.py` 为 HTTP 请求套接字增加 `15s` 超时与 `64 KB` JSON 请求体上限防护，并在双语 `docs/API_GUIDE*.md` 中同步记录 `deploy_in_progress` 冲突码、站点笔记路由、多作用域参数与 `host_discovery_mode` 两档语义。
+- **持久化卷与存量数据向下兼容**：`docker-compose.prod.yml`、`Dockerfile.prod` 与既有持久化卷名称/挂载路径保持不变；新增 `site_note` 集合索引、`backfill_cve_last_pushed_at` 与 `migrate_host_discovery_auto_to_skip` 均具备幂等容错机制；同步在双语 `README*.md` 致谢区归档社区贡献者与赞助者头像并完成全量敏感信息扫描校验。
+
+---
+
 ## [v1.5.4] - 2026-12-09
 
 ### 🚀 新增功能
