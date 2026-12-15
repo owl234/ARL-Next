@@ -193,5 +193,5 @@ test('App.vue sets --arl-text-secondary once without overwriting it later', () =
   const source = fs.readFileSync(new URL('../src/App.vue', import.meta.url), 'utf8');
   const matches = source.match(/--arl-text-secondary/g) || [];
   assert.equal(matches.length, 1);
-  assert.ok(source.includes("root.style.setProperty('--arl-text-secondary', isDark ? 'rgba(255, 255, 255, 0.65)' : '#64748b');"));
+  assert.ok(source.includes("root.style.setProperty('--arl-text-secondary', isDark ? '#ADADAD' : '#616161');"));
 });

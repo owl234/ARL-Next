@@ -1,13 +1,43 @@
 <template>
   <a-layout :style="{ height: '100vh', background: 'transparent' }">
-    <a-layout-sider v-model:collapsed="collapsed" collapsible :trigger="null" :width="locale !== 'zh-CN' ? 240 : 170" :style="{ background: hasBgImage ? (isUIHidden ? 'transparent' : 'rgba(0, 0, 0, 0.68)') : '#000000', borderRight: isUIHidden ? 'none' : (isDarkMode ? '1px solid #262626' : 'none'), transition: 'all 0.5s' }">
-      <div class="logo-container" @click="toggleUI" :title="t('layout.toggleInterface')" style="height: 64px; display: flex; align-items: center; justify-content: center; cursor: pointer; z-index: 999; position: relative;" :style="{ background: hasBgImage ? 'transparent' : '#000000', borderBottom: isDarkMode ? '1px solid #262626' : 'none' }">
-        <DeploymentUnitOutlined class="logo-icon" :style="{ color: 'var(--arl-theme-color)', fontSize: '20px' }" />
-        <span class="logo-text" v-show="!collapsed" style="color: #f1f5f9; font-size: 16px; margin-left: 8px; font-weight: 500;">ARL-Next</span>
+    <a-layout-sider
+      v-model:collapsed="collapsed"
+      collapsible
+      :trigger="null"
+      :width="locale !== 'zh-CN' ? 240 : 186"
+      :class="['arl-fluent-sider', { 'is-light-sider': !isDarkMode && !hasBgImage }]"
+      :style="{
+        background: hasBgImage ? (isUIHidden ? 'transparent' : 'rgba(26, 26, 26, 0.78)') : (isDarkMode ? '#1A1A1A' : '#F3F2F1'),
+        borderRight: isUIHidden ? 'none' : (isDarkMode ? '1px solid #2E2E2E' : '1px solid #E6E6E6'),
+        transition: 'all 0.3s'
+      }"
+    >
+      <div
+        class="logo-container"
+        @click="toggleUI"
+        :title="t('layout.toggleInterface')"
+        style="height: 60px; display: flex; align-items: center; justify-content: center; cursor: pointer; z-index: 999; position: relative;"
+        :style="{
+          background: hasBgImage ? 'transparent' : (isDarkMode ? '#1A1A1A' : '#F3F2F1'),
+          borderBottom: isDarkMode ? '1px solid #2E2E2E' : (hasBgImage ? 'none' : '1px solid #E6E6E6')
+        }"
+      >
+        <DeploymentUnitOutlined class="logo-icon" :style="{ color: 'var(--arl-theme-text, var(--arl-theme-color))', fontSize: '20px' }" />
+        <span
+          class="logo-text"
+          v-show="!collapsed"
+          :style="{ color: (isDarkMode || hasBgImage) ? '#F5F5F5' : '#242424', fontSize: '15px', marginLeft: '8px', fontWeight: 600, letterSpacing: '0.2px' }"
+        >ARL-Next</span>
       </div>
 
       <div ref="sidebarMenuWrapperRef" class="sidebar-menu-wrapper" :style="{ opacity: isUIHidden ? 0 : 1, pointerEvents: isUIHidden ? 'none' : 'auto', transition: 'opacity 0.5s' }">
-        <a-menu v-model:selectedKeys="selectedKeys" theme="dark" mode="inline" @click="handleMenuClick">
+        <a-menu
+          v-model:selectedKeys="selectedKeys"
+          :theme="(isDarkMode || hasBgImage) ? 'dark' : 'light'"
+          mode="inline"
+          class="arl-fluent-sider-menu"
+          @click="handleMenuClick"
+        >
           <a-menu-item
             v-for="item in menuItems"
             :key="item.key"
@@ -36,7 +66,7 @@
     </a-layout-sider>
 
     <a-layout :style="{ background: 'transparent', opacity: isUIHidden ? 0 : 1, pointerEvents: isUIHidden ? 'none' : 'auto', transition: 'opacity 0.5s', overflow: 'hidden' }">
-      <a-layout-header class="arl-header" :class="{ 'page-wide-text': locale !== 'zh-CN' }" :style="{ background: isDarkMode ? 'rgba(17, 17, 17, 0.85)' : 'rgba(255, 255, 255, 0.82)', borderBottom: '1px solid ' + (isDarkMode ? '#333333' : '#e2e8f0') }">
+      <a-layout-header class="arl-header" :class="{ 'page-wide-text': locale !== 'zh-CN' }" :style="{ background: isDarkMode ? (hasBgImage ? 'rgba(36, 36, 36, 0.88)' : '#242424') : (hasBgImage ? 'rgba(255, 255, 255, 0.88)' : '#FFFFFF'), borderBottom: '1px solid ' + (isDarkMode ? '#333333' : '#E6E6E6') }">
         <div class="header-left-group">
           <span class="trigger" @click="() => (collapsed = !collapsed)" style="font-size: 18px; cursor: pointer; flex-shrink: 0;">
             <menu-unfold-outlined v-if="collapsed" /><menu-fold-outlined v-else />
@@ -55,20 +85,20 @@
             </span>
             <template #overlay>
               <a-menu @click="handleThemeChange">
-                <a-menu-item key="#00bcd4">
-                  <span class="theme-swatch theme-cyan"></span>{{ t('layout.cyan') }}
-                </a-menu-item>
-                <a-menu-item key="#1890ff">
+                <a-menu-item key="#0F6CBD">
                   <span class="theme-swatch theme-blue"></span>{{ t('layout.blue') }}
                 </a-menu-item>
-                <a-menu-item key="#52c41a">
+                <a-menu-item key="#038387">
+                  <span class="theme-swatch theme-cyan"></span>{{ t('layout.cyan') }}
+                </a-menu-item>
+                <a-menu-item key="#107C10">
                   <span class="theme-swatch theme-green"></span>{{ t('layout.green') }}
                 </a-menu-item>
-                <a-menu-item key="#fa541c">
+                <a-menu-item key="#CA5010">
                   <span class="theme-swatch theme-orange"></span>{{ t('layout.orange') }}
                 </a-menu-item>
-                <a-menu-item key="#eb2f96">
-                  <span class="theme-swatch theme-pink"></span>{{ t('layout.pink') }}
+                <a-menu-item key="#5B5FC7">
+                  <span class="theme-swatch theme-iris"></span>{{ t('layout.iris') }}
                 </a-menu-item>
               </a-menu>
             </template>
@@ -96,7 +126,7 @@
           
           <a-dropdown>
             <span class="header-text-action header-user-settings" :title="t('layout.userSettings')">
-              <a-avatar style="background-color: #87d068; margin-right: 8px;" size="small"><template #icon><UserOutlined /></template></a-avatar>
+              <a-avatar class="header-user-avatar" size="small"><template #icon><UserOutlined /></template></a-avatar>
               <span>{{ currentUsername }}</span>
               <DownOutlined style="font-size: 10px; margin-left: 6px; opacity: 0.7;" />
             </span>
@@ -313,8 +343,14 @@ import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 // 引入 request (根据你的实际路径调整)
 import request from '@/utils/request';
-// 引入主题提取工具和 IndexedDB
-import { extractDominantColor, processImageToBase64, dbHelper } from '@/utils/theme';
+// 引入主题提取工具、企业色板版本常量与 IndexedDB
+import {
+  extractDominantColor,
+  processImageToBase64,
+  dbHelper,
+  THEME_PALETTE_VERSION_KEY,
+  CURRENT_THEME_PALETTE_VERSION,
+} from '@/utils/theme';
 // 引入 Ant Design 的消息提示与模态框
 import { message, Modal } from 'ant-design-vue';
 import SupportAuthorPopover from '@/components/SupportAuthorPopover.vue';
@@ -542,6 +578,7 @@ const toggleDarkMode = (checked) => {
 const handleThemeChange = async (e) => {
   const color = e.key;
   localStorage.setItem('themeColor', color);
+  localStorage.setItem(THEME_PALETTE_VERSION_KEY, CURRENT_THEME_PALETTE_VERSION);
   await dbHelper.remove('bgImage'); // 恢复纯色主题时移除背景图片
   hasBgImage.value = false;
   window.dispatchEvent(new CustomEvent('theme-changed', { detail: color }));
@@ -561,6 +598,7 @@ const handleUploadBackground = async (file) => {
     const color = await extractDominantColor(base64);
     
     localStorage.setItem('themeColor', color);
+    localStorage.setItem(THEME_PALETTE_VERSION_KEY, CURRENT_THEME_PALETTE_VERSION);
     await dbHelper.set('bgImage', base64);
     
     window.dispatchEvent(new CustomEvent('theme-changed', { detail: color }));
@@ -1091,10 +1129,10 @@ const executeToggleBasicAuth = async (checked, username = null, password = null)
   justify-content: space-between;
   align-items: center;
   gap: 8px 16px;
-  min-height: 64px;
+  min-height: 60px;
   height: auto;
   line-height: normal;
-  padding: 10px 20px;
+  padding: 8px 20px;
   position: relative;
   z-index: 10;
   backdrop-filter: blur(12px);
@@ -1145,12 +1183,20 @@ const executeToggleBasicAuth = async (checked, username = null, password = null)
   height: 12px;
   border-radius: 50%;
   margin-right: 8px;
+  vertical-align: middle;
 }
-.theme-cyan { background: #00bcd4; }
-.theme-blue { background: #1890ff; }
-.theme-green { background: #52c41a; }
-.theme-orange { background: #fa541c; }
-.theme-pink { background: #eb2f96; }
+.theme-blue { background: #0F6CBD; }
+.theme-cyan { background: #038387; }
+.theme-green { background: #107C10; }
+.theme-orange { background: #CA5010; }
+.theme-iris { background: #5B5FC7; }
+
+.header-user-avatar {
+  background-color: var(--arl-theme-soft-bg) !important;
+  color: var(--arl-theme-text, var(--arl-theme-color)) !important;
+  border: 1px solid var(--arl-theme-soft-border) !important;
+  margin-right: 8px;
+}
 
 .header-language-switcher,
 .header-switch,
@@ -1238,16 +1284,84 @@ const executeToggleBasicAuth = async (checked, username = null, password = null)
   box-shadow: 0 10px 32px rgba(0, 0, 0, 0.22) !important;
 }
 body.dark-mode .support-author-popover-overlay .ant-popover-inner {
-  background: rgba(15, 23, 42, 0.96) !important;
-  border: 1px solid #333333 !important;
+  background: rgba(41, 41, 41, 0.96) !important;
+  border: 1px solid #3D3D3D !important;
   backdrop-filter: blur(16px) !important;
 }
 
-/* 侧边栏菜单拖拽重排与自适应动效 */
+/* 侧边栏菜单：Fluent 2 导航样式与拖拽重排 */
 .sidebar-menu-wrapper {
   overflow-y: auto;
   overflow-x: hidden;
-  max-height: calc(100vh - 64px);
+  max-height: calc(100vh - 60px);
+  padding: 6px 0;
+}
+
+.arl-fluent-sider-menu {
+  background: transparent !important;
+  border-inline-end: none !important;
+}
+
+.arl-fluent-sider.is-light-sider :deep(.ant-menu-light) {
+  background: transparent !important;
+  color: #242424;
+}
+
+.arl-fluent-sider.is-light-sider :deep(.ant-menu-light .ant-menu-item) {
+  margin: 2px 8px !important;
+  width: calc(100% - 16px) !important;
+  border-radius: 6px !important;
+  color: #424242;
+}
+
+.arl-fluent-sider.is-light-sider :deep(.ant-menu-light .ant-menu-item:hover:not(.ant-menu-item-selected)) {
+  background: rgba(0, 0, 0, 0.045) !important;
+  color: #242424 !important;
+}
+
+.arl-fluent-sider.is-light-sider :deep(.ant-menu-light .ant-menu-item-selected) {
+  background: #FFFFFF !important;
+  color: var(--arl-theme-color) !important;
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+
+.arl-fluent-sider.is-light-sider :deep(.ant-menu-light .ant-menu-item-selected::before),
+.arl-fluent-sider :deep(.ant-menu-dark .ant-menu-item-selected::before) {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 8px;
+  bottom: 8px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--arl-theme-text, var(--arl-theme-color));
+}
+
+.arl-fluent-sider :deep(.ant-menu-dark .ant-menu-item) {
+  margin: 2px 8px !important;
+  width: calc(100% - 16px) !important;
+  border-radius: 6px !important;
+  color: #CCCCCC;
+}
+
+.arl-fluent-sider :deep(.ant-menu-dark .ant-menu-item:hover:not(.ant-menu-item-selected)) {
+  background: rgba(255, 255, 255, 0.06) !important;
+  color: #FFFFFF !important;
+}
+
+.arl-fluent-sider :deep(.ant-menu-dark .ant-menu-item-selected) {
+  background: #2E2E2E !important;
+  color: #FFFFFF !important;
+  font-weight: 600;
+}
+
+.arl-fluent-sider.is-light-sider .sidebar-menu-drag-handle {
+  color: rgba(0, 0, 0, 0.35);
+}
+
+.arl-fluent-sider.is-light-sider .sidebar-menu-drag-handle:hover {
+  background: rgba(0, 0, 0, 0.06);
 }
 
 .sidebar-menu-wrapper::-webkit-scrollbar {
@@ -1255,7 +1369,7 @@ body.dark-mode .support-author-popover-overlay .ant-popover-inner {
 }
 
 .sidebar-menu-wrapper::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.15);
+  background: rgba(128, 128, 128, 0.25);
   border-radius: 2px;
 }
 
@@ -1320,8 +1434,8 @@ body.dark-mode .support-author-popover-overlay .ant-popover-inner {
 /* Sortable 正在被拖动的元素浮动预览状态 (Drag Class) */
 .sidebar-menu-active {
   opacity: 0.96 !important;
-  background: #1f1f1f !important;
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.35), 0 0 0 1px var(--arl-theme-color) !important;
+  background: var(--arl-bg-card) !important;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.18), 0 0 0 1px var(--arl-theme-color) !important;
   border-radius: 6px !important;
   transform: scale(1.02);
   z-index: 1000 !important;

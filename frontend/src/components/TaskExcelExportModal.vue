@@ -2,8 +2,9 @@
   <a-modal
     :open="open"
     :title="taskText('tasks.excelExportModalTitle')"
-    width="620px"
-    wrapClassName="arl-theme-modal"
+    width="640px"
+    centered
+    wrapClassName="arl-theme-modal excel-export-modal-wrap"
     rootClassName="arl-theme-modal"
     :confirmLoading="exporting"
     :okText="taskText('tasks.excelExportConfirmBtn')"
@@ -20,7 +21,7 @@
         v-if="isOverTaskLimit"
         type="error"
         show-icon
-        style="margin-bottom: 12px;"
+        class="export-alert"
         :message="taskText('tasks.excelExportTooManyTasks', { max: MAX_EXCEL_EXPORT_TASKS, count: tasks.length })"
       />
 
@@ -29,17 +30,40 @@
         v-if="activeTaskCount > 0"
         type="warning"
         show-icon
-        style="margin-bottom: 12px;"
+        class="export-alert"
         :message="taskText('tasks.excelExportActiveTasksNotice', { count: activeTaskCount })"
       />
 
-      <!-- 3. 待导出任务复核清单（支持跨页勾选复核与折叠展开） -->
-      <div class="export-section-box">
-        <div class="export-summary-line">
-          {{ taskText('tasks.excelExportSelectedSummary', { count: tasks.length }) }}
+      <!-- 3. 待导出任务复核卡片（单/多任务自适应，支持跨页复核与展开收起） -->
+      <div class="export-card">
+        <div class="export-card-header">
+          <div class="export-card-heading">
+            <span class="export-card-title">{{ taskText('tasks.excelExportTaskListHeading') }}</span>
+            <span class="export-count-pill">{{ tasks.length }}</span>
+          </div>
+          <span class="export-format-meta">{{ taskText('tasks.excelExportWorkbookFormatHint') }}</span>
         </div>
-        <div class="export-task-list-box">
-          <div class="export-list-heading">{{ taskText('tasks.excelExportTaskListHeading') }}</div>
+
+        <div v-if="crossPageCount > 0" class="export-cross-page-bar">
+          <a-tag color="warning" class="export-cross-page-tag">
+            {{ taskText('tasks.includesCountSelectionsRetainedFromOtherPages', { count: crossPageCount }) }}
+          </a-tag>
+        </div>
+
+        <!-- 单任务紧凑条带 -->
+        <div v-if="tasks.length === 1" class="export-single-task-row">
+          <span class="export-task-label">{{ tasks[0].label }}</span>
+          <a-tag
+            v-if="tasks[0].status && isActiveTaskStatus(tasks[0].status)"
+            color="processing"
+            class="export-task-status-tag"
+          >
+            {{ formatTaskStatus(tasks[0].status) }}
+          </a-tag>
+        </div>
+
+        <!-- 多任务首行对齐可滚动清单 -->
+        <div v-else-if="tasks.length > 1" class="export-task-list-shell">
           <div class="export-task-items">
             <div v-for="(item, idx) in visibleTasks" :key="item.id || idx" class="export-task-item">
               <span class="export-task-idx">{{ idx + 1 }}.</span>
@@ -54,54 +78,127 @@
             </div>
           </div>
           <div v-if="hasOverflowTasks" class="export-list-toggle">
-            <a href="javascript:void(0)" @click.prevent="tasksExpanded = !tasksExpanded">
+            <a-button
+              type="link"
+              size="small"
+              class="export-toggle-btn"
+              @click="tasksExpanded = !tasksExpanded"
+            >
               {{ tasksExpanded ? taskText('assets.collapseList') : taskText('assets.expandAllCount', { count: tasks.length }) }}
-            </a>
+            </a-button>
           </div>
-          <div v-if="crossPageCount > 0" class="export-cross-page-note">
-            {{ taskText('tasks.includesCountSelectionsRetainedFromOtherPages', { count: crossPageCount }) }}
-          </div>
+        </div>
+
+        <!-- 空任务兜底提示 -->
+        <div v-else class="export-empty-hint">
+          {{ taskText('tasks.selectTasksToExportFirst') }}
         </div>
       </div>
 
-      <!-- 4. 工作表维度选择区 -->
-      <div class="export-section-box">
-        <div class="export-section-header">
-          <span class="export-section-title">{{ taskText('tasks.excelExportSheetsLabel') }}</span>
+      <!-- 4. 工作表维度选择卡片（3 列等宽可勾选轻卡片网格） -->
+      <div class="export-card">
+        <div class="export-card-header">
+          <div class="export-card-heading">
+            <span class="export-card-title">{{ taskText('tasks.excelExportSheetsLabel') }}</span>
+            <span class="export-count-pill" :class="{ 'is-empty': isNoSheetsSelected }">
+              {{ selectedSheets.length }} / {{ ALL_EXCEL_SHEETS.length }}
+            </span>
+          </div>
           <div class="export-quick-actions">
-            <a-button type="link" size="small" @click="selectAllSheets">{{ taskText('tasks.excelExportSelectAll') }}</a-button>
-            <a-button type="link" size="small" @click="resetDefaultSheets">{{ taskText('tasks.excelExportResetDefault') }}</a-button>
-            <a-button type="link" size="small" @click="clearSheets">{{ taskText('tasks.excelExportClearSheets') }}</a-button>
+            <a-button
+              type="link"
+              size="small"
+              class="export-quick-btn"
+              :disabled="exporting || isAllSheetsSelected"
+              @click="selectAllSheets"
+            >
+              {{ taskText('tasks.excelExportSelectAll') }}
+            </a-button>
+            <span class="export-action-sep" aria-hidden="true"></span>
+            <a-button
+              type="link"
+              size="small"
+              class="export-quick-btn"
+              :disabled="exporting || isDefaultSheetsSelected"
+              @click="resetDefaultSheets"
+            >
+              {{ taskText('tasks.excelExportResetDefault') }}
+            </a-button>
+            <span class="export-action-sep" aria-hidden="true"></span>
+            <a-button
+              type="link"
+              size="small"
+              class="export-quick-btn"
+              :disabled="exporting || isNoSheetsSelected"
+              @click="clearSheets"
+            >
+              {{ taskText('tasks.excelExportClearSheets') }}
+            </a-button>
           </div>
         </div>
 
-        <a-checkbox-group v-model:value="selectedSheets" style="width: 100%;">
-          <div class="sheet-group-label">{{ taskText('tasks.excelExportCoreGroupTitle') }}</div>
-          <a-row :gutter="[8, 8]" style="margin-bottom: 12px;">
-            <a-col :xs="12" :sm="8" v-for="item in defaultSheetOptions" :key="item.key">
-              <a-checkbox :value="item.key">{{ taskText(item.i18nKey) }}</a-checkbox>
-            </a-col>
-          </a-row>
+        <div class="sheet-group">
+          <div class="sheet-group-header">
+            <span class="sheet-group-label">{{ taskText('tasks.excelExportCoreGroupTitle') }}</span>
+            <span class="sheet-group-count">{{ selectedCoreCount }} / {{ defaultSheetOptions.length }}</span>
+          </div>
+          <div class="sheet-grid">
+            <a-checkbox
+              v-for="item in defaultSheetOptions"
+              :key="item.key"
+              class="sheet-option-tile"
+              :class="{ 'is-selected': selectedSheetSet.has(item.key), 'is-disabled': exporting }"
+              :checked="selectedSheetSet.has(item.key)"
+              :disabled="exporting"
+              @change="(e) => toggleSheet(item.key, e.target.checked)"
+            >
+              <span class="sheet-option-label" :title="taskText(item.i18nKey)">
+                {{ taskText(item.i18nKey) }}
+              </span>
+            </a-checkbox>
+          </div>
+        </div>
 
-          <div class="sheet-group-label">{{ taskText('tasks.excelExportExtendedGroupTitle') }}</div>
-          <a-row :gutter="[8, 8]">
-            <a-col :xs="12" :sm="8" v-for="item in extendedSheetOptions" :key="item.key">
-              <a-checkbox :value="item.key">{{ taskText(item.i18nKey) }}</a-checkbox>
-            </a-col>
-          </a-row>
-        </a-checkbox-group>
+        <div class="sheet-group-divider"></div>
+
+        <div class="sheet-group">
+          <div class="sheet-group-header">
+            <span class="sheet-group-label">{{ taskText('tasks.excelExportExtendedGroupTitle') }}</span>
+            <span class="sheet-group-count">{{ selectedExtendedCount }} / {{ extendedSheetOptions.length }}</span>
+          </div>
+          <div class="sheet-grid">
+            <a-checkbox
+              v-for="item in extendedSheetOptions"
+              :key="item.key"
+              class="sheet-option-tile"
+              :class="{ 'is-selected': selectedSheetSet.has(item.key), 'is-disabled': exporting }"
+              :checked="selectedSheetSet.has(item.key)"
+              :disabled="exporting"
+              @change="(e) => toggleSheet(item.key, e.target.checked)"
+            >
+              <span class="sheet-option-label" :title="taskText(item.i18nKey)">
+                {{ taskText(item.i18nKey) }}
+              </span>
+            </a-checkbox>
+          </div>
+        </div>
 
         <div class="export-hint-caption">
           {{ taskText('tasks.excelExportEmptyAndCapHint', { maxRows: MAX_EXCEL_ROWS_PER_SHEET }) }}
         </div>
       </div>
 
-      <!-- 5. 跨任务资产去重开关 -->
-      <div class="export-dedup-box">
-        <a-checkbox v-model:checked="deduplicate">
-          <span class="dedup-label">{{ taskText('tasks.excelExportDeduplicateLabel') }}</span>
-        </a-checkbox>
-        <div class="dedup-hint">{{ taskText('tasks.excelExportDeduplicateHint') }}</div>
+      <!-- 5. 跨任务资产去重开关卡片（左说明右开关） -->
+      <div class="export-card export-dedup-card">
+        <div class="export-dedup-content">
+          <div class="export-dedup-title">{{ taskText('tasks.excelExportDeduplicateLabel') }}</div>
+          <div class="export-dedup-hint">{{ taskText('tasks.excelExportDeduplicateHint') }}</div>
+        </div>
+        <a-switch
+          v-model:checked="deduplicate"
+          :disabled="exporting"
+          class="export-dedup-switch"
+        />
       </div>
     </div>
   </a-modal>
@@ -146,6 +243,20 @@ const deduplicate = ref(true);
 const defaultSheetOptions = EXCEL_SHEET_OPTIONS.filter((item) => item.group === 'default');
 const extendedSheetOptions = EXCEL_SHEET_OPTIONS.filter((item) => item.group === 'extended');
 
+const selectedSheetSet = computed(() => new Set(selectedSheets.value));
+const selectedCoreCount = computed(() => (
+  defaultSheetOptions.filter((item) => selectedSheetSet.value.has(item.key)).length
+));
+const selectedExtendedCount = computed(() => (
+  extendedSheetOptions.filter((item) => selectedSheetSet.value.has(item.key)).length
+));
+const isAllSheetsSelected = computed(() => selectedSheets.value.length === ALL_EXCEL_SHEETS.length);
+const isNoSheetsSelected = computed(() => selectedSheets.value.length === 0);
+const isDefaultSheetsSelected = computed(() => (
+  selectedSheets.value.length === DEFAULT_EXCEL_SHEETS.length
+  && DEFAULT_EXCEL_SHEETS.every((key) => selectedSheetSet.value.has(key))
+));
+
 const isOverTaskLimit = computed(() => props.tasks.length > MAX_EXCEL_EXPORT_TASKS);
 const activeTaskCount = computed(() => props.tasks.filter((item) => isActiveTaskStatus(item?.status)).length);
 const hasOverflowTasks = computed(() => props.tasks.length > PREVIEW_LIMIT);
@@ -166,6 +277,16 @@ watch(() => props.open, (isOpen) => {
     tasksExpanded.value = false;
   }
 });
+
+const toggleSheet = (key, checked) => {
+  const next = new Set(selectedSheets.value);
+  if (checked) {
+    next.add(key);
+  } else {
+    next.delete(key);
+  }
+  selectedSheets.value = ALL_EXCEL_SHEETS.filter((sheetKey) => next.has(sheetKey));
+};
 
 const selectAllSheets = () => {
   selectedSheets.value = [...ALL_EXCEL_SHEETS];
@@ -286,125 +407,331 @@ const handleConfirmExport = async () => {
 
 <style scoped>
 .excel-export-modal-body {
-  padding-top: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 2px;
+  max-height: calc(100vh - 180px);
+  overflow-y: auto;
 }
 
-.export-section-box {
-  margin-bottom: 14px;
+.excel-export-modal-body :deep(.export-alert) {
+  border-radius: 8px;
 }
 
-.export-summary-line {
-  font-size: 13px;
-  color: var(--arl-text-color);
+.export-card {
+  background: var(--arl-bg-light);
+  border: 1px solid var(--arl-border-color);
+  border-radius: 8px;
+  padding: 10px 14px;
+}
+
+.export-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
   margin-bottom: 8px;
 }
 
-.export-task-list-box {
-  background: var(--arl-bg-light);
-  border: 1px solid var(--arl-border-color);
-  border-radius: 6px;
-  padding: 8px 10px;
-  font-size: 12px;
+.export-card-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
 }
 
-.export-list-heading {
-  font-weight: 500;
-  margin-bottom: 6px;
+.export-card-title {
+  font-size: 13px;
+  font-weight: 600;
   color: var(--arl-text-color);
-  opacity: 0.9;
+  line-height: 1.4;
+}
+
+.export-count-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 7px;
+  height: 20px;
+  border-radius: 10px;
+  font-family: var(--arl-font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--arl-theme-color);
+  background: var(--arl-theme-soft-bg);
+  border: 1px solid var(--arl-theme-soft-border);
+  line-height: 1;
+}
+
+.export-count-pill.is-empty {
+  color: var(--arl-text-secondary);
+  background: var(--arl-bg-hover);
+  border-color: var(--arl-border-color);
+}
+
+.export-format-meta {
+  font-size: 12px;
+  color: var(--arl-text-secondary);
+  line-height: 1.4;
+}
+
+.export-cross-page-bar {
+  margin-bottom: 8px;
+}
+
+.export-cross-page-bar :deep(.export-cross-page-tag) {
+  margin: 0;
+  white-space: normal;
+  line-height: 1.5;
+  padding: 2px 8px;
+}
+
+.export-single-task-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--arl-bg-card);
+  border: 1px solid var(--arl-border-color);
+}
+
+.export-task-list-shell {
+  border-radius: 6px;
+  background: var(--arl-bg-card);
+  border: 1px solid var(--arl-border-color);
+  overflow: hidden;
 }
 
 .export-task-items {
-  max-height: 150px;
+  max-height: 136px;
   overflow-y: auto;
-  line-height: 1.65;
+  padding: 4px 0;
 }
 
 .export-task-item {
   display: flex;
-  align-items: center;
-  gap: 6px;
-  word-break: break-all;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 5px 10px;
+  transition: background-color 0.15s ease;
+}
+
+.export-task-item:hover {
+  background: var(--arl-bg-hover);
 }
 
 .export-task-idx {
+  min-width: 22px;
+  text-align: right;
   color: var(--arl-text-secondary);
+  font-family: var(--arl-font-mono);
+  font-size: 12px;
+  line-height: 1.55;
   flex-shrink: 0;
 }
 
 .export-task-label {
+  flex: 1;
+  min-width: 0;
   color: var(--arl-text-color);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: var(--arl-font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
-.export-task-status-tag {
-  margin: 0;
+.export-card :deep(.export-task-status-tag) {
+  margin: 1px 0 0;
   font-size: 11px;
   line-height: 16px;
-  padding: 0 5px;
+  padding: 0 6px;
   flex-shrink: 0;
 }
 
 .export-list-toggle {
-  margin-top: 6px;
-  padding-top: 6px;
+  padding: 4px 10px;
   border-top: 1px dashed var(--arl-border-color);
-}
-
-.export-cross-page-note {
-  margin-top: 6px;
-  color: #d48806;
-}
-
-.export-section-header {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 8px;
+  justify-content: center;
 }
 
-.export-section-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--arl-text-color);
+.export-list-toggle :deep(.export-toggle-btn) {
+  padding: 0 4px;
+  height: auto;
+  font-size: 12px;
+}
+
+.export-empty-hint {
+  font-size: 12px;
+  color: var(--arl-text-secondary);
+  padding: 6px 2px;
 }
 
 .export-quick-actions {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
+}
+
+.export-quick-actions :deep(.export-quick-btn) {
+  padding: 0 4px;
+  height: 22px;
+  line-height: 22px;
+  font-size: 12px;
+}
+
+.export-action-sep {
+  width: 1px;
+  height: 11px;
+  background: var(--arl-border-color);
+  flex-shrink: 0;
+}
+
+.sheet-group-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
 }
 
 .sheet-group-label {
   font-size: 12px;
+  font-weight: 500;
   color: var(--arl-text-secondary);
-  margin-bottom: 6px;
+  line-height: 1.4;
+}
+
+.sheet-group-count {
+  font-family: var(--arl-font-mono);
+  font-size: 11px;
+  color: var(--arl-text-secondary);
+  flex-shrink: 0;
+}
+
+.sheet-group-divider {
+  border-top: 1px dashed var(--arl-border-color);
+  margin: 12px 0 10px;
+}
+
+.sheet-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.sheet-grid :deep(.sheet-option-tile) {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 7px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--arl-border-color);
+  background: var(--arl-bg-card);
+  box-sizing: border-box;
+  user-select: none;
+  transition: border-color 0.2s ease, background-color 0.2s ease;
+}
+
+.sheet-grid :deep(.sheet-option-tile::after) {
+  display: none;
+}
+
+.sheet-grid :deep(.sheet-option-tile:not(.is-disabled):hover) {
+  border-color: var(--arl-theme-soft-border);
+}
+
+.sheet-grid :deep(.sheet-option-tile.is-selected) {
+  background: var(--arl-theme-soft-bg);
+  border-color: var(--arl-theme-soft-border);
+}
+
+.sheet-grid :deep(.sheet-option-tile .ant-checkbox) {
+  top: 0;
+  flex-shrink: 0;
+}
+
+.sheet-grid :deep(.sheet-option-tile .ant-checkbox + span) {
+  flex: 1;
+  min-width: 0;
+  padding-inline-start: 8px;
+  padding-inline-end: 0;
+  display: flex;
+  align-items: center;
+}
+
+.sheet-option-label {
+  display: block;
+  width: 100%;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--arl-text-color);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sheet-grid :deep(.sheet-option-tile.is-selected .sheet-option-label) {
+  font-weight: 500;
 }
 
 .export-hint-caption {
-  margin-top: 10px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--arl-border-color);
   font-size: 12px;
   color: var(--arl-text-secondary);
-  line-height: 1.5;
+  line-height: 1.55;
 }
 
-.export-dedup-box {
-  padding: 10px 12px;
-  background: var(--arl-bg-light);
-  border: 1px solid var(--arl-border-color);
-  border-radius: 6px;
+.export-dedup-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
 }
 
-.dedup-label {
-  font-weight: 500;
+.export-dedup-content {
+  flex: 1;
+  min-width: 0;
+}
+
+.export-dedup-title {
+  font-size: 13px;
+  font-weight: 600;
   color: var(--arl-text-color);
+  line-height: 1.45;
 }
 
-.dedup-hint {
+.export-dedup-hint {
   margin-top: 4px;
-  padding-left: 24px;
   font-size: 12px;
   color: var(--arl-text-secondary);
-  line-height: 1.5;
+  line-height: 1.55;
+}
+
+.export-dedup-card :deep(.export-dedup-switch) {
+  flex-shrink: 0;
+}
+
+@media (max-width: 560px) {
+  .sheet-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+</style>
+
+<style>
+body.dark-mode .excel-export-modal-wrap .export-single-task-row,
+body.dark-mode .excel-export-modal-wrap .export-task-list-shell,
+body.dark-mode .excel-export-modal-wrap .sheet-grid .sheet-option-tile:not(.is-selected) {
+  background: var(--arl-bg-subcard);
 }
 </style>

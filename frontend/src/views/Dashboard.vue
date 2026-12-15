@@ -1,63 +1,124 @@
 <template>
   <div class="dashboard-container" :class="{ 'page-wide-text': pageLocale !== 'zh-CN' }">
-    <!-- Row 1: 4 组安全态势感知核心大卡 (Security Posture Priority Cards) -->
+    <!-- 顶部 Microsoft Defender EASM 风格 Command Bar -->
+    <div class="dashboard-meta-bar">
+      <div class="meta-bar-left">
+        <span class="meta-subtitle">{{ pageText('pages.dashboardOverviewSubtitle') }}</span>
+        <span
+          class="meta-status-pill"
+          :class="{
+            'is-active': (sysInfo.tasks?.running || 0) > 0,
+            'is-queued': !(sysInfo.tasks?.running || 0) && (sysInfo.tasks?.waiting || 0) > 0,
+            'is-healthy': !(sysInfo.tasks?.running || 0) && !(sysInfo.tasks?.waiting || 0),
+          }"
+        >
+          <span
+            class="status-dot-sm"
+            :class="{
+              'is-running pulse-subtle': (sysInfo.tasks?.running || 0) > 0,
+              'is-waiting': !(sysInfo.tasks?.running || 0) && (sysInfo.tasks?.waiting || 0) > 0,
+              'is-ok': !(sysInfo.tasks?.running || 0) && !(sysInfo.tasks?.waiting || 0),
+            }"
+          ></span>
+          <template v-if="(sysInfo.tasks?.running || 0) > 0">
+            {{ pageText('pages.activeTasksSummary', { count: sysInfo.tasks.running }) }}
+          </template>
+          <template v-else-if="(sysInfo.tasks?.waiting || 0) > 0">
+            {{ pageText('pages.queuedTasksSummary', { count: sysInfo.tasks.waiting }) }}
+          </template>
+          <template v-else>
+            {{ pageText('pages.schedulerIdle') }}
+          </template>
+        </span>
+      </div>
+
+      <div class="meta-command-bar">
+        <button
+          type="button"
+          class="fluent-cmd-btn"
+          @click="router.push({ path: '/taskList', query: { tab: 'task' } })"
+        >
+          <PlusOutlined class="cmd-icon" />
+          <span>{{ pageText('pages.newDiscoveryTask') }}</span>
+        </button>
+        <button
+          type="button"
+          class="fluent-cmd-btn"
+          @click="router.push({ path: '/asset-search', query: { tab: 'site' } })"
+        >
+          <SearchOutlined class="cmd-icon" />
+          <span>{{ pageText('navigation.assetSearch') }}</span>
+        </button>
+        <button
+          type="button"
+          class="fluent-cmd-btn"
+          :disabled="isManualRefreshing"
+          @click="handleManualRefresh"
+        >
+          <ReloadOutlined class="cmd-icon" :spin="isManualRefreshing" />
+          <span>{{ pageText('pages.refresh') }}</span>
+        </button>
+        <span v-if="lastUpdatedTime" class="cmd-divider"></span>
+        <span v-if="lastUpdatedTime" class="meta-updated-time">
+          {{ pageText('pages.lastUpdatedAt', { time: lastUpdatedTime }) }}
+        </span>
+      </div>
+    </div>
+
+    <!-- Row 1: 4 组 Defender EASM 攻击面摘要指标卡（纯白柔影浮层，去灰框图标盒） -->
     <div class="dashboard-section section-posture">
-      <a-row :gutter="[14, 14]" class="stat-row">
-        <!-- 卡片 1: 总资产暴露面 -->
+      <a-row :gutter="[16, 16]" class="stat-row">
+        <!-- 卡片 1: 站点资产总量 -->
         <a-col :xs="24" :sm="12" :md="12" :lg="6">
-          <a-card class="modern-stat-card posture-card clickable-card card-asset" :bordered="false" @click="router.push({ path: '/asset-search', query: { tab: 'site' } })">
-            <div class="card-ambient-glow primary"></div>
+          <a-card
+            class="easm-card posture-card clickable-card"
+            :bordered="false"
+            @click="router.push({ path: '/asset-search', query: { tab: 'site' } })"
+          >
             <a-skeleton :loading="initialLoading" active :paragraph="{ rows: 2 }" :title="false">
               <div class="card-inner">
                 <div class="card-top-header">
                   <span class="card-title-text">{{ pageText('pages.totalWebsiteAssets') }}</span>
-                  <div class="stat-icon-box primary">
-                    <DatabaseOutlined />
-                  </div>
+                  <DatabaseOutlined class="card-header-glyph is-brand" />
                 </div>
-                <div class="card-metric-num">
+                <div class="card-metric-num is-brand-link">
                   {{ Number(stats.total_assets || 0).toLocaleString() }}
                 </div>
                 <div class="card-footer-ribbon">
                   <div class="status-indicator">
-                    <span class="pulse-beacon green"></span>
+                    <span class="status-dot-sm is-ok"></span>
                     <span class="status-text">{{ pageText('pages.websiteMonitoringActive') }}</span>
                   </div>
-                  <div class="trend-badge positive">
-                    {{ pageText('pages.todayNewWebsitesCount', { count: stats.today_new_assets || 0 }) }}
-                  </div>
+                  <span class="footer-link-hint">{{ pageText('pages.viewWebsiteAssets') }}</span>
                 </div>
               </div>
             </a-skeleton>
           </a-card>
         </a-col>
 
-        <!-- 卡片 2: 今日侦察动向 -->
+        <!-- 卡片 2: 今日扫描动向 -->
         <a-col :xs="24" :sm="12" :md="12" :lg="6">
-          <a-card class="modern-stat-card posture-card card-recon" :bordered="false">
-            <div class="card-ambient-glow success"></div>
+          <a-card class="easm-card posture-card" :bordered="false">
             <a-skeleton :loading="initialLoading" active :paragraph="{ rows: 2 }" :title="false">
               <div class="card-inner">
                 <div class="card-top-header">
                   <span class="card-title-text">{{ pageText('pages.todaySScanningActivity') }}</span>
-                  <div class="stat-icon-box success">
-                    <SyncOutlined />
-                  </div>
+                  <SyncOutlined class="card-header-glyph is-brand" />
                 </div>
                 <div class="dual-metric-wrap">
                   <div class="metric-cell clickable-cell" @click="router.push({ path: '/taskList', query: { tab: 'task' } })">
-                    <div class="cell-val success-val">{{ stats.today_tasks || 0 }}</div>
+                    <div class="cell-val">{{ stats.today_tasks || 0 }}</div>
                     <div class="cell-lbl">{{ pageText('pages.newScanningTasks') }}</div>
                   </div>
                   <div class="metric-divider"></div>
                   <div class="metric-cell clickable-cell" @click="router.push({ path: '/asset-search', query: { tab: 'site' } })">
-                    <div class="cell-val primary-val">{{ stats.today_new_assets || 0 }}</div>
+                    <div class="cell-val is-brand">{{ stats.today_new_assets || 0 }}</div>
                     <div class="cell-lbl">{{ pageText('pages.newWebsitesDiscovered') }}</div>
                   </div>
                 </div>
                 <div class="card-footer-ribbon">
                   <div class="status-indicator">
-                    <span class="beacon-dot"></span>
+                    <span class="status-dot-sm is-running"></span>
                     <span class="status-text">{{ pageText('pages.activeAssetDiscovery') }}</span>
                   </div>
                   <span class="footer-link-hint" @click="router.push({ path: '/taskList', query: { tab: 'task' } })">{{ pageText('pages.viewTaskActivity') }}</span>
@@ -67,84 +128,58 @@
           </a-card>
         </a-col>
 
-        <!-- 卡片 3: 漏洞风险全景矩阵 -->
+        <!-- 卡片 3: 漏洞风险概览（8px Fluent 堆叠条 + 5 级微色点下钻） -->
         <a-col :xs="24" :sm="12" :md="12" :lg="6">
-          <a-card class="modern-stat-card posture-card card-vuln" :bordered="false">
-            <div class="card-ambient-glow danger"></div>
+          <a-card class="easm-card posture-card" :bordered="false">
             <a-skeleton :loading="initialLoading" active :paragraph="{ rows: 2 }" :title="false">
               <div class="card-inner">
                 <div class="card-top-header">
                   <span class="card-title-text">{{ pageText('pages.vulnerabilityOverview') }}</span>
-                  <div class="stat-icon-box danger">
-                    <AlertOutlined />
-                  </div>
+                  <AlertOutlined class="card-header-glyph" :class="criticalVulnCount > 0 ? 'is-danger' : 'is-brand'" />
                 </div>
                 <div class="vuln-matrix-header">
-                  <div class="vuln-total-num">
-                    {{ totalVulnCount }}
+                  <div class="vuln-total-group">
+                    <span class="vuln-total-num">{{ totalVulnCount }}</span>
                     <span class="vuln-total-unit">{{ pageText('pages.findingsAllEnginesCombinedWithoutDeduplication') }}</span>
                   </div>
-                  <a-tag v-if="criticalVulnCount > 0" color="error" class="critical-alert-tag">
-                    <template #icon><span class="pulse-beacon red"></span></template>
+                  <span v-if="criticalVulnCount > 0" class="risk-status-badge is-alert">
+                    <span class="status-dot-sm is-danger pulse-subtle"></span>
                     {{ pageText('pages.highCriticalCount', { count: criticalVulnCount }) }}
-                  </a-tag>
-                  <a-tag v-else color="success" class="critical-alert-tag">
+                  </span>
+                  <span v-else class="risk-status-badge is-healthy">
+                    <span class="status-dot-sm is-ok"></span>
                     {{ pageText('pages.nucleiNoCriticalOrHighFindings') }}
-                  </a-tag>
+                  </span>
                 </div>
-                <div class="vuln-pill-row">
-                  <a-tooltip :title="pageText('pages.criticalVulnerabilitiesNuclei')">
-                    <div 
-                      class="vuln-pill critical" 
-                      :class="{ empty: !(stats.vuln?.nuclei_critical) }"
-                      @click="router.push({ path: '/asset-search', query: { tab: 'nuclei_result', vuln_severity: 'critical' } })"
-                    >
-                      <span class="pill-name">{{ pageText('assets.critical') }}</span>
-                      <span class="pill-cnt">{{ stats.vuln?.nuclei_critical || 0 }}</span>
-                    </div>
-                  </a-tooltip>
 
-                  <a-tooltip :title="pageText('pages.highVulnerabilitiesNuclei')">
-                    <div 
-                      class="vuln-pill high" 
-                      :class="{ empty: !(stats.vuln?.nuclei_high) }"
-                      @click="router.push({ path: '/asset-search', query: { tab: 'nuclei_result', vuln_severity: 'high' } })"
-                    >
-                      <span class="pill-name">{{ pageText('assets.high') }}</span>
-                      <span class="pill-cnt">{{ stats.vuln?.nuclei_high || 0 }}</span>
-                    </div>
-                  </a-tooltip>
+                <!-- 8px 清澈 Fluent 5 级堆叠比例条 -->
+                <div class="vuln-stack-bar" aria-hidden="true">
+                  <template v-if="totalVulnCount > 0">
+                    <span
+                      v-for="item in vulnBreakdownItems"
+                      :key="item.key"
+                      v-show="item.count > 0"
+                      class="vuln-stack-seg"
+                      :class="item.key"
+                      :style="{ width: getVulnSegmentWidth(item.count) }"
+                    ></span>
+                  </template>
+                  <span v-else class="vuln-stack-empty"></span>
+                </div>
 
-                  <a-tooltip :title="pageText('pages.mediumVulnerabilitiesNuclei')">
-                    <div 
-                      class="vuln-pill medium" 
-                      :class="{ empty: !(stats.vuln?.nuclei_medium) }"
-                      @click="router.push({ path: '/asset-search', query: { tab: 'nuclei_result', vuln_severity: 'medium' } })"
+                <!-- 5 项清爽微色点计数（保留一键下钻） -->
+                <div class="vuln-breakdown-row">
+                  <a-tooltip v-for="item in vulnBreakdownItems" :key="item.key" :title="item.tooltip">
+                    <div
+                      class="vuln-stat-item"
+                      :class="{ 'is-empty': !item.count }"
+                      @click="handleVulnBreakdownClick(item.key)"
                     >
-                      <span class="pill-name">{{ pageText('assets.medium') }}</span>
-                      <span class="pill-cnt">{{ stats.vuln?.nuclei_medium || 0 }}</span>
-                    </div>
-                  </a-tooltip>
-
-                  <a-tooltip :title="pageText('pages.lowVulnerabilitiesNuclei')">
-                    <div 
-                      class="vuln-pill low" 
-                      :class="{ empty: !(stats.vuln?.nuclei_low) }"
-                      @click="router.push({ path: '/asset-search', query: { tab: 'nuclei_result', vuln_severity: 'low' } })"
-                    >
-                      <span class="pill-name">{{ pageText('assets.low') }}</span>
-                      <span class="pill-cnt">{{ stats.vuln?.nuclei_low || 0 }}</span>
-                    </div>
-                  </a-tooltip>
-
-                  <a-tooltip :title="pageText('pages.arlBuiltInVulnerabilityChecks')">
-                    <div 
-                      class="vuln-pill arl" 
-                      :class="{ empty: !(stats.vuln?.arl_total) }"
-                      @click="router.push({ path: '/asset-search', query: { tab: 'vuln' } })"
-                    >
-                      <span class="pill-name">ARL</span>
-                      <span class="pill-cnt">{{ stats.vuln?.arl_total || 0 }}</span>
+                      <div class="vuln-stat-top">
+                        <span class="vuln-dot" :class="item.key"></span>
+                        <span class="vuln-stat-name">{{ item.label }}</span>
+                      </div>
+                      <span class="vuln-stat-cnt">{{ item.count }}</span>
                     </div>
                   </a-tooltip>
                 </div>
@@ -155,21 +190,22 @@
 
         <!-- 卡片 4: GitHub 威胁与情报 (今日) -->
         <a-col :xs="24" :sm="12" :md="12" :lg="6">
-          <a-card class="modern-stat-card posture-card clickable-card card-github" :bordered="false" @click="router.push('/GitHubTasks/GitHubTasksList')">
-            <div class="card-ambient-glow dark"></div>
+          <a-card
+            class="easm-card posture-card clickable-card"
+            :bordered="false"
+            @click="router.push('/GitHubTasks/GitHubTasksList')"
+          >
             <a-skeleton :loading="initialLoading" active :paragraph="{ rows: 2 }" :title="false">
               <div class="card-inner">
                 <div class="card-top-header">
                   <span class="card-title-text">{{ pageText('pages.githubThreatsAndIntelligenceToday') }}</span>
-                  <div class="stat-icon-box dark">
-                    <GithubOutlined />
-                  </div>
+                  <GithubOutlined class="card-header-glyph" :class="(sysInfo.github_today?.leaks || 0) > 0 ? 'is-danger' : 'is-muted'" />
                 </div>
                 <div class="dual-metric-wrap">
                   <div class="metric-cell clickable-cell" @click.stop="router.push('/GitHubTasks/GitHubTasksList?tab=scheduler')">
-                    <div class="cell-val danger-val">
+                    <div class="cell-val" :class="{ 'val-danger': (sysInfo.github_today?.leaks || 0) > 0 }">
                       {{ sysInfo.github_today?.leaks || 0 }}
-                      <span v-if="(sysInfo.github_today?.leaks || 0) > 0" class="pulse-beacon red inline-pulse"></span>
+                      <span v-if="(sysInfo.github_today?.leaks || 0) > 0" class="status-dot-sm is-danger pulse-subtle inline-dot"></span>
                     </div>
                     <div class="cell-lbl">{{ pageText('pages.codeLeaksToday') }}</div>
                   </div>
@@ -189,17 +225,19 @@
                       </div>
                     </template>
                     <div class="metric-cell clickable-cell" @click.stop="router.push('/GitHubTasks/GitHubTasksList?tab=cve_history')">
-                      <div class="cell-val warning-val">{{ sysInfo.github_today?.intel || 0 }}</div>
+                      <div class="cell-val" :class="{ 'is-brand': (sysInfo.github_today?.intel || 0) > 0 }">
+                        {{ sysInfo.github_today?.intel || 0 }}
+                      </div>
                       <div class="cell-lbl">{{ pageText('pages.threatIntelligenceToday') }}</div>
                     </div>
                   </a-tooltip>
                 </div>
                 <div class="card-footer-ribbon">
                   <div class="status-indicator">
-                    <span class="beacon-dot"></span>
+                    <span class="status-dot-sm is-ok"></span>
                     <span class="status-text">{{ pageText('pages.monitorTaskCount', { count: stats.github_monitors || 0 }) }}</span>
                   </div>
-                  <span class="footer-link-hint" @click="router.push('/GitHubTasks/GitHubTasksList')">{{ pageText('pages.intelligenceDashboard') }}</span>
+                  <span class="footer-link-hint" @click.stop="router.push('/GitHubTasks/GitHubTasksList')">{{ pageText('pages.intelligenceDashboard') }}</span>
                 </div>
               </div>
             </a-skeleton>
@@ -208,25 +246,23 @@
       </a-row>
     </div>
 
-    <!-- Row 2: 紧凑型系统算力与调度健康度胶囊条 (Compact Health Ribbon) -->
+    <!-- Row 2: 通透系统算力与调度健康状态条（微软蓝进度条 + 微软绿健康标识） -->
     <div class="dashboard-section section-health-ribbon">
       <div class="health-ribbon-bar">
         <a-skeleton :loading="initialLoading" active :paragraph="{ rows: 1 }" :title="false">
           <div class="ribbon-items-container">
             <!-- CPU 指标 -->
             <div class="ribbon-item">
-              <span class="ribbon-icon cpu-color"><DashboardOutlined /></span>
+              <span class="ribbon-icon"><DashboardOutlined /></span>
               <span class="ribbon-name">CPU</span>
               <span class="ribbon-val" :class="{ 'text-danger': sysInfo.cpu_percent > 80 }">
                 {{ sysInfo.cpu_percent }}%
               </span>
               <div class="ribbon-progress-track">
-                <div 
-                  class="ribbon-progress-bar" 
-                  :style="{ 
-                    width: sysInfo.cpu_percent + '%', 
-                    background: sysInfo.cpu_percent > 80 ? '#ff4d4f' : 'var(--arl-theme-color)' 
-                  }"
+                <div
+                  class="ribbon-progress-bar"
+                  :class="{ 'is-danger': sysInfo.cpu_percent > 80 }"
+                  :style="{ width: Math.min(sysInfo.cpu_percent || 0, 100) + '%' }"
                 ></div>
               </div>
             </div>
@@ -236,7 +272,7 @@
             <!-- 内存指标 -->
             <a-tooltip placement="bottom">
               <template #title>
-                <div style="font-size: 12px; line-height: 1.6;">
+                <div class="tooltip-detail-box">
                   <div>{{ pageText('pages.hostPhysicalMemory') }}{{ sysInfo.mem_used_gb }} / {{ sysInfo.mem_total_gb }} {{ pageText('pages.gbAvailable') }} {{ sysInfo.mem_available_gb }} GB）</div>
                   <div>{{ pageText('pages.swapUsage') }} {{ sysInfo.swap_percent }}{{ pageText('pages.total') }} {{ sysInfo.swap_total_gb }} GB）</div>
                   <div v-if="sysInfo.mem_alert === 'critical'" class="page-error-note">{{ pageText('pages.hostMemoryUsageIsVeryHighReviewTheNumber') }}</div>
@@ -244,23 +280,24 @@
                 </div>
               </template>
               <div class="ribbon-item cursor-help">
-                <span class="ribbon-icon mem-color"><DatabaseOutlined /></span>
+                <span class="ribbon-icon"><DatabaseOutlined /></span>
                 <span class="ribbon-name">{{ pageText('pages.memory') }}</span>
                 <span class="ribbon-val" :class="{ 'text-danger': sysInfo.mem_alert === 'critical', 'text-warning': sysInfo.mem_alert === 'warning' }">
                   {{ sysInfo.mem_percent }}%
                 </span>
                 <span class="ribbon-subval">({{ sysInfo.mem_used_gb }}/{{ sysInfo.mem_total_gb }}G)</span>
                 <div class="ribbon-progress-track">
-                  <div 
-                    class="ribbon-progress-bar" 
-                    :style="{ 
-                      width: sysInfo.mem_percent + '%', 
-                      background: sysInfo.mem_alert === 'critical' ? '#ff4d4f' : (sysInfo.mem_alert === 'warning' ? '#faad14' : 'var(--arl-theme-color)') 
+                  <div
+                    class="ribbon-progress-bar"
+                    :class="{
+                      'is-danger': sysInfo.mem_alert === 'critical',
+                      'is-warning': sysInfo.mem_alert === 'warning',
                     }"
+                    :style="{ width: Math.min(sysInfo.mem_percent || 0, 100) + '%' }"
                   ></div>
                 </div>
-                <a-tag v-if="sysInfo.mem_alert === 'critical'" color="red" class="ribbon-alert-tag">{{ pageText('pages.criticalWarning') }}</a-tag>
-                <a-tag v-else-if="sysInfo.mem_alert === 'warning'" color="orange" class="ribbon-alert-tag">{{ pageText('pages.elevated') }}</a-tag>
+                <span v-if="sysInfo.mem_alert === 'critical'" class="ribbon-alert-pill is-danger">{{ pageText('pages.criticalWarning') }}</span>
+                <span v-else-if="sysInfo.mem_alert === 'warning'" class="ribbon-alert-pill is-warning">{{ pageText('pages.elevated') }}</span>
               </div>
             </a-tooltip>
 
@@ -268,18 +305,16 @@
 
             <!-- 磁盘指标 -->
             <div class="ribbon-item">
-              <span class="ribbon-icon disk-color"><HddOutlined /></span>
+              <span class="ribbon-icon"><HddOutlined /></span>
               <span class="ribbon-name">{{ pageText('pages.disk') }}</span>
               <span class="ribbon-val" :class="{ 'text-danger': sysInfo.disk_percent > 90 }">
                 {{ sysInfo.disk_percent }}%
               </span>
               <div class="ribbon-progress-track">
-                <div 
-                  class="ribbon-progress-bar" 
-                  :style="{ 
-                    width: sysInfo.disk_percent + '%', 
-                    background: sysInfo.disk_percent > 90 ? '#ff4d4f' : '#52c41a' 
-                  }"
+                <div
+                  class="ribbon-progress-bar"
+                  :class="{ 'is-danger': sysInfo.disk_percent > 90 }"
+                  :style="{ width: Math.min(sysInfo.disk_percent || 0, 100) + '%' }"
                 ></div>
               </div>
             </div>
@@ -288,14 +323,22 @@
 
             <!-- 扫描调度流水线 (Celery) -->
             <div class="ribbon-item cursor-pointer ribbon-tasks-item" @click="handleTaskRibbonClick">
-              <span class="ribbon-icon celery-color"><ThunderboltOutlined /></span>
+              <span class="ribbon-icon"><ThunderboltOutlined /></span>
               <span class="ribbon-name">{{ pageText('pages.scanScheduling') }}</span>
               <div class="ribbon-task-badges">
-                <span class="task-badge running" @click.stop="handleRunningBadgeClick">
-                  <span v-if="(sysInfo.tasks?.running || 0) > 0" class="pulse-beacon green inline-pulse"></span>
+                <span
+                  class="task-badge"
+                  :class="{ 'is-running': (sysInfo.tasks?.running || 0) > 0 }"
+                  @click.stop="handleRunningBadgeClick"
+                >
+                  <span v-if="(sysInfo.tasks?.running || 0) > 0" class="status-dot-sm is-running pulse-subtle"></span>
                   <span class="num">{{ sysInfo.tasks?.running || 0 }}</span> {{ pageText('pages.running') }}
                 </span>
-                <span class="task-badge waiting" @click.stop="handleWaitingBadgeClick">
+                <span
+                  class="task-badge"
+                  :class="{ 'is-waiting': (sysInfo.tasks?.waiting || 0) > 0 }"
+                  @click.stop="handleWaitingBadgeClick"
+                >
                   <span class="num">{{ sysInfo.tasks?.waiting || 0 }}</span> {{ pageText('pages.queued') }}
                 </span>
               </div>
@@ -306,10 +349,11 @@
 
             <!-- OSINT 出口代理状态 -->
             <div class="ribbon-item cursor-pointer ribbon-proxy-item" @click="router.push({ path: '/systemSettings', query: { tab: 'proxy', focus: 'osint' } })">
-              <span class="ribbon-icon proxy-color"><GlobalOutlined /></span>
+              <span class="ribbon-icon"><GlobalOutlined /></span>
               <span class="ribbon-name">{{ pageText('pages.proxyRibbonExitTitle') }}</span>
               <span class="proxy-ribbon-pill" :class="proxyRibbonClass">
-                <span v-if="proxyRibbonPulse" class="pulse-beacon inline-pulse" :class="proxyRibbonPulse"></span>
+                <span v-if="proxyRibbonPulse" class="status-dot-sm pulse-subtle" :class="'is-pulse-' + proxyRibbonPulse"></span>
+                <span v-else-if="proxyRibbonClass === 'is-ok'" class="status-dot-sm is-ok"></span>
                 {{ proxyRibbonText }}
               </span>
               <RightOutlined class="ribbon-arrow" />
@@ -319,12 +363,12 @@
       </div>
     </div>
 
-    <!-- Row 3: 主体态势（近7天/多维趋势图 310px + 高信噪比智能过滤安全动态流 310px） -->
+    <!-- Row 3: 主体态势（近 7 天暴露面与风险趋势 + 无嵌套 Fluent 安全动态流） -->
     <div class="dashboard-section section-main">
-      <a-row :gutter="[14, 14]" class="main-row">
-        <!-- 左侧：近7天站点与风险演进趋势 -->
+      <a-row :gutter="[16, 16]" class="main-row">
+        <!-- 左侧：近 7 天站点与风险演进趋势 -->
         <a-col :xs="24" :lg="16" class="main-col">
-          <a-card class="main-card trend-card" :bordered="false">
+          <a-card class="easm-card main-card trend-card" :bordered="false">
             <template #title>
               <div class="card-header-flex">
                 <div class="card-header-title">
@@ -332,24 +376,24 @@
                   <span>{{ pageText('pages.websiteExposureAndRiskTrends') }}</span>
                 </div>
                 <div class="trend-controls">
-                  <div class="metric-filter-group">
-                    <span 
-                      class="filter-pill" 
+                  <div class="fluent-pivot-group">
+                    <span
+                      class="pivot-item"
                       :class="{ active: trendFilter === 'all' }"
                       @click="setTrendFilter('all')"
                     >{{ pageText('pages.combined') }}</span>
-                    <span 
-                      class="filter-pill" 
+                    <span
+                      class="pivot-item"
                       :class="{ active: trendFilter === 'assets' }"
                       @click="setTrendFilter('assets')"
                     >{{ pageText('pages.websitesOnly') }}</span>
-                    <span 
-                      class="filter-pill" 
+                    <span
+                      class="pivot-item"
                       :class="{ active: trendFilter === 'risks' }"
                       @click="setTrendFilter('risks')"
                     >{{ pageText('pages.risksAndIntelligenceOnly') }}</span>
                   </div>
-                  <div class="range-tag">{{ pageText('tasks.last7Days') }}</div>
+                  <span class="range-tag">{{ pageText('tasks.last7Days') }}</span>
                 </div>
               </div>
             </template>
@@ -360,28 +404,28 @@
           </a-card>
         </a-col>
 
-        <!-- 右侧：高信噪比安全动态流 (智能去噪与日志分类) -->
+        <!-- 右侧：无“框套框”极简安全动态流 -->
         <a-col :xs="24" :lg="8" class="main-col">
-          <a-card class="main-card log-card" :bordered="false">
+          <a-card class="easm-card main-card log-card" :bordered="false">
             <template #title>
               <div class="card-header-flex">
                 <div class="card-header-title">
                   <ClockCircleOutlined class="card-header-icon" />
                   <span>{{ pageText('pages.securityAndSchedulingActivity') }}</span>
                 </div>
-                <div class="log-filter-group">
-                  <span 
-                    class="log-tab-item" 
+                <div class="fluent-pivot-group compact">
+                  <span
+                    class="pivot-item"
                     :class="{ active: logFilter === 'all' }"
                     @click="logFilter = 'all'"
                   >{{ pageText('pages.all') }}</span>
-                  <span 
-                    class="log-tab-item" 
+                  <span
+                    class="pivot-item"
                     :class="{ active: logFilter === 'warn' }"
                     @click="logFilter = 'warn'"
                   >{{ pageText('pages.warningsErrors') }}</span>
-                  <span 
-                    class="log-tab-item" 
+                  <span
+                    class="pivot-item"
                     :class="{ active: logFilter === 'task' }"
                     @click="logFilter = 'task'"
                   >{{ pageText('pages.taskActivity') }}</span>
@@ -394,61 +438,55 @@
                 <div v-if="filteredGroupedLogs.length > 0" class="log-list-container">
                   <template v-for="(item, idx) in filteredGroupedLogs" :key="idx">
                     <!-- 心跳聚合折叠条 -->
-                    <div 
-                      v-if="item.isHeartbeatGroup" 
+                    <div
+                      v-if="item.isHeartbeatGroup"
                       class="heartbeat-group-row"
                       @click="item.expanded = !item.expanded"
                     >
                       <div class="heartbeat-info">
-                        <SyncOutlined class="heartbeat-spin" />
+                        <SyncOutlined class="heartbeat-icon" />
                         <span>{{ pageText('pages.schedulerHeartbeatsGrouped', { count: item.count }) }}</span>
                       </div>
                       <span class="heartbeat-toggle">
                         {{ item.expanded ? pageText('pages.collapse') : pageText('pages.expand') }}
-                        <DownOutlined v-if="!item.expanded" style="font-size: 10px;" />
-                        <UpOutlined v-else style="font-size: 10px;" />
+                        <DownOutlined v-if="!item.expanded" class="toggle-chevron" />
+                        <UpOutlined v-else class="toggle-chevron" />
                       </span>
                     </div>
 
                     <!-- 展开的心跳详情 -->
                     <div v-if="item.isHeartbeatGroup && item.expanded" class="heartbeat-expanded-box">
-                      <div 
-                        v-for="(subLog, subIdx) in item.items" 
-                        :key="subIdx" 
-                        class="log-stream-item heartbeat-sub-item"
+                      <div
+                        v-for="(subLog, subIdx) in item.items"
+                        :key="subIdx"
+                        class="log-list-row heartbeat-sub-item"
                         @click="showLogDetail(subLog)"
                       >
-                        <span class="log-tag info">{{ pageText('pages.schedulerHeartbeat') }}</span>
+                        <span class="log-type-tag info">{{ pageText('pages.schedulerHeartbeat') }}</span>
                         <span class="log-msg-preview">{{ subLog.message }}</span>
-                        <span class="log-time">{{ subLog.create_time ? subLog.create_time.substring(11, 19) : '' }}</span>
+                        <span class="log-item-time">{{ subLog.create_time ? subLog.create_time.substring(11, 19) : '' }}</span>
                       </div>
                     </div>
 
-                    <!-- 普通业务/告警动态条目 -->
-                    <div 
-                      v-if="!item.isHeartbeatGroup" 
-                      class="log-stream-item"
-                      :class="[getLogMeta(item).type, { 'has-alert': item.level === 'error' || item.level === 'warning' }]"
+                    <!-- 纯白底极细分割线动态条目（彻底去除框套框） -->
+                    <div
+                      v-if="!item.isHeartbeatGroup"
+                      class="log-list-row"
+                      :class="[getLogMeta(item).type, { 'is-error-row': item.level === 'error' }]"
                       @click="showLogDetail(item)"
                     >
-                      <div class="log-indicator-stripe" :class="getLogMeta(item).type"></div>
-                      <div class="log-stream-body">
-                        <div class="log-item-top">
-                          <div class="log-tag-group">
-                            <span class="log-type-tag" :class="getLogMeta(item).type">
-                              <AlertOutlined v-if="getLogMeta(item).type === 'cve' || getLogMeta(item).type === 'error' || getLogMeta(item).type === 'warning'" class="log-tag-icon" />
-                              <SyncOutlined v-else-if="getLogMeta(item).type === 'monitor'" class="log-tag-icon" />
-                              <ClockCircleOutlined v-else class="log-tag-icon" />
-                              {{ getLogMeta(item).tag }}
-                            </span>
-                            <span v-if="getLogMeta(item).isCve" class="cve-inline-pill">{{ getLogMeta(item).mainText }}</span>
-                          </div>
-                          <span class="log-item-time">{{ formatTime(item.create_time) }}</span>
+                      <div class="log-item-top">
+                        <div class="log-tag-group">
+                          <span class="log-type-tag" :class="getLogMeta(item).type">
+                            {{ getLogMeta(item).tag }}
+                          </span>
+                          <span v-if="getLogMeta(item).isCve" class="cve-inline-pill">{{ getLogMeta(item).mainText }}</span>
                         </div>
-                        <div class="log-item-msg">
-                          <span v-if="!getLogMeta(item).isCve">{{ getLogMeta(item).desc || item.message }}</span>
-                          <span v-else class="cve-msg-highlight">{{ pageText('pages.assetDiscoveryFoundAPotentialDisclosureThreatAndSaved') }}</span>
-                        </div>
+                        <span class="log-item-time">{{ formatTime(item.create_time) }}</span>
+                      </div>
+                      <div class="log-item-msg">
+                        <span v-if="!getLogMeta(item).isCve">{{ getLogMeta(item).desc || item.message }}</span>
+                        <span v-else class="cve-msg-highlight">{{ pageText('pages.assetDiscoveryFoundAPotentialDisclosureThreatAndSaved') }}</span>
                       </div>
                     </div>
                   </template>
@@ -463,12 +501,12 @@
       </a-row>
     </div>
 
-    <!-- Row 4: 业务拓展行 (Web指纹TOP5 + 双引擎漏洞环形图 + 实时侦察流水线) -->
+    <!-- Row 4: 底部三栏洞察（EASM 指纹横向条形分布 + 清澈漏洞环形图 + 无边框任务流水） -->
     <div class="dashboard-section section-widgets">
-      <a-row :gutter="[14, 14]" class="widget-row">
-        <!-- 模块 1: Web 指纹与组件 TOP 5 (占比与分类徽标) -->
+      <a-row :gutter="[16, 16]" class="widget-row">
+        <!-- 模块 1: Web 指纹与组件 TOP 5 -->
         <a-col :xs="24" :lg="8" class="widget-col">
-          <a-card class="widget-card" :bordered="false">
+          <a-card class="easm-card widget-card" :bordered="false">
             <template #title>
               <div class="card-header-flex">
                 <div class="card-header-title">
@@ -483,31 +521,31 @@
             <div class="widget-body-wrapper">
               <a-skeleton v-if="initialLoading" active :paragraph="{ rows: 4 }" />
               <div v-else-if="widgetsData.top_fingerprints && widgetsData.top_fingerprints.length > 0" class="finger-list-container">
-                <div 
-                  v-for="(item, idx) in widgetsData.top_fingerprints" 
-                  :key="idx" 
+                <div
+                  v-for="(item, idx) in widgetsData.top_fingerprints"
+                  :key="idx"
                   class="finger-rank-row"
                   @click="router.push({ path: '/asset-search', query: { tab: 'site', finger: item.name } })"
                   :title="pageText('pages.clickToFindWebsitesWithThisFingerprint')"
                 >
-                  <div class="finger-left-box">
-                    <span class="rank-badge" :class="'rank-' + (idx + 1)">{{ idx + 1 }}</span>
-                    <span class="finger-name" :title="item.name">{{ item.name }}</span>
-                    <span class="finger-category-tag" :class="getFingerCategory(item.name).toLowerCase()">
-                      {{ formatFingerCategory(getFingerCategory(item.name)) }}
-                    </span>
+                  <div class="finger-row-head">
+                    <div class="finger-left-box">
+                      <span class="rank-index" :class="{ 'is-top': idx === 0 }">{{ idx + 1 }}</span>
+                      <span class="finger-name" :title="item.name">{{ item.name }}</span>
+                      <span class="finger-category-tag" :class="getFingerCategory(item.name).toLowerCase()">
+                        {{ formatFingerCategory(getFingerCategory(item.name)) }}
+                      </span>
+                    </div>
+                    <div class="finger-count-box">
+                      <span class="finger-count-num">{{ item.count }}</span>
+                      <span class="finger-pct-lbl">{{ getFingerRatio(item.count) }}</span>
+                    </div>
                   </div>
                   <a-tooltip :title="pageText('pages.barLengthsAreRelativeToTheMostCommonFingerprint')">
-                    <div class="finger-bar-wrap">
-                      <div class="finger-progress-bar">
-                        <div class="finger-progress-fill" :style="{ width: getFingerPercent(item.count) + '%' }"></div>
-                      </div>
+                    <div class="finger-progress-bar">
+                      <div class="finger-progress-fill" :style="{ width: getFingerPercent(item.count) + '%' }"></div>
                     </div>
                   </a-tooltip>
-                  <div class="finger-count-box">
-                    <span class="finger-count-num">{{ item.count }}</span>
-                    <span class="finger-pct-lbl">{{ getFingerRatio(item.count) }}</span>
-                  </div>
                 </div>
               </div>
               <div v-else class="empty-widget-box">
@@ -517,28 +555,28 @@
           </a-card>
         </a-col>
 
-        <!-- 模块 2: 漏洞严重级别分布 (双引擎发光环形图) -->
+        <!-- 模块 2: 漏洞严重级别分布 -->
         <a-col :xs="24" :lg="8" class="widget-col">
-          <a-card class="widget-card" :bordered="false">
+          <a-card class="easm-card widget-card" :bordered="false">
             <template #title>
               <div class="card-header-flex">
                 <div class="card-header-title">
                   <PieChartOutlined class="card-header-icon" />
                   <span>{{ pageText('pages.vulnerabilitySeverityDistribution') }}</span>
                 </div>
-                <div class="vuln-engine-switch">
-                  <span 
-                    class="engine-pill" 
+                <div class="fluent-pivot-group compact">
+                  <span
+                    class="pivot-item"
                     :class="{ active: vulnEngineMode === 'all' }"
                     @click="setVulnEngineMode('all')"
                   >{{ pageText('pages.allLabel2') }}</span>
-                  <span 
-                    class="engine-pill" 
+                  <span
+                    class="pivot-item"
                     :class="{ active: vulnEngineMode === 'nuclei' }"
                     @click="setVulnEngineMode('nuclei')"
                   >Nuclei</span>
-                  <span 
-                    class="engine-pill" 
+                  <span
+                    class="pivot-item"
                     :class="{ active: vulnEngineMode === 'arl' }"
                     @click="setVulnEngineMode('arl')"
                   >ARL</span>
@@ -552,9 +590,9 @@
           </a-card>
         </a-col>
 
-        <!-- 模块 3: 实时侦察流水线 (呼吸状态灯与耗时指示) -->
+        <!-- 模块 3: 实时侦察流水线（无框套框极简列表） -->
         <a-col :xs="24" :lg="8" class="widget-col">
-          <a-card class="widget-card" :bordered="false">
+          <a-card class="easm-card widget-card" :bordered="false">
             <template #title>
               <div class="card-header-flex">
                 <div class="card-header-title">
@@ -569,10 +607,10 @@
             <div class="widget-body-wrapper">
               <a-skeleton v-if="initialLoading" active :paragraph="{ rows: 4 }" />
               <div v-else-if="widgetsData.active_tasks && widgetsData.active_tasks.length > 0" class="task-stream-container">
-                <div 
-                  v-for="(task, idx) in widgetsData.active_tasks" 
-                  :key="idx" 
-                  class="task-card-item"
+                <div
+                  v-for="(task, idx) in widgetsData.active_tasks"
+                  :key="idx"
+                  class="task-list-row"
                   @click="router.push({ path: '/taskList', query: { tab: 'task' } })"
                 >
                   <div class="task-card-top">
@@ -582,10 +620,12 @@
                       </span>
                       <span class="task-name" :title="task.name">{{ formatTaskTitle(task.name) }}</span>
                     </div>
-                    <div class="task-status-pill" :class="task.status">
-                      <span v-if="task.status === 'running'" class="pulse-beacon green inline-beacon"></span>
+                    <div class="task-status-pill" :class="task.status || 'done'">
+                      <span v-if="task.status === 'running'" class="status-dot-sm is-running pulse-subtle"></span>
                       <SyncOutlined v-if="task.status === 'running'" spin class="status-icon" />
                       <ClockCircleOutlined v-else-if="task.status === 'waiting'" class="status-icon" />
+                      <PauseCircleOutlined v-else-if="task.status === 'stop'" class="status-icon" />
+                      <CloseCircleOutlined v-else-if="task.status === 'error'" class="status-icon" />
                       <CheckCircleOutlined v-else class="status-icon" />
                       <span class="status-text">{{ getTaskStatusLabel(task.status) }}</span>
                     </div>
@@ -595,7 +635,7 @@
                       <span class="target-lbl">{{ pageText('assets.target') }}</span> <code>{{ task.target }}</code>
                     </span>
                     <span class="task-time-wrap">
-                      <ClockCircleOutlined style="font-size: 10px; margin-right: 4px; opacity: 0.7;" />
+                      <ClockCircleOutlined class="task-time-icon" />
                       {{ task.start_time ? task.start_time.substring(5, 16) : '-' }}
                     </span>
                   </div>
@@ -625,7 +665,7 @@
         <p><strong>{{ pageText('pages.level') }}</strong> <a-tag :color="getLogColor(currentLog.level)">{{ currentLog.level }}</a-tag></p>
         <p><strong>{{ pageText('pages.time') }}</strong> {{ currentLog.create_time }}</p>
         <p><strong>{{ pageText('pages.title') }}</strong> {{ currentLog.title || (currentLog.level === 'error' ? pageText('pages.systemError') : pageText('pages.notification')) }}</p>
-        <div style="margin-top: 16px;">
+        <div class="log-detail-section">
           <strong>{{ pageText('pages.details') }}</strong>
           <div class="log-message-box">
             {{ currentLog.message }}
@@ -646,10 +686,10 @@ import { ref, computed, onMounted, onUnmounted, onActivated, onDeactivated, next
 import { useRouter } from 'vue-router';
 import { assetMutationVersion } from '@/utils/useTabStateCache';
 import { formatProxyEgressLabel, formatProxyLevelClass, formatProxyPulse } from '@/constants/proxyStatus';
-import { 
-  DatabaseOutlined, 
-  SyncOutlined, 
-  AlertOutlined, 
+import {
+  DatabaseOutlined,
+  SyncOutlined,
+  AlertOutlined,
   GithubOutlined,
   LineChartOutlined,
   ClockCircleOutlined,
@@ -658,11 +698,16 @@ import {
   ThunderboltOutlined,
   RightOutlined,
   CheckCircleOutlined,
+  PauseCircleOutlined,
+  CloseCircleOutlined,
   DashboardOutlined,
   HddOutlined,
   DownOutlined,
   UpOutlined,
-  GlobalOutlined
+  GlobalOutlined,
+  ReloadOutlined,
+  PlusOutlined,
+  SearchOutlined
 } from '@ant-design/icons-vue';
 import { Empty } from 'ant-design-vue';
 import * as echarts from 'echarts/core';
@@ -688,9 +733,19 @@ const { t: pageText, locale: pageLocale } = useI18n({ useScope: 'global' });
 const simpleImage = Empty.PRESENTED_IMAGE_SIMPLE;
 const router = useRouter();
 
-// 首次加载骨架屏标记
+// 首次加载骨架屏与刷新反馈状态
 const initialLoading = ref(true);
+const isManualRefreshing = ref(false);
+const lastUpdatedTime = ref('');
 const isDarkMode = ref(localStorage.getItem('darkMode') === 'true');
+
+const stampUpdatedTime = () => {
+  const now = new Date();
+  const hh = String(now.getHours()).padStart(2, '0');
+  const mm = String(now.getMinutes()).padStart(2, '0');
+  const ss = String(now.getSeconds()).padStart(2, '0');
+  lastUpdatedTime.value = `${hh}:${mm}:${ss}`;
+};
 
 // 趋势图控制器
 const chartRef = ref(null);
@@ -786,7 +841,7 @@ const widgetsData = ref({
 
 const logs = ref([]);
 
-// 全库漏洞总数计算
+// 全库漏洞总数计算（多引擎累计，未去重）
 const totalVulnCount = computed(() => {
   const v = stats.value.vuln || {};
   return (v.nuclei_critical || 0) + (v.nuclei_high || 0) + (v.nuclei_medium || 0) + (v.nuclei_low || 0) + (v.arl_total || 0);
@@ -797,6 +852,32 @@ const criticalVulnCount = computed(() => {
   const v = stats.value.vuln || {};
   return (v.nuclei_critical || 0) + (v.nuclei_high || 0);
 });
+
+// Row 1 漏洞卡 5 级细分摘要项（与 Row 4 环形图共享同一口径与下钻目标）
+const vulnBreakdownItems = computed(() => {
+  const v = stats.value.vuln || {};
+  return [
+    { key: 'critical', label: pageText('assets.critical'), count: v.nuclei_critical || 0, tooltip: pageText('pages.criticalVulnerabilitiesNuclei') },
+    { key: 'high', label: pageText('assets.high'), count: v.nuclei_high || 0, tooltip: pageText('pages.highVulnerabilitiesNuclei') },
+    { key: 'medium', label: pageText('assets.medium'), count: v.nuclei_medium || 0, tooltip: pageText('pages.mediumVulnerabilitiesNuclei') },
+    { key: 'low', label: pageText('assets.low'), count: v.nuclei_low || 0, tooltip: pageText('pages.lowVulnerabilitiesNuclei') },
+    { key: 'arl', label: 'ARL', count: v.arl_total || 0, tooltip: pageText('pages.arlBuiltInVulnerabilityChecks') },
+  ];
+});
+
+const getVulnSegmentWidth = (count) => {
+  if (!count || !totalVulnCount.value) return '0%';
+  const pct = (count / totalVulnCount.value) * 100;
+  return `${Math.max(pct, 2.5)}%`;
+};
+
+const handleVulnBreakdownClick = (key) => {
+  if (key === 'arl') {
+    router.push({ path: '/asset-search', query: { tab: 'vuln' } });
+  } else {
+    router.push({ path: '/asset-search', query: { tab: 'nuclei_result', vuln_severity: key } });
+  }
+};
 
 // 格式化任务标题（去除冗余的一次性前缀，突出目标与实体）
 const formatTaskTitle = (name) => {
@@ -864,11 +945,11 @@ const formatTime = (timeStr) => {
 const getLogColor = (level) => {
   const map = {
     'info': 'blue',
-    'success': 'green',
-    'warning': 'orange',
-    'error': 'red'
+    'success': 'success',
+    'warning': 'warning',
+    'error': 'error'
   };
-  return map[level] || 'gray';
+  return map[level] || 'default';
 };
 
 // 任务状态文案映射（唯一事实源见 @/constants/taskStatus）
@@ -958,7 +1039,7 @@ const filteredGroupedLogs = computed(() => {
 
 // 颜色工具
 const colorToRgba = (color, opacity = 1) => {
-  if (!color) return `rgba(250, 84, 28, ${opacity})`;
+  if (!color) return `rgba(15, 108, 189, ${opacity})`;
   const c = color.trim();
   if (c.startsWith('#')) {
     let hex = c.slice(1);
@@ -1061,7 +1142,7 @@ const fetchLogs = async () => {
   }
 };
 
-// 渲染趋势图 (平滑贝塞尔曲线 + 科技渐变微光 + 动态指标切换)
+// 渲染趋势图（Fluent UI 2 明朗数据色板 + 浅/暗双模式自适应 + 防撞色）
 const renderTrendChart = (customColor) => {
   if (!chartRef.value) return;
   if (!myChart) {
@@ -1075,8 +1156,37 @@ const renderTrendChart = (customColor) => {
   const leaks = lastTrendData.leaks || [];
   const cves = lastTrendData.cves || [];
 
-  const themeColor = customColor || getComputedStyle(document.documentElement).getPropertyValue('--arl-theme-color').trim() || '#fa541c';
+  const rawThemeColor = (
+    customColor ||
+    getComputedStyle(document.documentElement).getPropertyValue('--arl-theme-color').trim() ||
+    '#0F6CBD'
+  );
   const isDark = isDarkMode.value;
+  const normalizedTheme = rawThemeColor.trim().toLowerCase();
+
+  // Fluent 2 Dark 模式下将主色提亮为清澈高可读色
+  const darkPrimaryMap = {
+    '#0f6cbd': '#479EF5',
+    '#038387': '#4FD1D5',
+    '#107c10': '#54B054',
+    '#ca5010': '#F08A5D',
+    '#5b5fc7': '#8B8FF5',
+  };
+  const assetLineColor = isDark ? (darkPrimaryMap[normalizedTheme] || rawThemeColor) : rawThemeColor;
+
+  // 若用户选择琥珀橙主题，代码泄露线切为微软蓝规避同色相冲突
+  const isAmberTheme = normalizedTheme === '#ca5010';
+  const leakLineColor = isAmberTheme
+    ? (isDark ? '#479EF5' : '#0078D4')
+    : (isDark ? '#F2C94C' : '#D89000');
+
+  // 若用户选择海青主题，CVE 情报线切为鸢尾蓝规避撞色
+  const isTealTheme = normalizedTheme === '#038387';
+  const cveLineColor = isTealTheme
+    ? (isDark ? '#8B8FF5' : '#5B5FC7')
+    : (isDark ? '#4FD1D5' : '#038387');
+
+  const vulnBarColor = isDark ? 'rgba(241, 112, 123, 0.85)' : 'rgba(209, 52, 56, 0.82)';
 
   const seriesList = [];
   const legends = [];
@@ -1087,35 +1197,33 @@ const renderTrendChart = (customColor) => {
     seriesList.push({
       name: pageText('pages.newWebsites'),
       type: 'line',
-      smooth: 0.35,
+      smooth: 0.28,
+      showSymbol: false,
       symbol: 'circle',
-      symbolSize: 4,
+      symbolSize: 6,
       data: assets,
-      itemStyle: { color: themeColor },
-      lineStyle: { width: 3, color: themeColor, shadowColor: colorToRgba(themeColor, 0.4), shadowBlur: 8 },
+      itemStyle: { color: assetLineColor, borderColor: isDark ? '#292929' : '#FFFFFF', borderWidth: 1.5 },
+      lineStyle: { width: 2.5, color: assetLineColor },
       areaStyle: {
         color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-          { offset: 0, color: colorToRgba(themeColor, 0.28) },
-          { offset: 1, color: colorToRgba(themeColor, 0.0) }
+          { offset: 0, color: colorToRgba(assetLineColor, isDark ? 0.22 : 0.16) },
+          { offset: 1, color: colorToRgba(assetLineColor, 0.01) }
         ])
       }
     });
   }
 
-  // 2. 漏洞系列
+  // 2. 风险与情报系列
   if (trendFilter.value === 'all' || trendFilter.value === 'risks') {
     legends.push(pageText('pages.vulnerabilitiesDetected'));
     seriesList.push({
       name: pageText('pages.vulnerabilitiesDetected'),
       type: 'bar',
       yAxisIndex: 1,
-      barMaxWidth: 12,
-      itemStyle: { 
-        color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-          { offset: 0, color: isDark ? '#ff7875' : '#ff4d4f' },
-          { offset: 1, color: isDark ? 'rgba(255, 77, 79, 0.3)' : 'rgba(255, 77, 79, 0.15)' }
-        ]),
-        borderRadius: [4, 4, 0, 0] 
+      barMaxWidth: 16,
+      itemStyle: {
+        color: vulnBarColor,
+        borderRadius: [3, 3, 0, 0]
       },
       data: vulns
     });
@@ -1125,12 +1233,13 @@ const renderTrendChart = (customColor) => {
       name: pageText('pages.codeLeaks'),
       type: 'line',
       yAxisIndex: 1,
-      smooth: 0.35,
+      smooth: 0.28,
+      showSymbol: false,
       symbol: 'circle',
-      symbolSize: 4,
+      symbolSize: 5,
       data: leaks,
-      itemStyle: { color: '#fa8c16' },
-      lineStyle: { width: 2, type: 'dashed', color: '#fa8c16' }
+      itemStyle: { color: leakLineColor },
+      lineStyle: { width: 2, type: 'dashed', color: leakLineColor }
     });
 
     legends.push(pageText('pages.cveIntelligence'));
@@ -1138,63 +1247,69 @@ const renderTrendChart = (customColor) => {
       name: pageText('pages.cveIntelligence'),
       type: 'line',
       yAxisIndex: 1,
-      smooth: 0.35,
+      smooth: 0.28,
+      showSymbol: false,
       symbol: 'circle',
-      symbolSize: 4,
+      symbolSize: 5,
       data: cves,
-      itemStyle: { color: isDark ? '#b37feb' : '#722ed1' },
-      lineStyle: { width: 2.2, color: isDark ? '#b37feb' : '#722ed1', shadowColor: 'rgba(114, 46, 209, 0.35)', shadowBlur: 6 }
+      itemStyle: { color: cveLineColor },
+      lineStyle: { width: 2, color: cveLineColor }
     });
   }
+
+  const axisTextColor = isDark ? '#ADADAD' : '#616161';
+  const gridLineColor = isDark ? '#363636' : '#EDEBE9';
 
   const option = {
     tooltip: {
       trigger: 'axis',
-      axisPointer: { 
-        type: 'cross',
-        crossStyle: { color: isDark ? 'rgba(255,255,255,0.2)' : 'rgba(0,0,0,0.15)', width: 1, type: 'dashed' },
-        lineStyle: { color: isDark ? 'rgba(255,255,255,0.2)' : 'rgba(0,0,0,0.12)', width: 1 }
+      axisPointer: {
+        type: 'line',
+        lineStyle: { color: isDark ? 'rgba(255, 255, 255, 0.22)' : 'rgba(15, 108, 189, 0.28)', width: 1, type: 'dashed' }
       },
-      backgroundColor: isDark ? 'rgba(20, 20, 20, 0.88)' : 'rgba(255, 255, 255, 0.95)',
-      borderColor: isDark ? 'rgba(255, 255, 255, 0.12)' : '#e2e8f0',
-      textStyle: { 
-        color: isDark ? 'rgba(255, 255, 255, 0.9)' : '#262626', 
+      backgroundColor: isDark ? '#333333' : '#FFFFFF',
+      borderColor: isDark ? '#454545' : '#E6E6E6',
+      borderWidth: 1,
+      textStyle: {
+        color: isDark ? '#F5F5F5' : '#242424',
         fontSize: 12,
-        fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace'
+        fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'
       },
-      extraCssText: 'backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border-radius: 8px; box-shadow: 0 8px 32px rgba(0,0,0,0.22);',
+      extraCssText: 'border-radius: 6px; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.14);',
       padding: [10, 14]
     },
     legend: {
       data: legends,
-      top: 0,
-      textStyle: { 
-        color: isDark ? 'rgba(255, 255, 255, 0.75)' : '#555', 
-        fontWeight: 500, 
-        fontSize: 12 
+      top: 2,
+      left: 4,
+      icon: 'roundRect',
+      textStyle: {
+        color: isDark ? '#D6D6D6' : '#424242',
+        fontWeight: 500,
+        fontSize: 12
       },
-      itemGap: 16,
-      itemWidth: 14,
-      itemHeight: 10
+      itemGap: 18,
+      itemWidth: 12,
+      itemHeight: 8
     },
     grid: {
-      left: 12,
+      left: 10,
       right: 12,
       bottom: 8,
-      top: 36,
+      top: 40,
       containLabel: true
     },
     xAxis: [
       {
         type: 'category',
         data: days,
-        axisLine: { show: false },
+        axisLine: { show: true, lineStyle: { color: gridLineColor } },
         axisTick: { show: false },
-        axisLabel: { 
-          color: isDark ? 'rgba(255, 255, 255, 0.45)' : '#888', 
-          margin: 10,
+        axisLabel: {
+          color: axisTextColor,
+          margin: 12,
           fontSize: 11,
-          fontFamily: 'ui-monospace, monospace'
+          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace'
         }
       }
     ],
@@ -1202,12 +1317,12 @@ const renderTrendChart = (customColor) => {
       {
         type: 'value',
         name: pageText('pages.websiteCount'),
-        nameTextStyle: { color: isDark ? 'rgba(255, 255, 255, 0.45)' : '#888', padding: [0, 0, 0, 16], fontSize: 11 },
-        axisLabel: { color: isDark ? 'rgba(255, 255, 255, 0.45)' : '#888', fontSize: 11, fontFamily: 'monospace' },
+        nameTextStyle: { color: axisTextColor, padding: [0, 0, 0, 12], fontSize: 11 },
+        axisLabel: { color: axisTextColor, fontSize: 11, fontFamily: 'ui-monospace, monospace' },
         minInterval: 1,
-        splitLine: { 
+        splitLine: {
           show: true,
-          lineStyle: { color: isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(0, 0, 0, 0.05)', type: 'dashed' }
+          lineStyle: { color: gridLineColor, type: 'dashed' }
         },
         axisLine: { show: false },
         axisTick: { show: false }
@@ -1215,8 +1330,8 @@ const renderTrendChart = (customColor) => {
       {
         type: 'value',
         name: pageText('pages.risksEvents'),
-        nameTextStyle: { color: isDark ? 'rgba(255, 255, 255, 0.45)' : '#888', padding: [0, 16, 0, 0], fontSize: 11 },
-        axisLabel: { color: isDark ? 'rgba(255, 255, 255, 0.45)' : '#888', fontSize: 11, fontFamily: 'monospace' },
+        nameTextStyle: { color: axisTextColor, padding: [0, 12, 0, 0], fontSize: 11 },
+        axisLabel: { color: axisTextColor, fontSize: 11, fontFamily: 'ui-monospace, monospace' },
         minInterval: 1,
         splitLine: { show: false },
         axisLine: { show: false },
@@ -1225,11 +1340,11 @@ const renderTrendChart = (customColor) => {
     ],
     series: seriesList
   };
-  
+
   myChart.setOption(option, true);
 };
 
-// 渲染漏洞环形图 (支持全量/Nuclei/ARL 模式切换 + 发光微动效)
+// 渲染漏洞环形图（与 Row 1 漏洞卡共享 Microsoft Fluent 2 明朗 5 级色阶）
 const renderVulnChart = () => {
   if (!vulnChartRef.value) return;
   if (!myVulnChart) {
@@ -1238,50 +1353,57 @@ const renderVulnChart = () => {
   if (!myVulnChart) return;
 
   const v = stats.value.vuln || {};
+  const isDark = isDarkMode.value;
+  const palette = isDark
+    ? { critical: '#F1707B', high: '#F08A5D', medium: '#F2C94C', low: '#479EF5', arl: '#4FD1D5' }
+    : { critical: '#C50F1F', high: '#DA3B01', medium: '#D89000', low: '#0078D4', arl: '#038387' };
+
   let dataList = [];
 
   if (vulnEngineMode.value === 'nuclei') {
     dataList = [
-      { value: v.nuclei_critical || 0, name: pageText('assets.critical'), itemStyle: { color: '#e53935' }, tabKey: 'critical' },
-      { value: v.nuclei_high || 0, name: pageText('assets.high'), itemStyle: { color: '#f4511e' }, tabKey: 'high' },
-      { value: v.nuclei_medium || 0, name: pageText('assets.medium'), itemStyle: { color: '#fb8c00' }, tabKey: 'medium' },
-      { value: v.nuclei_low || 0, name: pageText('assets.low'), itemStyle: { color: '#1e88e5' }, tabKey: 'low' }
+      { value: v.nuclei_critical || 0, name: pageText('assets.critical'), itemStyle: { color: palette.critical }, tabKey: 'critical' },
+      { value: v.nuclei_high || 0, name: pageText('assets.high'), itemStyle: { color: palette.high }, tabKey: 'high' },
+      { value: v.nuclei_medium || 0, name: pageText('assets.medium'), itemStyle: { color: palette.medium }, tabKey: 'medium' },
+      { value: v.nuclei_low || 0, name: pageText('assets.low'), itemStyle: { color: palette.low }, tabKey: 'low' }
     ];
   } else if (vulnEngineMode.value === 'arl') {
     dataList = [
-      { value: v.arl_total || 0, name: pageText('pages.arlBuiltIn'), itemStyle: { color: '#8e24aa' }, tabKey: 'arl' }
+      { value: v.arl_total || 0, name: pageText('pages.arlBuiltIn'), itemStyle: { color: palette.arl }, tabKey: 'arl' }
     ];
   } else {
     dataList = [
-      { value: v.nuclei_critical || 0, name: pageText('assets.critical'), itemStyle: { color: '#e53935' }, tabKey: 'critical' },
-      { value: v.nuclei_high || 0, name: pageText('assets.high'), itemStyle: { color: '#f4511e' }, tabKey: 'high' },
-      { value: v.nuclei_medium || 0, name: pageText('assets.medium'), itemStyle: { color: '#fb8c00' }, tabKey: 'medium' },
-      { value: v.nuclei_low || 0, name: pageText('assets.low'), itemStyle: { color: '#1e88e5' }, tabKey: 'low' },
-      { value: v.arl_total || 0, name: pageText('pages.arlBuiltIn'), itemStyle: { color: '#8e24aa' }, tabKey: 'arl' }
+      { value: v.nuclei_critical || 0, name: pageText('assets.critical'), itemStyle: { color: palette.critical }, tabKey: 'critical' },
+      { value: v.nuclei_high || 0, name: pageText('assets.high'), itemStyle: { color: palette.high }, tabKey: 'high' },
+      { value: v.nuclei_medium || 0, name: pageText('assets.medium'), itemStyle: { color: palette.medium }, tabKey: 'medium' },
+      { value: v.nuclei_low || 0, name: pageText('assets.low'), itemStyle: { color: palette.low }, tabKey: 'low' },
+      { value: v.arl_total || 0, name: pageText('pages.arlBuiltIn'), itemStyle: { color: palette.arl }, tabKey: 'arl' }
     ];
   }
 
   const totalFilteredVulns = dataList.reduce((acc, cur) => acc + cur.value, 0);
-  const isDark = isDarkMode.value;
 
   const option = {
     tooltip: {
       trigger: 'item',
-      backgroundColor: isDark ? 'rgba(20, 20, 20, 0.9)' : 'rgba(255, 255, 255, 0.95)',
-      borderColor: isDark ? 'rgba(255, 255, 255, 0.12)' : '#e2e8f0',
-      textStyle: { color: isDark ? 'rgba(255, 255, 255, 0.9)' : '#262626', fontSize: 12 },
+      backgroundColor: isDark ? '#333333' : '#FFFFFF',
+      borderColor: isDark ? '#454545' : '#E6E6E6',
+      borderWidth: 1,
+      textStyle: { color: isDark ? '#F5F5F5' : '#242424', fontSize: 12 },
+      extraCssText: 'border-radius: 6px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.14);',
       formatter: value => pageText('pages.chartFindingCount', { name: value.name, count: value.value, percent: value.percent })
     },
     legend: {
       orient: 'vertical',
       right: '4%',
       top: 'center',
-      itemWidth: 10,
-      itemHeight: 10,
-      itemGap: 10,
+      icon: 'circle',
+      itemWidth: 9,
+      itemHeight: 9,
+      itemGap: 12,
       textStyle: {
-        color: isDark ? 'rgba(255, 255, 255, 0.75)' : '#555',
-        fontSize: 11
+        color: isDark ? '#D6D6D6' : '#424242',
+        fontSize: 12
       },
       formatter: (name) => {
         const item = dataList.find(d => d.name === name);
@@ -1294,12 +1416,12 @@ const renderVulnChart = () => {
       {
         name: pageText('pages.vulnerabilitySeverity'),
         type: 'pie',
-        radius: ['56%', '78%'],
-        center: ['34%', '50%'],
+        radius: ['58%', '78%'],
+        center: ['32%', '50%'],
         avoidLabelOverlap: false,
         itemStyle: {
-          borderRadius: 6,
-          borderColor: isDark ? '#141414' : '#fff',
+          borderRadius: 4,
+          borderColor: isDark ? '#292929' : '#FFFFFF',
           borderWidth: 2
         },
         label: {
@@ -1308,15 +1430,15 @@ const renderVulnChart = () => {
           formatter: () => `{total|${totalFilteredVulns}}\n{label|${vulnEngineMode.value === 'nuclei' ? pageText('pages.nucleiFindings') : (vulnEngineMode.value === 'arl' ? pageText('pages.arlBuiltInLabel2') : pageText('pages.allFindings'))}}`,
           rich: {
             total: {
-              fontSize: 24,
-              fontWeight: 700,
-              color: isDark ? 'rgba(255,255,255,0.95)' : '#262626',
-              lineHeight: 28,
-              fontFamily: 'ui-monospace, monospace'
+              fontSize: 26,
+              fontWeight: 600,
+              color: isDark ? '#F5F5F5' : '#242424',
+              lineHeight: 30,
+              fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace'
             },
             label: {
               fontSize: 11,
-              color: isDark ? 'rgba(255,255,255,0.45)' : '#8c8c8c',
+              color: isDark ? '#ADADAD' : '#616161',
               padding: [4, 0, 0, 0]
             }
           }
@@ -1402,6 +1524,7 @@ const fetchAllData = async (isInitial = false) => {
       fetchSysInfo(),
       fetchWidgetsData()
     ]);
+    stampUpdatedTime();
   } finally {
     if (isInitial) {
       initialLoading.value = false;
@@ -1421,6 +1544,16 @@ const fetchAllData = async (isInitial = false) => {
   }
 };
 
+const handleManualRefresh = async () => {
+  if (isManualRefreshing.value) return;
+  isManualRefreshing.value = true;
+  try {
+    await fetchAllData(false);
+  } finally {
+    isManualRefreshing.value = false;
+  }
+};
+
 let sysInfoTimer = null;
 let isFirstMounted = true;
 let lastObservedMutationVersion = assetMutationVersion.value;
@@ -1428,10 +1561,10 @@ const isPageActive = ref(false);
 
 const startPolling = () => {
   stopPolling();
-  sysInfoTimer = setInterval(() => {
+  sysInfoTimer = setInterval(async () => {
     if (isPageActive.value && document.visibilityState === 'visible') {
-      fetchSysInfo();
-      fetchWidgetsData();
+      await Promise.allSettled([fetchSysInfo(), fetchWidgetsData()]);
+      stampUpdatedTime();
     }
   }, 5000);
 };
@@ -1445,8 +1578,7 @@ const stopPolling = () => {
 
 const handleVisibilityChange = () => {
   if (isPageActive.value && document.visibilityState === 'visible') {
-    fetchSysInfo();
-    fetchWidgetsData();
+    Promise.allSettled([fetchSysInfo(), fetchWidgetsData()]).then(() => stampUpdatedTime());
     startPolling();
   } else {
     stopPolling();
@@ -1538,25 +1670,208 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+/* ========================================================
+   Microsoft Defender EASM / Fluent UI 2 语义色板 Token
+   明朗清澈、纯白柔影、极简去框套框
+   ======================================================== */
 .dashboard-container {
+  --easm-brand: var(--arl-theme-color);
+  --easm-brand-soft: color-mix(in srgb, var(--arl-theme-color) 10%, #FFFFFF);
+  --easm-critical: #C50F1F;
+  --easm-critical-bg: #FDF3F4;
+  --easm-high: #DA3B01;
+  --easm-medium: #D89000;
+  --easm-medium-text: #8A5300;
+  --easm-medium-bg: #FFF9E6;
+  --easm-low: #0078D4;
+  --easm-low-bg: #EFF6FC;
+  --easm-arl: #038387;
+  --easm-ok: #107C10;
+  --easm-ok-bg: #DFF6DD;
+  --easm-neutral-pill-bg: #F3F2F1;
+  --easm-track: #EDEBE9;
+  --easm-divider: #F0F0F0;
+  --easm-card-border: rgba(0, 0, 0, 0.05);
+  --easm-card-shadow: 0 1.6px 3.6px 0 rgba(0, 0, 0, 0.06), 0 0.3px 0.9px 0 rgba(0, 0, 0, 0.04);
+  --easm-card-shadow-hover: 0 3.2px 7.2px 0 rgba(0, 0, 0, 0.09), 0 0.6px 1.8px 0 rgba(0, 0, 0, 0.05);
+
   display: flex;
   flex-direction: column;
   box-sizing: border-box;
-  padding: 16px;
+  padding: 16px 24px 24px;
   background: var(--arl-bg-layout);
-  gap: 14px;
+  gap: 16px;
   min-height: 100%;
+}
+
+:global(body.dark-mode) .dashboard-container {
+  --easm-brand: var(--arl-theme-text, #479EF5);
+  --easm-brand-soft: color-mix(in srgb, var(--arl-theme-color) 22%, #292929);
+  --easm-critical: #F1707B;
+  --easm-critical-bg: rgba(241, 112, 123, 0.16);
+  --easm-high: #F08A5D;
+  --easm-medium: #F2C94C;
+  --easm-medium-text: #F2C94C;
+  --easm-medium-bg: rgba(242, 201, 76, 0.16);
+  --easm-low: #479EF5;
+  --easm-low-bg: rgba(71, 158, 245, 0.16);
+  --easm-arl: #4FD1D5;
+  --easm-ok: #54B054;
+  --easm-ok-bg: rgba(84, 176, 84, 0.16);
+  --easm-neutral-pill-bg: #363636;
+  --easm-track: #3D3D3D;
+  --easm-divider: #363636;
+  --easm-card-border: #383838;
+  --easm-card-shadow: 0 2px 6px 0 rgba(0, 0, 0, 0.28);
+  --easm-card-shadow-hover: 0 4px 12px 0 rgba(0, 0, 0, 0.38);
 }
 
 .dashboard-section {
   width: 100%;
 }
 
+/* ========================================================
+   顶部 Microsoft Defender Command Bar
+   ======================================================== */
+.dashboard-meta-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  padding: 2px 2px 4px;
+}
+
+.meta-bar-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.meta-subtitle {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--arl-text-color);
+  letter-spacing: -0.1px;
+}
+
+.meta-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 2px 10px;
+  border-radius: 12px;
+  background: var(--easm-neutral-pill-bg);
+  color: var(--arl-text-secondary);
+}
+
+.meta-status-pill.is-active {
+  background: var(--easm-brand-soft);
+  color: var(--easm-brand);
+}
+
+.meta-status-pill.is-queued {
+  background: var(--easm-medium-bg);
+  color: var(--easm-medium-text);
+}
+
+.meta-status-pill.is-healthy {
+  background: var(--easm-ok-bg);
+  color: var(--easm-ok);
+}
+
+.meta-command-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.fluent-cmd-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--arl-text-color);
+  font-size: 13px;
+  font-weight: 500;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background-color 0.16s ease, color 0.16s ease;
+}
+
+.fluent-cmd-btn:hover:not(:disabled) {
+  background: var(--arl-bg-hover);
+}
+
+.fluent-cmd-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.fluent-cmd-btn .cmd-icon {
+  font-size: 14px;
+  color: var(--easm-brand);
+}
+
+.cmd-divider {
+  width: 1px;
+  height: 16px;
+  background: var(--arl-border-color);
+  margin: 0 6px;
+}
+
+.meta-updated-time {
+  font-size: 12px;
+  color: var(--arl-text-secondary);
+  font-family: var(--arl-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 克制状态圆点 */
+.status-dot-sm {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+  background: var(--arl-text-muted);
+}
+
+.status-dot-sm.is-running { background: var(--easm-brand); }
+.status-dot-sm.is-ok,
+.status-dot-sm.is-pulse-green { background: var(--easm-ok); }
+.status-dot-sm.is-waiting,
+.status-dot-sm.is-pulse-orange { background: var(--easm-medium); }
+.status-dot-sm.is-danger,
+.status-dot-sm.is-pulse-red { background: var(--easm-critical); }
+
+.status-dot-sm.pulse-subtle {
+  animation: subtle-breathe 2.4s ease-in-out infinite;
+}
+
+.inline-dot {
+  margin-left: 6px;
+  vertical-align: middle;
+}
+
+@keyframes subtle-breathe {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
 .stat-row,
 .main-row,
 .widget-row {
-  margin-left: -7px !important;
-  margin-right: -7px !important;
+  margin-left: -8px !important;
+  margin-right: -8px !important;
   margin-top: 0 !important;
   margin-bottom: 0 !important;
   align-items: stretch;
@@ -1569,57 +1884,35 @@ onUnmounted(() => {
 }
 
 /* ========================================================
-   先锋科技感安全态势卡片 (Tech-Modern Posture Cards)
+   Fluent UI 2 纯白柔影浮层卡基底
    ======================================================== */
-.modern-stat-card {
-  height: 100%;
-  border-radius: 12px;
-  transition: all 0.28s cubic-bezier(0.2, 0, 0, 1);
-  overflow: hidden;
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.03);
-  border: 1px solid var(--arl-border-color);
+.easm-card {
+  border-radius: 8px;
+  border: 1px solid var(--easm-card-border) !important;
   background: var(--arl-bg-container);
-  position: relative;
+  box-shadow: var(--easm-card-shadow) !important;
+  transition: box-shadow 0.2s ease, border-color 0.2s ease;
+  overflow: hidden;
 }
 
-.modern-stat-card:hover {
-  transform: translateY(-3px);
-  box-shadow: 0 10px 24px -4px rgba(0, 0, 0, 0.08), 0 0 0 1px rgba(var(--arl-theme-color-rgb, 24, 144, 255), 0.25);
+.posture-card {
+  height: 100%;
 }
 
-.card-ambient-glow {
-  position: absolute;
-  right: -24px;
-  top: -24px;
-  width: 110px;
-  height: 110px;
-  border-radius: 50%;
-  filter: blur(34px);
-  pointer-events: none;
-  opacity: 0.45;
-  z-index: 0;
-  transition: opacity 0.3s ease;
+.posture-card.clickable-card {
+  cursor: pointer;
 }
-.modern-stat-card:hover .card-ambient-glow {
-  opacity: 0.75;
-}
-.card-ambient-glow.primary { background: rgba(var(--arl-theme-color-rgb, 24, 144, 255), 0.45); }
-.card-ambient-glow.success { background: rgba(82, 196, 26, 0.4); }
-.card-ambient-glow.danger { background: rgba(245, 34, 45, 0.38); }
-.card-ambient-glow.dark { background: rgba(114, 46, 209, 0.35); }
 
-.modern-stat-card :deep(.ant-card-body) {
-  padding: 14px 16px;
+.posture-card:hover {
+  box-shadow: var(--easm-card-shadow-hover) !important;
+}
+
+.posture-card :deep(.ant-card-body) {
+  padding: 18px 20px 16px;
   height: 100%;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  position: relative;
-  z-index: 1;
-}
-
-.clickable-card {
-  cursor: pointer;
 }
 
 .card-inner {
@@ -1627,73 +1920,65 @@ onUnmounted(() => {
   flex-direction: column;
   height: 100%;
   justify-content: space-between;
+  gap: 12px;
 }
 
 .card-top-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 6px;
+  gap: 8px;
 }
 
 .card-title-text {
   font-size: 13px;
-  color: var(--arl-text-color);
-  opacity: 0.78;
-  font-weight: 500;
-  letter-spacing: 0.2px;
+  color: var(--arl-text-secondary);
+  font-weight: 600;
 }
 
-.stat-icon-box {
-  width: 38px;
-  height: 38px;
-  border-radius: 10px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 19px;
+/* 去除厚重灰色图标盒，采用清澈无框 Fluent 图标 */
+.card-header-glyph {
+  font-size: 17px;
   flex-shrink: 0;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.04);
-  transition: transform 0.25s cubic-bezier(0.2, 0, 0, 1);
+  color: var(--easm-brand);
+  opacity: 0.9;
 }
-.modern-stat-card:hover .stat-icon-box {
-  transform: scale(1.1);
+
+.card-header-glyph.is-danger {
+  color: var(--easm-critical);
 }
-.stat-icon-box.primary {
-  background: var(--arl-theme-soft-bg);
-  color: var(--arl-theme-color);
-}
-.stat-icon-box.success {
-  background: rgba(82, 196, 26, 0.12);
-  color: #52c41a;
-}
-.stat-icon-box.danger {
-  background: rgba(245, 34, 45, 0.12);
-  color: #f5222d;
-}
-.stat-icon-box.dark {
-  background: var(--arl-bg-light);
-  color: var(--arl-text-color);
+
+.card-header-glyph.is-muted {
+  color: var(--arl-text-secondary);
 }
 
 .card-metric-num {
-  font-size: 32px;
-  font-weight: 700;
+  font-size: 34px;
+  font-weight: 600;
   color: var(--arl-text-color);
   line-height: 1.15;
-  letter-spacing: -0.5px;
+  letter-spacing: -0.6px;
   font-variant-numeric: tabular-nums;
   font-feature-settings: "tnum";
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  margin: 4px 0 8px 0;
+  margin: 2px 0 4px;
+}
+
+.card-metric-num.is-brand-link {
+  color: var(--easm-brand);
+}
+
+.posture-card.clickable-card:hover .card-metric-num.is-brand-link {
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 4px;
 }
 
 .card-footer-ribbon {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding-top: 6px;
-  border-top: 1px dashed var(--arl-border-color);
+  gap: 8px;
+  padding-top: 8px;
   font-size: 12px;
 }
 
@@ -1701,230 +1986,266 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
 }
 
 .status-text {
-  font-size: 11px;
-  color: var(--arl-text-color);
-  opacity: 0.55;
-}
-
-.beacon-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--arl-theme-color);
-}
-
-.pulse-beacon {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  display: inline-block;
-  position: relative;
-}
-.pulse-beacon.green {
-  background: #52c41a;
-  box-shadow: 0 0 0 rgba(82, 196, 26, 0.6);
-  animation: beacon-pulse 2s infinite cubic-bezier(0.4, 0, 0.2, 1);
-}
-.pulse-beacon.red {
-  background: #ff4d4f;
-  box-shadow: 0 0 0 rgba(255, 77, 79, 0.6);
-  animation: beacon-pulse-danger 1.8s infinite cubic-bezier(0.4, 0, 0.2, 1);
-}
-.inline-pulse {
-  vertical-align: middle;
-  margin-left: 4px;
-}
-
-@keyframes beacon-pulse {
-  0% { transform: scale(0.9); box-shadow: 0 0 0 0 rgba(82, 196, 26, 0.7); }
-  70% { transform: scale(1.1); box-shadow: 0 0 0 6px rgba(82, 196, 26, 0); }
-  100% { transform: scale(0.9); box-shadow: 0 0 0 0 rgba(82, 196, 26, 0); }
-}
-
-@keyframes beacon-pulse-danger {
-  0% { transform: scale(0.9); box-shadow: 0 0 0 0 rgba(255, 77, 79, 0.7); }
-  70% { transform: scale(1.1); box-shadow: 0 0 0 6px rgba(255, 77, 79, 0); }
-  100% { transform: scale(0.9); box-shadow: 0 0 0 0 rgba(255, 77, 79, 0); }
-}
-
-.trend-badge {
-  font-size: 11px;
-  padding: 1px 6px;
-  border-radius: 4px;
-  font-weight: 500;
-}
-.trend-badge.positive {
-  background: rgba(82, 196, 26, 0.1);
-  color: #52c41a;
+  font-size: 12px;
+  color: var(--arl-text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .footer-link-hint {
-  font-size: 11px;
-  color: var(--arl-theme-color);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--easm-brand);
   cursor: pointer;
-  opacity: 0.85;
-  transition: opacity 0.2s;
+  flex-shrink: 0;
 }
+
 .footer-link-hint:hover {
-  opacity: 1;
   text-decoration: underline;
 }
 
-/* 双指标单元排版 (今日侦察 & GitHub) */
+/* 双指标单元排版 */
 .dual-metric-wrap {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin: 4px 0 8px 0;
+  margin: 2px 0;
 }
+
 .metric-cell {
   flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
-  padding: 2px 4px;
+  padding: 4px 8px;
+  margin: 0 -8px;
   border-radius: 6px;
-  transition: background 0.2s;
+  transition: background-color 0.16s ease;
 }
+
+.metric-cell.clickable-cell {
+  cursor: pointer;
+}
+
 .metric-cell.clickable-cell:hover {
-  background: var(--arl-bg-light);
+  background: var(--arl-bg-hover);
 }
+
 .cell-val {
-  font-size: 24px;
-  font-weight: 700;
+  font-size: 28px;
+  font-weight: 600;
   line-height: 1.2;
+  color: var(--arl-text-color);
   font-variant-numeric: tabular-nums;
   font-feature-settings: "tnum";
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace;
 }
-.cell-val.success-val { color: #52c41a; }
-.cell-val.primary-val { color: var(--arl-theme-color); }
-.cell-val.danger-val { color: #ff4d4f; }
-.cell-val.warning-val { color: #faad14; }
+
+.cell-val.is-brand {
+  color: var(--easm-brand);
+}
+
+.cell-val.val-danger {
+  color: var(--easm-critical);
+}
 
 .cell-lbl {
-  font-size: 11px;
-  color: var(--arl-text-color);
-  opacity: 0.55;
-  margin-top: 2px;
+  font-size: 12px;
+  color: var(--arl-text-secondary);
+  margin-top: 3px;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
+
 .metric-divider {
   width: 1px;
-  height: 28px;
-  background: var(--arl-border-color);
-  margin: 0 8px;
+  height: 32px;
+  background: var(--easm-divider);
+  margin: 0 14px;
   flex-shrink: 0;
 }
 
-/* 漏洞全景矩阵 */
+/* 卡片 3: 漏洞风险概览（8px Fluent 堆叠条 + 清爽微色点） */
 .vuln-matrix-header {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  margin: 4px 0 8px 0;
+  gap: 8px;
 }
+
+.vuln-total-group {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
 .vuln-total-num {
-  font-size: 26px;
-  font-weight: 700;
+  font-size: 28px;
+  font-weight: 600;
+  line-height: 1.15;
   color: var(--arl-text-color);
   font-variant-numeric: tabular-nums;
 }
+
 .vuln-total-unit {
   font-size: 11px;
-  color: var(--arl-text-color);
-  opacity: 0.5;
-  font-weight: normal;
-  margin-left: 4px;
-}
-.critical-alert-tag {
-  font-size: 11px;
-  border-radius: 4px;
-  margin: 0;
-  padding: 0 6px;
-  line-height: 20px;
+  color: var(--arl-text-secondary);
+  font-weight: 400;
 }
 
-.vuln-pill-row {
-  display: flex;
+.risk-status-badge {
+  display: inline-flex;
   align-items: center;
   gap: 5px;
-  margin-top: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 9px;
+  border-radius: 12px;
+  line-height: 16px;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
-.vuln-pill {
-  flex: 1;
+
+.risk-status-badge.is-alert {
+  color: var(--easm-critical);
+  background: var(--easm-critical-bg);
+}
+
+.risk-status-badge.is-healthy {
+  color: var(--easm-ok);
+  background: var(--easm-ok-bg);
+}
+
+.vuln-stack-bar {
+  width: 100%;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--easm-track);
+  overflow: hidden;
+  display: flex;
+  gap: 2px;
+}
+
+.vuln-stack-seg {
+  height: 100%;
+  border-radius: 2px;
+  transition: width 0.3s ease;
+}
+
+.vuln-stack-seg.critical { background: var(--easm-critical); }
+.vuln-stack-seg.high { background: var(--easm-high); }
+.vuln-stack-seg.medium { background: var(--easm-medium); }
+.vuln-stack-seg.low { background: var(--easm-low); }
+.vuln-stack-seg.arl { background: var(--easm-arl); }
+
+.vuln-stack-empty {
+  width: 100%;
+  height: 100%;
+  background: var(--easm-track);
+}
+
+.vuln-breakdown-row {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 4px;
+  padding-top: 2px;
+}
+
+.vuln-stat-item {
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
-  padding: 3px 2px;
+  gap: 2px;
+  padding: 4px 2px;
   border-radius: 6px;
   cursor: pointer;
-  transition: all 0.2s ease;
-  line-height: 1.2;
-}
-.vuln-pill:hover {
-  transform: translateY(-2px);
-  filter: brightness(1.12);
-  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.12);
-}
-.vuln-pill .pill-name {
-  font-size: 10px;
-  color: rgba(255, 255, 255, 0.85);
-  font-weight: 500;
-}
-.vuln-pill .pill-cnt {
-  font-size: 13px;
-  font-weight: 700;
-  color: #fff;
-  font-family: monospace;
-}
-.vuln-pill.critical { background: linear-gradient(180deg, #ef4444 0%, #dc2626 100%); }
-.vuln-pill.high { background: linear-gradient(180deg, #f97316 0%, #ea580c 100%); }
-.vuln-pill.medium { background: linear-gradient(180deg, #f59e0b 0%, #d97706 100%); }
-.vuln-pill.low { background: linear-gradient(180deg, #3b82f6 0%, #2563eb 100%); }
-.vuln-pill.arl { background: linear-gradient(180deg, #a855f7 0%, #9333ea 100%); }
-.vuln-pill.empty {
-  opacity: 0.5;
-  background: var(--arl-bg-light);
-  border: 1px solid var(--arl-border-color);
-  box-shadow: none;
-}
-.vuln-pill.empty .pill-name,
-.vuln-pill.empty .pill-cnt {
-  color: var(--arl-text-color);
-  opacity: 0.7;
+  transition: background-color 0.16s ease;
 }
 
-.intel-tooltip-box {
+.vuln-stat-item:hover {
+  background: var(--arl-bg-hover);
+}
+
+.vuln-stat-item.is-empty {
+  opacity: 0.48;
+}
+
+.vuln-stat-item.is-empty:hover {
+  opacity: 0.88;
+}
+
+.vuln-stat-top {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+}
+
+.vuln-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.vuln-dot.critical { background: var(--easm-critical); }
+.vuln-dot.high { background: var(--easm-high); }
+.vuln-dot.medium { background: var(--easm-medium); }
+.vuln-dot.low { background: var(--easm-low); }
+.vuln-dot.arl { background: var(--easm-arl); }
+
+.vuln-stat-name {
+  font-size: 11px;
+  color: var(--arl-text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vuln-stat-cnt {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--arl-text-color);
+  font-family: var(--arl-font-mono);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+.intel-tooltip-box,
+.tooltip-detail-box {
   font-size: 12px;
   line-height: 1.6;
 }
+
 .tooltip-title {
   font-weight: 600;
-  color: #faad14;
+  color: #FFFFFF;
   margin-bottom: 2px;
 }
+
 .tooltip-sep {
-  border-top: 1px dashed rgba(255,255,255,0.3);
+  border-top: 1px dashed rgba(255, 255, 255, 0.25);
   margin: 6px 0;
 }
 
 /* ========================================================
-   Row 2: 紧凑型系统算力与调度健康度胶囊条 (Compact Health Ribbon)
+   Row 2: 通透系统算力与调度健康状态条
    ======================================================== */
 .health-ribbon-bar {
   background: var(--arl-bg-container);
-  border: 1px solid var(--arl-border-color);
-  border-radius: 12px;
-  padding: 8px 18px;
-  box-shadow: 0 2px 8px rgba(0,0,0,0.02);
+  border: 1px solid var(--easm-card-border);
+  border-radius: 8px;
+  padding: 12px 20px;
+  box-shadow: var(--easm-card-shadow);
   display: flex;
   align-items: center;
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
 }
 
 .ribbon-items-container {
@@ -1933,7 +2254,7 @@ onUnmounted(() => {
   justify-content: space-between;
   width: 100%;
   flex-wrap: wrap;
-  gap: 12px;
+  gap: 12px 16px;
 }
 
 .ribbon-item {
@@ -1943,70 +2264,53 @@ onUnmounted(() => {
   font-size: 12px;
 }
 
+.ribbon-item.cursor-help {
+  cursor: help;
+}
+
 .ribbon-item.cursor-pointer {
   cursor: pointer;
-  padding: 2px 8px;
-  border-radius: 4px;
-  transition: background 0.2s;
+  padding: 4px 8px;
+  margin: -4px -8px;
+  border-radius: 6px;
+  transition: background-color 0.16s ease;
 }
+
 .ribbon-item.cursor-pointer:hover {
-  background: var(--arl-bg-light);
+  background: var(--arl-bg-hover);
 }
 
 .ribbon-icon {
   font-size: 14px;
+  color: var(--easm-brand);
+  opacity: 0.85;
 }
-.ribbon-icon.cpu-color { color: var(--arl-theme-color); }
-.ribbon-icon.mem-color { color: #fa8c16; }
-.ribbon-icon.disk-color { color: #52c41a; }
-.ribbon-icon.celery-color { color: #722ed1; }
-.ribbon-icon.proxy-color { color: #1677ff; }
-
-.pulse-beacon.orange {
-  background: #fa8c16;
-  box-shadow: 0 0 0 rgba(250, 140, 22, 0.6);
-  animation: beacon-pulse 2s infinite cubic-bezier(0.4, 0, 0.2, 1);
-}
-
-.proxy-ribbon-pill {
-  font-size: 12px;
-  font-weight: 500;
-  padding: 2px 8px;
-  border-radius: 4px;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-.proxy-ribbon-pill.is-ok { color: #52c41a; background: rgba(82, 196, 26, 0.1); }
-.proxy-ribbon-pill.is-warning { color: #fa8c16; background: rgba(250, 140, 22, 0.12); }
-.proxy-ribbon-pill.is-info { color: #1677ff; background: rgba(22, 119, 255, 0.1); }
-.proxy-ribbon-pill.is-danger { color: #ff4d4f; background: rgba(255, 77, 79, 0.12); }
 
 .ribbon-name {
-  color: var(--arl-text-color);
-  opacity: 0.65;
+  color: var(--arl-text-secondary);
   font-weight: 500;
 }
 
 .ribbon-val {
   font-weight: 600;
-  font-family: monospace;
+  font-family: var(--arl-font-mono);
+  font-variant-numeric: tabular-nums;
   color: var(--arl-text-color);
 }
-.ribbon-val.text-danger { color: #ff4d4f !important; }
-.ribbon-val.text-warning { color: #faad14 !important; }
+
+.ribbon-val.text-danger { color: var(--easm-critical) !important; }
+.ribbon-val.text-warning { color: var(--easm-medium-text) !important; }
 
 .ribbon-subval {
   font-size: 11px;
-  color: var(--arl-text-color);
-  opacity: 0.45;
-  font-family: monospace;
+  color: var(--arl-text-muted);
+  font-family: var(--arl-font-mono);
 }
 
 .ribbon-progress-track {
-  width: 50px;
-  height: 5px;
-  background: var(--arl-border-color);
+  width: 64px;
+  height: 6px;
+  background: var(--easm-track);
   border-radius: 3px;
   overflow: hidden;
 }
@@ -2014,76 +2318,132 @@ onUnmounted(() => {
 .ribbon-progress-bar {
   height: 100%;
   border-radius: 3px;
-  transition: width 0.3s ease;
+  background: var(--easm-brand);
+  transition: width 0.3s ease, background-color 0.2s ease;
 }
 
-.ribbon-alert-tag {
-  margin: 0;
-  padding: 0 4px;
-  font-size: 10px;
+.ribbon-progress-bar.is-warning {
+  background: var(--easm-medium);
+}
+
+.ribbon-progress-bar.is-danger {
+  background: var(--easm-critical);
+}
+
+.ribbon-alert-pill {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 10px;
   line-height: 16px;
+}
+
+.ribbon-alert-pill.is-danger {
+  color: var(--easm-critical);
+  background: var(--easm-critical-bg);
+}
+
+.ribbon-alert-pill.is-warning {
+  color: var(--easm-medium-text);
+  background: var(--easm-medium-bg);
 }
 
 .ribbon-divider {
   width: 1px;
-  height: 16px;
-  background: var(--arl-border-color);
+  height: 18px;
+  background: var(--easm-divider);
 }
 
 .ribbon-task-badges {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
+
 .task-badge {
   font-size: 12px;
   font-weight: 500;
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   cursor: pointer;
-  padding: 2px 6px;
-  border-radius: 4px;
-  transition: all 0.2s ease;
+  padding: 2px 9px;
+  border-radius: 12px;
+  color: var(--arl-text-secondary);
+  background: var(--easm-neutral-pill-bg);
+  transition: filter 0.16s ease;
 }
+
 .task-badge:hover {
-  background: var(--arl-bg-hover);
-  filter: brightness(1.1);
+  filter: brightness(0.96);
 }
-.task-badge.running { color: #52c41a; }
-.task-badge.waiting { color: #fa8c16; }
+
+.task-badge.is-running {
+  color: var(--easm-brand);
+  background: var(--easm-brand-soft);
+}
+
+.task-badge.is-waiting {
+  color: var(--easm-medium-text);
+  background: var(--easm-medium-bg);
+}
+
 .task-badge .num {
-  font-family: monospace;
-  font-weight: 700;
+  font-family: var(--arl-font-mono);
+  font-weight: 600;
+}
+
+.proxy-ribbon-pill {
+  font-size: 12px;
+  font-weight: 500;
+  padding: 2px 10px;
+  border-radius: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.proxy-ribbon-pill.is-ok {
+  color: var(--easm-ok);
+  background: var(--easm-ok-bg);
+}
+
+.proxy-ribbon-pill.is-warning {
+  color: var(--easm-medium-text);
+  background: var(--easm-medium-bg);
+}
+
+.proxy-ribbon-pill.is-info {
+  color: var(--easm-low);
+  background: var(--easm-low-bg);
+}
+
+.proxy-ribbon-pill.is-danger {
+  color: var(--easm-critical);
+  background: var(--easm-critical-bg);
 }
 
 .ribbon-arrow {
   font-size: 10px;
-  color: var(--arl-text-color);
-  opacity: 0.4;
+  color: var(--arl-text-muted);
 }
 
 /* ========================================================
-   主体卡片与联动布局 (Main Cards: Chart & Log)
+   Row 3: 主体态势卡片（360px 舒展高度）
    ======================================================== */
 .main-card {
-  height: 310px;
+  height: 360px;
   display: flex;
   flex-direction: column;
-  border-radius: 10px;
-  overflow: hidden;
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.04);
-  border: 1px solid var(--arl-border-color);
-  background: var(--arl-bg-container);
 }
 
 .main-card :deep(.ant-card-head),
 .widget-card :deep(.ant-card-head) {
-  min-height: 44px;
-  padding: 0 16px;
-  border-bottom: 1px solid var(--arl-border-color);
+  min-height: 50px;
+  padding: 0 20px;
+  border-bottom: 1px solid var(--easm-divider) !important;
   font-size: 14px;
-  font-weight: 500;
+  font-weight: 600;
   display: flex;
   align-items: center;
   flex-shrink: 0;
@@ -2099,7 +2459,7 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  padding: 10px 14px;
+  padding: 14px 20px 16px;
   overflow: hidden;
 }
 
@@ -2108,6 +2468,7 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   width: 100%;
+  gap: 8px;
 }
 
 .card-header-title {
@@ -2117,11 +2478,13 @@ onUnmounted(() => {
   font-size: 14px;
   font-weight: 600;
   color: var(--arl-text-color);
+  min-width: 0;
 }
 
 .card-header-icon {
-  color: var(--arl-theme-color);
-  font-size: 16px;
+  color: var(--easm-brand);
+  font-size: 15px;
+  flex-shrink: 0;
 }
 
 .trend-controls {
@@ -2130,44 +2493,48 @@ onUnmounted(() => {
   gap: 10px;
 }
 
-.metric-filter-group {
-  display: flex;
+/* Fluent 轻量无框 Pivot 切换器 */
+.fluent-pivot-group {
+  display: inline-flex;
   align-items: center;
-  background: var(--arl-bg-light);
-  border: 1px solid var(--arl-border-color);
-  border-radius: 6px;
-  padding: 2px;
-  gap: 2px;
+  gap: 4px;
 }
 
-.filter-pill {
-  font-size: 11px;
-  padding: 1px 8px;
-  border-radius: 4px;
+.pivot-item {
+  font-size: 12px;
+  padding: 3px 9px;
+  border-radius: 6px;
   cursor: pointer;
-  color: var(--arl-text-color);
-  opacity: 0.65;
-  transition: all 0.2s ease;
+  color: var(--arl-text-secondary);
+  font-weight: 500;
+  transition: color 0.16s ease, background-color 0.16s ease;
   user-select: none;
+  white-space: nowrap;
 }
-.filter-pill:hover {
-  opacity: 1;
+
+.fluent-pivot-group.compact .pivot-item {
+  font-size: 11px;
+  padding: 2px 8px;
 }
-.filter-pill.active {
-  background: var(--arl-bg-container);
-  color: var(--arl-theme-color);
-  opacity: 1;
+
+.pivot-item:hover {
+  color: var(--arl-text-color);
+  background: var(--arl-bg-hover);
+}
+
+.pivot-item.active {
+  background: var(--easm-brand-soft);
+  color: var(--easm-brand);
   font-weight: 600;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
 }
 
 .range-tag {
   font-size: 11px;
-  color: var(--arl-text-color);
-  opacity: 0.5;
-  border: 1px solid var(--arl-border-color);
-  padding: 2px 6px;
-  border-radius: 4px;
+  color: var(--arl-text-secondary);
+  background: var(--easm-neutral-pill-bg);
+  padding: 2px 8px;
+  border-radius: 10px;
+  white-space: nowrap;
 }
 
 .card-body-wrapper {
@@ -2183,37 +2550,12 @@ onUnmounted(() => {
 .echarts-box {
   width: 100%;
   height: 100%;
-  min-height: 240px;
+  min-height: 270px;
 }
 
 /* ========================================================
-   系统动态与审计流 (Smart Audit Stream)
+   安全动态流（去“框套框”：纯白底 + 极淡分割线）
    ======================================================== */
-.log-filter-group {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.log-tab-item {
-  font-size: 11px;
-  padding: 2px 6px;
-  border-radius: 4px;
-  cursor: pointer;
-  color: var(--arl-text-color);
-  opacity: 0.6;
-  transition: all 0.2s;
-}
-.log-tab-item:hover {
-  opacity: 0.9;
-}
-.log-tab-item.active {
-  background: var(--arl-bg-light);
-  color: var(--arl-theme-color);
-  font-weight: 600;
-  opacity: 1;
-}
-
 .log-scroll-area {
   flex: 1;
   min-height: 0;
@@ -2227,195 +2569,182 @@ onUnmounted(() => {
 .task-stream-container::-webkit-scrollbar {
   width: 5px;
 }
+
 .log-scroll-area::-webkit-scrollbar-track,
 .task-stream-container::-webkit-scrollbar-track {
   background: transparent;
 }
+
 .log-scroll-area::-webkit-scrollbar-thumb,
 .task-stream-container::-webkit-scrollbar-thumb {
   background: var(--arl-border-color);
   border-radius: 4px;
-  transition: background-color 0.2s;
-}
-.log-scroll-area::-webkit-scrollbar-thumb:hover,
-.task-stream-container::-webkit-scrollbar-thumb:hover {
-  background: var(--arl-theme-color);
 }
 
 .log-list-container {
   display: flex;
   flex-direction: column;
-  gap: 6px;
 }
 
 .heartbeat-group-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 5px 8px;
-  background: var(--arl-bg-light);
+  padding: 7px 10px;
+  margin: 4px 0;
+  background: var(--easm-neutral-pill-bg);
   border-radius: 6px;
-  border: 1px dashed var(--arl-border-color);
   cursor: pointer;
-  font-size: 11px;
-  color: var(--arl-text-color);
-  opacity: 0.7;
-  transition: all 0.2s;
+  font-size: 12px;
+  color: var(--arl-text-secondary);
+  transition: color 0.16s ease, background-color 0.16s ease;
 }
+
 .heartbeat-group-row:hover {
-  opacity: 1;
-  border-color: var(--arl-theme-color);
+  color: var(--arl-text-color);
+  background: var(--arl-bg-hover);
 }
+
 .heartbeat-info {
   display: flex;
   align-items: center;
   gap: 6px;
 }
-.heartbeat-spin {
-  font-size: 10px;
-  color: var(--arl-theme-color);
+
+.heartbeat-icon {
+  font-size: 11px;
+  color: var(--easm-brand);
 }
+
 .heartbeat-toggle {
-  font-size: 10px;
-  color: var(--arl-theme-color);
-  display: flex;
+  font-size: 11px;
+  color: var(--easm-brand);
+  font-weight: 500;
+  display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: 3px;
+}
+
+.toggle-chevron {
+  font-size: 10px;
 }
 
 .heartbeat-expanded-box {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding-left: 10px;
-  border-left: 2px solid var(--arl-border-color);
-}
-.heartbeat-sub-item {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11px;
-  padding: 3px 6px;
+  padding-left: 12px;
+  border-left: 2px solid var(--easm-divider);
+  margin-bottom: 4px;
 }
 
-.log-stream-item {
+.log-list-row {
   cursor: pointer;
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: var(--arl-bg-light);
-  border: 1px solid var(--arl-border-color);
-  transition: all 0.22s ease;
-  display: flex;
-  gap: 10px;
-  position: relative;
-  overflow: hidden;
-}
-.log-stream-item:hover {
-  border-color: var(--arl-theme-color);
-  background: var(--arl-bg-container);
-  transform: translateX(3px);
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.04);
-}
-.log-stream-item.has-alert {
-  border-color: rgba(255, 77, 79, 0.35);
-  background: rgba(255, 77, 79, 0.04);
-}
-
-.log-indicator-stripe {
-  width: 3px;
-  border-radius: 3px;
-  align-self: stretch;
-  flex-shrink: 0;
-  background: var(--arl-theme-color);
-}
-.log-indicator-stripe.cve { background: #fa8c16; }
-.log-indicator-stripe.monitor { background: #722ed1; }
-.log-indicator-stripe.error { background: #ff4d4f; }
-.log-indicator-stripe.warning { background: #faad14; }
-.log-indicator-stripe.info { background: var(--arl-theme-color); }
-
-.log-stream-body {
-  flex: 1;
-  min-width: 0;
+  padding: 10px 8px;
+  border-bottom: 1px solid var(--easm-divider);
+  border-radius: 4px;
+  transition: background-color 0.16s ease;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
+}
+
+.log-list-row:last-child {
+  border-bottom: none;
+}
+
+.log-list-row:hover {
+  background: var(--arl-bg-hover);
+}
+
+.log-list-row.is-error-row {
+  background: var(--easm-critical-bg);
+}
+
+.heartbeat-sub-item {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  font-size: 11px;
+}
+
+.log-msg-preview {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--arl-text-secondary);
 }
 
 .log-item-top {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 8px;
 }
 
 .log-tag-group {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
 }
 
 .log-type-tag {
-  font-size: 10px;
-  font-weight: 600;
-  padding: 1px 6px;
-  border-radius: 4px;
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
+  font-size: 11px;
+  font-weight: 500;
+  padding: 1px 7px;
+  border-radius: 10px;
   line-height: 16px;
+  color: var(--arl-text-secondary);
+  background: var(--easm-neutral-pill-bg);
 }
-.log-type-tag.cve {
-  background: rgba(250, 140, 22, 0.12);
-  color: #fa8c16;
-}
+
 .log-type-tag.monitor {
-  background: rgba(114, 46, 209, 0.12);
-  color: #722ed1;
+  color: var(--easm-brand);
+  background: var(--easm-brand-soft);
 }
-.log-type-tag.error {
-  background: rgba(255, 77, 79, 0.12);
-  color: #ff4d4f;
-}
+
+.log-type-tag.cve,
 .log-type-tag.warning {
-  background: rgba(250, 173, 20, 0.12);
-  color: #faad14;
+  color: var(--easm-medium-text);
+  background: var(--easm-medium-bg);
 }
-.log-type-tag.info {
-  background: var(--arl-theme-soft-bg);
-  color: var(--arl-theme-color);
-}
-.log-tag-icon {
-  font-size: 10px;
+
+.log-type-tag.error {
+  color: var(--easm-critical);
+  background: var(--easm-critical-bg);
 }
 
 .cve-inline-pill {
   font-size: 11px;
-  font-weight: 700;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  color: #e53935;
-  background: rgba(229, 57, 53, 0.08);
-  padding: 0 5px;
-  border-radius: 3px;
-  line-height: 16px;
+  font-weight: 600;
+  font-family: var(--arl-font-mono);
+  color: var(--easm-critical);
+  background: var(--easm-critical-bg);
+  padding: 0 6px;
+  border-radius: 4px;
+  line-height: 18px;
 }
 
 .log-item-time {
-  font-size: 10px;
-  color: var(--arl-text-color);
-  opacity: 0.45;
-  font-family: monospace;
+  font-size: 11px;
+  color: var(--arl-text-muted);
+  font-family: var(--arl-font-mono);
+  flex-shrink: 0;
 }
 
 .log-item-msg {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--arl-text-color);
-  opacity: 0.8;
   line-height: 1.45;
-  word-break: break-all;
+  word-break: break-word;
 }
+
 .cve-msg-highlight {
-  color: var(--arl-text-color);
-  opacity: 0.75;
+  color: var(--arl-text-secondary);
 }
 
 .empty-log-box {
@@ -2427,17 +2756,12 @@ onUnmounted(() => {
 }
 
 /* ========================================================
-   Row 4: 拓展卡片 (Widgets: Fingerprint, Vuln Pie, Tasks)
+   Row 4: 底部三栏洞察（296px 舒展高度）
    ======================================================== */
 .widget-card {
-  height: 255px;
+  height: 296px;
   display: flex;
   flex-direction: column;
-  border-radius: 12px;
-  overflow: hidden;
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.03);
-  border: 1px solid var(--arl-border-color);
-  background: var(--arl-bg-container);
 }
 
 .widget-card :deep(.ant-card-body) {
@@ -2445,21 +2769,22 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  padding: 10px 14px;
+  padding: 14px 20px 16px;
   overflow: hidden;
 }
 
 .widget-extra-link {
   font-size: 12px;
-  color: var(--arl-theme-color);
+  font-weight: 500;
+  color: var(--easm-brand);
   cursor: pointer;
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 2px;
-  transition: opacity 0.2s;
+  gap: 3px;
+  flex-shrink: 0;
 }
+
 .widget-extra-link:hover {
-  opacity: 0.8;
   text-decoration: underline;
 }
 
@@ -2476,7 +2801,7 @@ onUnmounted(() => {
 .echarts-widget-box {
   width: 100%;
   height: 100%;
-  min-height: 180px;
+  min-height: 210px;
 }
 
 .empty-widget-box {
@@ -2486,64 +2811,61 @@ onUnmounted(() => {
   justify-content: center;
 }
 
-/* 指纹列表 */
+/* Defender EASM 横向条形分布：Web 组件指纹 TOP 5 */
 .finger-list-container {
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  padding-top: 2px;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .finger-rank-row {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  flex-direction: column;
+  gap: 5px;
   cursor: pointer;
-  padding: 4px 6px;
+  padding: 5px 8px;
+  margin: 0 -8px;
   border-radius: 6px;
-  transition: all 0.2s;
+  transition: background-color 0.16s ease;
 }
+
 .finger-rank-row:hover {
-  background-color: var(--arl-bg-light);
-  transform: translateX(2px);
+  background-color: var(--arl-bg-hover);
+}
+
+.finger-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .finger-left-box {
   display: flex;
   align-items: center;
-  gap: 6px;
-  flex: 0 1 auto;
-  max-width: 200px;
-  min-width: 110px;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.rank-index {
+  font-size: 12px;
+  font-weight: 600;
+  font-family: var(--arl-font-mono);
+  color: var(--arl-text-muted);
+  width: 14px;
+  text-align: center;
   flex-shrink: 0;
 }
 
-.rank-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  border-radius: 5px;
-  font-size: 10px;
+.rank-index.is-top {
+  color: var(--easm-brand);
   font-weight: 700;
-  color: #fff;
-  background: #cbd5e1;
-  flex-shrink: 0;
-}
-.rank-badge.rank-1 {
-  background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%);
-  box-shadow: 0 2px 6px rgba(245, 158, 11, 0.4);
-}
-.rank-badge.rank-2 {
-  background: linear-gradient(135deg, #94a3b8 0%, #64748b 100%);
-}
-.rank-badge.rank-3 {
-  background: linear-gradient(135deg, #d97706 0%, #b45309 100%);
 }
 
 .finger-name {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
   color: var(--arl-text-color);
   overflow: hidden;
@@ -2552,43 +2874,34 @@ onUnmounted(() => {
 }
 
 .finger-category-tag {
-  font-size: 9px;
-  padding: 0 4px;
-  border-radius: 3px;
-  line-height: 14px;
-  border: 1px solid var(--arl-border-color);
-  color: var(--arl-text-color);
-  opacity: 0.7;
-}
-.finger-category-tag.cdn { background: var(--arl-theme-soft-bg); color: var(--arl-theme-color); }
-.finger-category-tag.server { background: rgba(82, 196, 26, 0.1); color: #52c41a; }
-.finger-category-tag.frame { background: rgba(114, 46, 209, 0.1); color: #722ed1; }
-
-.finger-bar-wrap {
-  flex: 1;
-  min-width: 0;
+  font-size: 10px;
+  padding: 0 6px;
+  border-radius: 10px;
+  line-height: 16px;
+  background: var(--easm-neutral-pill-bg);
+  color: var(--arl-text-secondary);
+  flex-shrink: 0;
 }
 
 .finger-progress-bar {
   height: 6px;
-  background: var(--arl-border-color);
+  background: var(--easm-track);
   border-radius: 3px;
   overflow: hidden;
 }
 
 .finger-progress-fill {
   height: 100%;
-  background: linear-gradient(90deg, var(--arl-theme-color) 0%, color-mix(in srgb, var(--arl-theme-color) 35%, transparent) 100%);
+  background: var(--easm-brand);
   border-radius: 3px;
-  transition: width 0.4s ease;
+  transition: width 0.35s ease;
 }
 
 .finger-count-box {
   display: flex;
   align-items: baseline;
   justify-content: flex-end;
-  gap: 4px;
-  width: 78px;
+  gap: 6px;
   flex-shrink: 0;
 }
 
@@ -2596,68 +2909,40 @@ onUnmounted(() => {
   font-size: 12px;
   font-weight: 600;
   color: var(--arl-text-color);
-  font-family: monospace;
+  font-family: var(--arl-font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
 .finger-pct-lbl {
-  font-size: 10px;
-  color: var(--arl-text-color);
-  opacity: 0.45;
-  font-family: monospace;
+  font-size: 11px;
+  color: var(--arl-text-muted);
+  font-family: var(--arl-font-mono);
 }
 
-/* 漏洞引擎切换控件 */
-.vuln-engine-switch {
-  display: flex;
-  align-items: center;
-  background: var(--arl-bg-light);
-  border: 1px solid var(--arl-border-color);
-  border-radius: 5px;
-  padding: 1px;
-  gap: 2px;
-}
-.engine-pill {
-  font-size: 10px;
-  padding: 1px 6px;
-  border-radius: 3px;
-  cursor: pointer;
-  color: var(--arl-text-color);
-  opacity: 0.6;
-  transition: all 0.2s;
-  user-select: none;
-}
-.engine-pill:hover { opacity: 0.9; }
-.engine-pill.active {
-  background: var(--arl-bg-container);
-  color: var(--arl-theme-color);
-  font-weight: 600;
-  opacity: 1;
-  box-shadow: 0 1px 2px rgba(0,0,0,0.06);
-}
-
-/* 实时任务流 */
+/* 实时侦察流水线（去“框套框”：纯白底极淡分割线） */
 .task-stream-container {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  padding-right: 4px;
 }
 
-.task-card-item {
-  padding: 6px 10px;
-  border-radius: 8px;
-  background: var(--arl-bg-light);
+.task-list-row {
+  padding: 9px 8px;
+  border-bottom: 1px solid var(--easm-divider);
+  border-radius: 4px;
   cursor: pointer;
-  transition: all 0.22s ease;
-  border: 1px solid var(--arl-border-color);
+  transition: background-color 0.16s ease;
 }
-.task-card-item:hover {
-  border-color: var(--arl-theme-color);
-  background: var(--arl-bg-container);
-  transform: translateY(-1px);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.04);
+
+.task-list-row:last-child {
+  border-bottom: none;
+}
+
+.task-list-row:hover {
+  background: var(--arl-bg-hover);
 }
 
 .task-card-top {
@@ -2665,7 +2950,7 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 3px;
+  margin-bottom: 4px;
 }
 
 .task-name-box {
@@ -2677,29 +2962,19 @@ onUnmounted(() => {
 }
 
 .task-type-badge {
-  font-size: 9px;
-  font-weight: 600;
-  padding: 0 4px;
-  border-radius: 3px;
-  line-height: 15px;
+  font-size: 10px;
+  font-weight: 500;
+  padding: 0 6px;
+  border-radius: 10px;
+  line-height: 17px;
   flex-shrink: 0;
-}
-.task-type-badge.ip {
-  background: var(--arl-theme-soft-bg);
-  color: var(--arl-theme-color);
-}
-.task-type-badge.domain {
-  background: rgba(114, 46, 209, 0.12);
-  color: #722ed1;
-}
-.task-type-badge.scan {
-  background: rgba(82, 196, 26, 0.12);
-  color: #52c41a;
+  background: var(--easm-neutral-pill-bg);
+  color: var(--arl-text-secondary);
 }
 
 .task-name {
-  font-size: 12px;
-  font-weight: 600;
+  font-size: 13px;
+  font-weight: 500;
   color: var(--arl-text-color);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2710,33 +2985,43 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 500;
-  padding: 1px 6px;
-  border-radius: 12px;
-  line-height: 16px;
+  padding: 1px 8px;
+  border-radius: 10px;
+  line-height: 17px;
   flex-shrink: 0;
-  background: rgba(82, 196, 26, 0.1);
-  color: #52c41a;
-  border: 1px solid rgba(82, 196, 26, 0.25);
+  background: var(--easm-neutral-pill-bg);
+  color: var(--arl-text-secondary);
 }
+
 .task-status-pill .status-icon {
-  font-size: 10px;
+  font-size: 11px;
 }
+
 .task-status-pill.running {
-  background: var(--arl-theme-soft-bg);
-  color: var(--arl-theme-color);
-  border-color: var(--arl-theme-soft-border);
+  background: var(--easm-brand-soft);
+  color: var(--easm-brand);
 }
+
 .task-status-pill.waiting {
-  background: rgba(250, 140, 22, 0.1);
-  color: #fa8c16;
-  border-color: rgba(250, 140, 22, 0.25);
+  background: var(--easm-medium-bg);
+  color: var(--easm-medium-text);
 }
+
+.task-status-pill.done {
+  background: var(--easm-ok-bg);
+  color: var(--easm-ok);
+}
+
+.task-status-pill.stop {
+  background: var(--easm-neutral-pill-bg);
+  color: var(--arl-text-secondary);
+}
+
 .task-status-pill.error {
-  background: rgba(255, 77, 79, 0.1);
-  color: #ff4d4f;
-  border-color: rgba(255, 77, 79, 0.25);
+  background: var(--easm-critical-bg);
+  color: var(--easm-critical);
 }
 
 .task-card-bottom {
@@ -2744,8 +3029,7 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   font-size: 11px;
-  color: var(--arl-text-color);
-  opacity: 0.65;
+  color: var(--arl-text-secondary);
 }
 
 .task-target {
@@ -2754,26 +3038,38 @@ onUnmounted(() => {
   white-space: nowrap;
   flex: 1;
 }
+
 .task-target code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: var(--arl-font-mono);
   font-size: 11px;
   background: var(--arl-bg-subtle);
-  padding: 1px 4px;
-  border-radius: 3px;
+  padding: 1px 5px;
+  border-radius: 4px;
   color: var(--arl-text-color);
 }
+
 .target-lbl {
-  opacity: 0.6;
-  margin-right: 2px;
+  color: var(--arl-text-muted);
+  margin-right: 3px;
 }
 
 .task-time-wrap {
   flex-shrink: 0;
   margin-left: 8px;
-  font-family: monospace;
-  font-size: 10px;
-  display: flex;
+  font-family: var(--arl-font-mono);
+  font-size: 11px;
+  color: var(--arl-text-muted);
+  display: inline-flex;
   align-items: center;
+  gap: 4px;
+}
+
+.task-time-icon {
+  font-size: 10px;
+}
+
+.log-detail-section {
+  margin-top: 16px;
 }
 
 .log-message-box {
@@ -2781,7 +3077,7 @@ onUnmounted(() => {
   padding: 12px;
   background-color: var(--arl-bg-light);
   border-radius: 6px;
-  font-family: monospace;
+  font-family: var(--arl-font-mono);
   white-space: pre-wrap;
   word-wrap: break-word;
   color: var(--arl-text-color);
@@ -2792,7 +3088,7 @@ onUnmounted(() => {
   .main-row,
   .widget-row {
     flex-direction: column;
-    gap: 14px;
+    gap: 16px;
   }
   .main-col,
   .widget-col {
@@ -2801,18 +3097,18 @@ onUnmounted(() => {
   .main-card,
   .widget-card {
     height: auto;
-    min-height: 255px;
+    min-height: 296px;
   }
 }
 
-.page-error-note { color: #ff4d4f; margin-top: 2px; }
-.page-warning-note { color: #faad14; margin-top: 2px; }
-.page-small-label { font-size: 11px; }
+.page-error-note { color: var(--easm-critical); margin-top: 2px; }
+.page-warning-note { color: var(--easm-medium-text); margin-top: 2px; }
+.page-small-label { font-size: 10px; }
 
 .page-wide-text .vuln-matrix-header { flex-direction: column; align-items: flex-start; gap: 6px; }
-.page-wide-text .vuln-total-unit { display: block; margin-left: 0; line-height: 1.5; }
-.page-wide-text .critical-alert-tag { white-space: normal; max-width: 100%; }
-.page-wide-text .cell-lbl { white-space: normal; line-height: 1.5; }
+.page-wide-text .vuln-total-unit { display: block; line-height: 1.45; }
+.page-wide-text .risk-status-badge { white-space: normal; max-width: 100%; }
+.page-wide-text .cell-lbl { white-space: normal; line-height: 1.4; }
 .page-wide-text .card-header-flex { flex-wrap: wrap; row-gap: 8px; }
 .page-wide-text .trend-controls { flex-wrap: wrap; }
 .page-wide-text .main-card :deep(.ant-card-head-title) { white-space: normal; }

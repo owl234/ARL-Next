@@ -228,13 +228,34 @@ test('TaskExcelExportModal 交互流：正常导出、截断告警与后端 JSON
   });
 
   const api = vm.runInContext(
-    `${body}\n;({ selectedSheets, deduplicate, activeTaskCount, handleConfirmExport, selectAllSheets, clearSheets, resetDefaultSheets });`,
+    `${body}\n;({ selectedSheets, deduplicate, activeTaskCount, selectedCoreCount, selectedExtendedCount, isAllSheetsSelected, isDefaultSheetsSelected, isNoSheetsSelected, toggleSheet, handleConfirmExport, selectAllSheets, clearSheets, resetDefaultSheets });`,
     ctx
   );
 
   assert.equal(api.activeTaskCount.value, 1);
   assert.deepEqual(plain(api.selectedSheets.value), DEFAULT_EXCEL_SHEETS);
+  assert.equal(api.selectedCoreCount.value, DEFAULT_EXCEL_SHEETS.length);
+  assert.equal(api.selectedExtendedCount.value, 0);
+  assert.equal(api.isDefaultSheetsSelected.value, true);
+  assert.equal(api.isAllSheetsSelected.value, false);
+  assert.equal(api.isNoSheetsSelected.value, false);
   assert.equal(api.deduplicate.value, true);
+
+  // 单项勾选/取消勾选按规范顺序维护 selectedSheets，并同步分组计数
+  api.toggleSheet('url', true);
+  assert.equal(api.selectedExtendedCount.value, 1);
+  assert.equal(api.isDefaultSheetsSelected.value, false);
+  assert.equal(api.selectedSheets.value.includes('url'), true);
+  api.toggleSheet('url', false);
+  assert.equal(api.selectedExtendedCount.value, 0);
+  assert.equal(api.isDefaultSheetsSelected.value, true);
+
+  api.selectAllSheets();
+  assert.equal(api.isAllSheetsSelected.value, true);
+  api.clearSheets();
+  assert.equal(api.isNoSheetsSelected.value, true);
+  api.resetDefaultSheets();
+  assert.equal(api.isDefaultSheetsSelected.value, true);
 
   await api.handleConfirmExport();
   assert.equal(posts.length, 1);
@@ -268,4 +289,12 @@ test('TaskExcelExportModal 交互流：正常导出、截断告警与后端 JSON
   await api.handleConfirmExport();
   assert.equal(msgCalls.error.length, 1);
   assert.match(msgCalls.error[0].content, /包含无效的任务 ID/);
+});
+
+test('TaskExcelExportModal 排版回归保护：不嵌套 a-checkbox-group + a-row、使用 CSS Grid 与独立 Switch 卡片', () => {
+  const source = fs.readFileSync(new URL('../src/components/TaskExcelExportModal.vue', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /<a-checkbox-group\b/, '不应使用 a-checkbox-group 包裹多组栅格导致横向 flex 挤压');
+  assert.match(source, /grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\)/);
+  assert.match(source, /<a-switch[\s\S]*?v-model:checked="deduplicate"/);
+  assert.doesNotMatch(source, /style="/, '弹窗模板中不应散落硬编码内联样式');
 });

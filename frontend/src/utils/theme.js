@@ -2,6 +2,76 @@ import { i18n } from '../i18n/index.js';
 
 const pageText = (...args) => i18n.global.t(...args);
 
+export const DEFAULT_ENTERPRISE_THEME_COLOR = '#0F6CBD';
+export const THEME_PALETTE_VERSION_KEY = 'arl_theme_palette_version';
+export const CURRENT_THEME_PALETTE_VERSION = '3';
+
+export const ENTERPRISE_THEME_PRESETS = [
+  { key: '#0F6CBD', labelKey: 'layout.blue', swatchClass: 'theme-blue' },
+  { key: '#038387', labelKey: 'layout.cyan', swatchClass: 'theme-cyan' },
+  { key: '#107C10', labelKey: 'layout.green', swatchClass: 'theme-green' },
+  { key: '#CA5010', labelKey: 'layout.orange', swatchClass: 'theme-orange' },
+  { key: '#5B5FC7', labelKey: 'layout.iris', swatchClass: 'theme-iris' },
+];
+
+export const LEGACY_THEME_COLOR_MAP = {
+  // v1 多巴胺预设 → Fluent 2 企业明朗色
+  '#fa541c': '#0F6CBD',
+  '#1890ff': '#0F6CBD',
+  '#00bcd4': '#038387',
+  '#52c41a': '#107C10',
+  '#eb2f96': '#5B5FC7',
+  // v2 深暗色板 → Fluent 2 明朗微软色
+  '#1d4ed8': '#0F6CBD',
+  '#0f766e': '#038387',
+  '#15803d': '#107C10',
+  '#b45309': '#CA5010',
+  '#475569': '#5B5FC7',
+};
+
+/**
+ * 解析并平滑迁移本地保存的主题色：
+ * - 新浏览器默认落入商务深海蓝 (#1D4ED8)
+ * - 存量浏览器仅做一次性迁移（通过 THEME_PALETTE_VERSION_KEY 控制）：
+ *   将旧版多巴胺预设色与旧默认火山橙映射为对应企业稳重色，保留自定义壁纸提取的 rgb(...) 颜色
+ * - 存储不可用时安全回落默认企业蓝
+ */
+export const resolveInitialThemeColor = (storage = globalThis.localStorage) => {
+  try {
+    if (!storage || typeof storage.getItem !== 'function') {
+      return DEFAULT_ENTERPRISE_THEME_COLOR;
+    }
+    const savedColor = storage.getItem('themeColor');
+    const savedVersion = storage.getItem(THEME_PALETTE_VERSION_KEY);
+
+    if (!savedColor || !savedColor.trim()) {
+      try {
+        storage.setItem('themeColor', DEFAULT_ENTERPRISE_THEME_COLOR);
+        storage.setItem(THEME_PALETTE_VERSION_KEY, CURRENT_THEME_PALETTE_VERSION);
+      } catch (e) {}
+      return DEFAULT_ENTERPRISE_THEME_COLOR;
+    }
+
+    const trimmed = savedColor.trim();
+    if (savedVersion !== CURRENT_THEME_PALETTE_VERSION) {
+      const normalized = trimmed.toLowerCase();
+      const mapped = LEGACY_THEME_COLOR_MAP[normalized];
+      const nextColor = mapped || trimmed;
+      try {
+        if (mapped) {
+          storage.setItem('themeColor', mapped);
+        }
+        storage.setItem(THEME_PALETTE_VERSION_KEY, CURRENT_THEME_PALETTE_VERSION);
+      } catch (e) {}
+      return nextColor;
+    }
+
+    return trimmed;
+  } catch (e) {
+    return DEFAULT_ENTERPRISE_THEME_COLOR;
+  }
+};
+
 /**
  * 提取图片的主色调，内置超时与降级保护，避免解析挂死
  * @param {string} imageSrc - 图片的 Base64 或 URL
@@ -10,7 +80,7 @@ const pageText = (...args) => i18n.global.t(...args);
  */
 export const extractDominantColor = (imageSrc, timeoutMs = 2500) => {
   return new Promise((resolve) => {
-    const fallbackColor = '#fa541c';
+    const fallbackColor = DEFAULT_ENTERPRISE_THEME_COLOR;
     let isSettled = false;
 
     const timer = setTimeout(() => {
