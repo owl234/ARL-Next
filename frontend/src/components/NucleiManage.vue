@@ -781,7 +781,7 @@
           </div>
           <div>
             <span class="page-secondary-label">{{ pageText('pages.newTemplates') }}</span>
-            <span style="font-weight: 600; color: var(--arl-theme-color);">{{ syncStatus.diff_count >= 0 ? '+' : '' }}{{ syncStatus.diff_count }}</span>
+            <span style="font-weight: 600; color: var(--arl-theme-text);">{{ syncStatus.diff_count >= 0 ? '+' : '' }}{{ syncStatus.diff_count }}</span>
           </div>
           <div style="margin-left: auto;">
             <a-button size="small" :loading="syncStatusLoading" @click="fetchSyncStatus">

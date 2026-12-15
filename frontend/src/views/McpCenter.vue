@@ -430,7 +430,7 @@
       <a-row :gutter="[14, 14]">
         <a-col :xs="24" :lg="14">
           <a-card size="small" :title="pageText('pages.mcpClientSectionTitle')" class="mcp-surface-card mcp-full-height">
-            <a-tabs v-model:activeKey="selectedClient" type="card" size="small" class="arl-detail-tabs">
+            <a-tabs v-model:activeKey="selectedClient" type="card" size="small" class="arl-detail-tabs mcp-client-tabs">
               <a-tab-pane key="artex" tab="ARTEX">
                 <div class="client-desc">
                   {{ pageText('pages.mcpArtexGuideDesc') }}
@@ -2674,7 +2674,7 @@ onUnmounted(() => {
 <style scoped>
 .hero-brand-icon {
   font-size: 18px;
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
 }
 
 .mcp-health-pill {
@@ -2685,6 +2685,10 @@ onUnmounted(() => {
   font-weight: 500;
   margin: 0;
   padding: 2px 10px;
+}
+.mcp-client-tabs :deep(.ant-tabs-tab) {
+  padding: 4px 10px !important;
+  font-size: 12px;
 }
 
 .live-pulse {
@@ -2959,7 +2963,7 @@ onUnmounted(() => {
 }
 
 .tip-icon {
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
   margin-top: 2px;
   flex-shrink: 0;
 }
@@ -3076,7 +3080,7 @@ onUnmounted(() => {
 
 .stat-icon-box.primary {
   background: color-mix(in srgb, var(--arl-theme-color) 14%, transparent);
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
 }
 
 .stat-icon-box.info {
@@ -3303,7 +3307,7 @@ onUnmounted(() => {
 .mcp-target-cell:hover .mcp-cell-copy-btn,
 .mcp-target-cell:hover .mcp-cell-pivot-btn {
   opacity: 1;
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
 }
 
 .mcp-duration-badge {
@@ -3325,7 +3329,7 @@ onUnmounted(() => {
 
 .duration-medium {
   background-color: var(--arl-theme-soft-bg);
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
   border: 1px solid var(--arl-theme-soft-border);
 }
 

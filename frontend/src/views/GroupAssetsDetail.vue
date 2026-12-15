@@ -148,7 +148,7 @@
                   {{ assetText('assets.exportIps') }}
                 </a-button>
               </template>
-              <a-button v-if="activeTab === 'site'" type="dashed" danger size="small" @click="openRiskModal">
+              <a-button v-if="activeTab === 'site'" size="small" @click="openRiskModal">
                 <template #icon><bug-outlined /></template>
                 {{ assetText('assets.riskScan') }}
               </a-button>
@@ -291,6 +291,7 @@
       </div>
 
     <div v-show="currentView === 'asm'">
+    <div class="arl-table-card">
     <a-table
       :sticky="pagination.pageSize >= 100 ? false : asmStickyConfig"
       :row-selection="{ selectedRowKeys: selectedRowKeys, onChange: onSelectChange, preserveSelectedRowKeys: true }"
@@ -657,7 +658,13 @@
       </template>
     </a-table>
 
-    <!-- 指纹统计关联站点弹窗 -->    <!-- 指纹统计关联站点弹窗 -->
+    <div v-if="tabConfig[effectiveTab]" class="arl-pagination-bar">
+      <div class="pagination-info">{{ assetText('tasks.paginationSummary', { pages: Math.ceil(pagination.total / pagination.pageSize) || 1, total: pagination.total }) }}</div>
+      <a-pagination size="small" :pageSizeOptions="$pageSizeOptions" v-model:current="pagination.current" v-model:pageSize="pagination.pageSize" :total="pagination.total" show-size-changer @change="handleTableChange" @showSizeChange="handleTableChange" />
+    </div>
+    </div>
+
+    <!-- 指纹统计关联站点弹窗 -->
     <a-modal v-model:open="fingerModalVisible" :title="assetText('tasks.websitesWithFingerprintName', { name: currentFingerName })" :footer="null" width="800px">
       <a-table
         :dataSource="fingerModalData"
@@ -706,17 +713,11 @@
       </div>
     </a-modal>
 
-
-    <div v-if="tabConfig[effectiveTab]" class="arl-pagination-bar">
-      <div class="pagination-info">{{ assetText('tasks.paginationSummary', { pages: Math.ceil(pagination.total / pagination.pageSize) || 1, total: pagination.total }) }}</div>
-      <a-pagination size="small" :pageSizeOptions="$pageSizeOptions" v-model:current="pagination.current" v-model:pageSize="pagination.pageSize" :total="pagination.total" show-size-changer @change="handleTableChange" @showSizeChange="handleTableChange" />
-    </div>
-
     <!-- 悬浮浮动批处理条 (Floating Action Bar) -->
     <transition name="floating-slide">
       <div v-if="hasSelected" class="arl-floating-action-bar">
         <div class="floating-info">
-          <check-circle-filled style="color: var(--arl-theme-color); font-size: 16px;" />
+          <check-circle-filled style="color: var(--arl-theme-text); font-size: 16px;" />
           <span>{{ assetText('tasks.selected') }} <b class="asset-selection-number">{{ selectedRowKeys.length }}</b> {{ assetText('assets.assets') }}</span>
         </div>
         <div class="floating-actions">
@@ -1053,8 +1054,8 @@ const targetName = computed(() => {
   return t;
 });
 
-// 高级筛选折叠状态
-const isAdvancedFilterOpen = ref(true);
+// 高级筛选折叠状态（默认收起以释放首屏表格行数）
+const isAdvancedFilterOpen = ref(false);
 
 // 双视角状态 (OSINT vs ASM，默认优先激活 OSINT)
 const currentView = ref(route.query.view === 'asm' ? 'asm' : 'osint');
@@ -2793,7 +2794,7 @@ onDeactivated(() => {
   border-radius: 10px;
   font-size: 12px;
   font-weight: 500;
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
   background: var(--arl-theme-soft-bg);
   border: 1px solid var(--arl-theme-soft-border);
 }
@@ -2804,18 +2805,18 @@ onDeactivated(() => {
 .site-header { line-height: 1.5; word-break: break-all; }
 .site-img { width: 16px; height: 16px; margin-right: 8px; vertical-align: middle; }
 .add-tag { color: var(--arl-text-color); cursor: pointer; font-size: 12px; border: 1px dashed var(--arl-border-color); padding: 0 7px; border-radius: 2px; background: var(--arl-bg-light); transition: all 0.3s; }
-.add-tag:hover { color: var(--arl-theme-color); border-color: var(--arl-theme-color); }
+.add-tag:hover { color: var(--arl-theme-text); border-color: var(--arl-theme-color); }
 .mt5 { margin-top: 5px; }
 
 .tag-pending-test {
   background: color-mix(in srgb, var(--arl-theme-color) 15%, transparent) !important;
-  color: var(--arl-theme-color) !important;
+  color: var(--arl-theme-text) !important;
   border-color: var(--arl-theme-color) !important;
   font-weight: 500;
   transition: all 0.3s;
 }
 .tag-pending-test :deep(.anticon-close) {
-  color: var(--arl-theme-color) !important;
+  color: var(--arl-theme-text) !important;
 }
 .tag-pending-test :deep(.anticon-close:hover) {
   opacity: 0.75;
@@ -2836,7 +2837,7 @@ onDeactivated(() => {
 }
 .chain-icon {
   margin-right: 8px;
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
   font-size: 16px;
 }
 .chain-empty-tip {
@@ -2898,7 +2899,7 @@ onDeactivated(() => {
 .hero-enterprise-icon-only {
   display: inline-flex;
   align-items: center;
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
   font-size: 13px;
   cursor: pointer;
   padding: 2px 4px;
@@ -2967,7 +2968,7 @@ onDeactivated(() => {
 }
 
 .hero-enterprise-label .meta-icon {
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
   margin-right: 4px;
   flex-shrink: 0;
 }
@@ -3088,7 +3089,7 @@ onDeactivated(() => {
 }
 .asm-tab-badge.has-data {
   background: color-mix(in srgb, var(--arl-theme-color) 12%, transparent);
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
   font-weight: 600;
 }
 
@@ -3183,7 +3184,7 @@ onDeactivated(() => {
   font-size: 11px;
 }
 .filter-search-icon:hover {
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
   opacity: 1;
   transform: scale(1.15);
 }
@@ -3295,7 +3296,7 @@ div:hover > .cell-copy-btn {
 }
 .cell-copy-btn:hover {
   opacity: 1 !important;
-  color: var(--arl-theme-color) !important;
+  color: var(--arl-theme-text) !important;
 }
 
 .chain-action-btn {
@@ -3323,7 +3324,7 @@ div:hover > .chain-action-btn {
 .chain-action-btn:focus-visible {
   background: var(--arl-theme-soft-bg);
   border-color: var(--arl-theme-soft-border);
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
   outline: none;
 }
 .chain-action-btn:focus-visible {
@@ -3347,17 +3348,17 @@ div:hover > .chain-action-btn {
   transform: translateY(-6px);
 }
 
-/* ================= Headers 样式 (对齐 TaskDetail，全视口无滚动条完美适配) ================= */
+/* ================= Headers 样式 (紧凑限高滚动预览，规避单行撑爆与半行裁切) ================= */
 .scroll-x {
-  background: transparent;
-  border: none;
-  padding: 6px 8px;
+  background: var(--arl-bg-subtle);
+  border: 1px solid var(--arl-border-color);
+  border-radius: 4px;
+  padding: 5px 8px;
   width: 100%;
-  max-width: 360px;
-  max-height: 140px;
-  overflow-x: auto;
-  overflow-y: hidden;
-  box-sizing: border-box;
+  max-width: 342px;
+  max-height: 85px;
+  overflow: auto;
+  box-sizing: content-box;
 }
 
 .scroll-x pre {
@@ -3365,17 +3366,18 @@ div:hover > .chain-action-btn {
   padding: 0;
   background-color: transparent;
   border: none;
-  font-family: Consolas, Menlo, Courier, monospace;
+  font-family: var(--arl-font-mono);
   font-size: 11px;
-  line-height: 1.45;
+  line-height: 17px;
   color: var(--arl-text-color);
-  opacity: 0.85;
+  opacity: 0.82;
   white-space: pre;
   word-wrap: normal;
 }
 
-/* 定制横向滚动条的纤细样式 */
+/* 定制滚动条的纤细样式 */
 .scroll-x::-webkit-scrollbar {
+  width: 4px;
   height: 4px;
 }
 .scroll-x::-webkit-scrollbar-track {
@@ -3451,7 +3453,7 @@ div:hover > .chain-action-btn {
 .asset-option-heading { font-weight: 600; font-size: 13px; color: var(--arl-text-color); }
 .asset-clickable { cursor: pointer; }
 .asset-field-hint { color: var(--arl-text-color); opacity: 0.45; margin-top: 2px; }
-.asset-selection-number { color: var(--arl-theme-color); margin: 0 4px; }
+.asset-selection-number { color: var(--arl-theme-text); margin: 0 4px; }
 .asset-risk-form { margin-top: 20px; }
 .asset-flush-bottom { margin-bottom: 0; }
 .asset-muted { color: var(--arl-text-color); opacity: 0.65; }

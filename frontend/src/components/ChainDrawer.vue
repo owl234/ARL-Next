@@ -1163,7 +1163,7 @@ const downloadChainJson = () => {
 
 .drawer-compass-icon {
   font-size: 19px;
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
 }
 
 .drawer-header-titles {
@@ -1236,7 +1236,7 @@ const downloadChainJson = () => {
 .chain-empty-toggle.is-active {
   border-color: var(--arl-theme-soft-border);
   background: var(--arl-theme-soft-bg);
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
 }
 
 .chain-empty-toggle-label {
@@ -1303,7 +1303,7 @@ const downloadChainJson = () => {
 
 .chain-metric-chip:hover {
   border-color: var(--arl-theme-color);
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
 }
 
 .chain-metric-chip:focus-visible {
@@ -1314,7 +1314,7 @@ const downloadChainJson = () => {
 .chain-metric-chip.is-active {
   border-color: var(--arl-theme-color);
   background: var(--arl-theme-soft-bg);
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
   font-weight: 500;
   box-shadow: 0 1px 4px color-mix(in srgb, var(--arl-theme-color) 16%, transparent);
 }
@@ -1330,7 +1330,7 @@ const downloadChainJson = () => {
 }
 
 .chain-metric-chip b {
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
   font-family: var(--arl-font-mono);
 }
 
@@ -1536,7 +1536,7 @@ const downloadChainJson = () => {
 .site-link {
   font-weight: 600;
   font-size: 14px;
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
   word-break: break-all;
 }
 
@@ -1639,7 +1639,7 @@ const downloadChainJson = () => {
 .cert-host-tag {
   font-weight: 600;
   font-family: var(--arl-font-mono);
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
   margin-bottom: 6px;
 }
 
@@ -1706,7 +1706,7 @@ const downloadChainJson = () => {
 .service-name-tag {
   font-size: 12px;
   font-weight: 600;
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
   margin-bottom: 4px;
 }
 

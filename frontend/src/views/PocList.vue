@@ -133,7 +133,8 @@
           </div>
         </div>
 
-        <!-- 表格：统一小尺寸 -->
+        <!-- 表格容器：统一 Fluent 纯白柔影外框 -->
+        <div class="arl-table-card">
         <a-table
           :sticky="stickyConfig"
           :loading="loading"
@@ -173,6 +174,7 @@
             @change="handleTableChange"
             @showSizeChange="handleTableChange"
           />
+        </div>
         </div>
 
     <!-- 导入 PoC 弹窗 -->
@@ -232,7 +234,7 @@
                 :href="url"
                 target="_blank"
                 rel="noopener noreferrer"
-                style="display: inline-flex; align-items: center; gap: 6px; word-break: break-all; color: var(--arl-theme-color);"
+                style="display: inline-flex; align-items: center; gap: 6px; word-break: break-all; color: var(--arl-theme-text);"
               >
                 <link-outlined style="flex-shrink: 0;" />
                 <span>{{ url }}</span>

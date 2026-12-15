@@ -495,7 +495,7 @@ const handleSubmit = async () => {
 }
 
 .settings-row-help:hover {
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
 }
 
 .settings-row-subtitle {

@@ -112,11 +112,26 @@
           </a-upload>
 
           <div class="header-switch" :title="t('layout.darkMode')">
-            <a-switch checked-children="🌙" un-checked-children="☀️" v-model:checked="isDarkMode" @change="toggleDarkMode" />
+            <a-switch v-model:checked="isDarkMode" @change="toggleDarkMode">
+              <template #checkedChildren>
+                <svg class="switch-glyph-svg" viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true">
+                  <path d="M11.7 10.6A5.2 5.2 0 0 1 5.4 4.3a5.3 5.3 0 0 1 .4-2.1A5.8 5.8 0 1 0 13.8 10.2a5.3 5.3 0 0 1-2.1.4Z" />
+                </svg>
+              </template>
+              <template #unCheckedChildren>
+                <svg class="switch-glyph-svg" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+                  <circle cx="8" cy="8" r="2.8" />
+                  <path d="M8 1.8v1.5M8 12.7v1.5M1.8 8h1.5M12.7 8h1.5M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1" />
+                </svg>
+              </template>
+            </a-switch>
           </div>
 
           <div class="header-switch" :title="isBasicAuthOnline ? (isBasicAuthEnabled ? t('layout.basicAuthEnabled') : t('layout.basicAuthDisabled')) : t('layout.basicAuthOffline')">
-            <a-switch :checked="isBasicAuthEnabled" :loading="isBasicAuthLoading" :disabled="!isBasicAuthOnline" @click="handleBasicAuthSwitchClick" checked-children="🔒" un-checked-children="🔓" />
+            <a-switch :checked="isBasicAuthEnabled" :loading="isBasicAuthLoading" :disabled="!isBasicAuthOnline" @click="handleBasicAuthSwitchClick">
+              <template #checkedChildren><LockOutlined class="switch-glyph-icon" /></template>
+              <template #unCheckedChildren><UnlockOutlined class="switch-glyph-icon" /></template>
+            </a-switch>
           </div>
 
           <span class="header-text-action" style="cursor: pointer; display: flex; align-items: center;" @click="handleShowMcpModal">
@@ -250,7 +265,7 @@
       <template v-if="mcpMode === 'stdio'">
         💡 <b>{{ pageText('pages.noEnvironmentSetupNeeded') }}</b>{{ pageText('pages.theScriptIncludesAccessCredentialsAndAssumesItIs') }} <code>~/Downloads/arl_mcp.py</code>{{ pageText('pages.ifItIsSavedElsewhereUpdate') }} <code>args</code> {{ pageText('pages.toTheActualAbsolutePathOnWindowsUse') }} <code>python</code> {{ pageText('pages.message') }}<br/>
       </template>
-      🔒 <b>{{ pageText('pages.credentialSecurity') }}</b>{{ pageText('pages.theExportedScriptContainsAPrivilegedApiTokenFor') }}
+      <LockOutlined style="margin-right: 4px;" /><b>{{ pageText('pages.credentialSecurity') }}</b>{{ pageText('pages.theExportedScriptContainsAPrivilegedApiTokenFor') }}
       <div style="margin-top: 8px; padding: 8px 10px; border-radius: 6px; background: var(--arl-bg-light); border: 1px solid var(--arl-border-color);">
         {{ pageText('pages.mcpModalCenterTip') }}
       </div>
@@ -259,7 +274,7 @@
           <RobotOutlined style="margin-right: 4px;" />
           {{ pageText('pages.goToMcpCenter') }} →
         </a-button>
-        <a href="https://github.com/owl234/ARL-Next/tree/main/mcp-server" target="_blank" rel="noopener noreferrer" style="font-size: 12px; color: var(--arl-theme-color);">
+        <a href="https://github.com/owl234/ARL-Next/tree/main/mcp-server" target="_blank" rel="noopener noreferrer" style="font-size: 12px; color: var(--arl-theme-text);">
           📖 {{ pageText('pages.mcpDocGuide') }}
         </a>
       </div>
@@ -383,7 +398,9 @@ import {
   HolderOutlined,
   DownOutlined,
   KeyOutlined,
-  ReloadOutlined
+  ReloadOutlined,
+  LockOutlined,
+  UnlockOutlined
 } from '@ant-design/icons-vue';
 
 const route = useRoute();
@@ -1219,7 +1236,7 @@ const executeToggleBasicAuth = async (checked, username = null, password = null)
   transition: color 0.3s;
 }
 .header-text-action:hover {
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
 }
 
 /* 屏幕保护叠加层 */
@@ -1262,7 +1279,7 @@ const executeToggleBasicAuth = async (checked, username = null, password = null)
 }
 .screensaver-icon {
   font-size: 28px;
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
   animation: pulse-ring 2s infinite;
 }
 .screensaver-tip {
@@ -1321,7 +1338,7 @@ body.dark-mode .support-author-popover-overlay .ant-popover-inner {
 
 .arl-fluent-sider.is-light-sider :deep(.ant-menu-light .ant-menu-item-selected) {
   background: #FFFFFF !important;
-  color: var(--arl-theme-color) !important;
+  color: var(--arl-theme-text) !important;
   font-weight: 600;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
 }
@@ -1418,12 +1435,12 @@ body.dark-mode .support-author-popover-overlay .ant-popover-inner {
 
 .sidebar-sortable-menu-item:hover .sidebar-menu-drag-handle {
   opacity: 0.8;
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
 }
 
 .sidebar-menu-drag-handle:hover {
   opacity: 1 !important;
-  color: var(--arl-theme-color) !important;
+  color: var(--arl-theme-text) !important;
   background: rgba(255, 255, 255, 0.12);
 }
 
@@ -1460,7 +1477,15 @@ body.dark-mode .support-author-popover-overlay .ant-popover-inner {
 .page-section-heading { font-weight: 600; font-size: 13px; margin-bottom: 2px; }
 .page-muted-note { font-size: 12px; color: var(--arl-text-color); opacity: 0.75; }
 .page-form-spacing { margin-bottom: 8px; }
-.page-theme-emphasis { font-weight: bold; color: var(--arl-theme-color); }
+.page-theme-emphasis { font-weight: bold; color: var(--arl-theme-text); }
+.switch-glyph-svg,
+.switch-glyph-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  vertical-align: middle;
+}
 .page-text-action { padding: 0; height: auto; }
 .page-validation-warning { margin-top: 4px; color: #faad14; }
 </style>

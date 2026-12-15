@@ -161,7 +161,7 @@
           :customRequest="handleCustomUploadBackup"
         >
           <p class="ant-upload-drag-icon">
-            <InboxOutlined style="font-size: 48px; color: var(--arl-theme-color);" />
+            <InboxOutlined style="font-size: 48px; color: var(--arl-theme-text);" />
           </p>
           <p class="ant-upload-text" style="font-size: 15px; font-weight: 500;">{{ pageText('pages.backupUploadDrop') }}</p>
           <p class="ant-upload-hint" style="font-size: 12px; color: var(--arl-text-color); opacity: 0.6;">{{ pageText('pages.backupUploadFormat') }}</p>
@@ -234,8 +234,8 @@
       <template #title>
         <div style="display: flex; align-items: center; justify-content: space-between; padding-right: 24px;">
           <div style="display: flex; align-items: center; gap: 8px;">
-            <DatabaseOutlined v-if="progressAction === 'backup'" style="font-size: 17px; color: var(--arl-theme-color);" />
-            <SyncOutlined v-else style="font-size: 17px; color: var(--arl-theme-color);" />
+            <DatabaseOutlined v-if="progressAction === 'backup'" style="font-size: 17px; color: var(--arl-theme-text);" />
+            <SyncOutlined v-else style="font-size: 17px; color: var(--arl-theme-text);" />
             <span style="font-weight: 600; font-size: 15px; color: var(--arl-text-color);">
               {{ progressAction === 'backup' ? pageText('pages.backupProgressTitle') : pageText('pages.backupRestoreProgressTitle') }}
             </span>
@@ -264,7 +264,7 @@
               </span>
             </span>
           </div>
-          <span style="font-size: 13px; font-weight: 600; color: var(--arl-theme-color);">{{ progressPercent }}%</span>
+          <span style="font-size: 13px; font-weight: 600; color: var(--arl-theme-text);">{{ progressPercent }}%</span>
         </div>
         <a-progress
           :percent="progressPercent"

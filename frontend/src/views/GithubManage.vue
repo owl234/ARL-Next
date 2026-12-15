@@ -259,53 +259,6 @@
               <a-radio-button value="ignored">{{ pageText('pages.githubTriageIgnoredView') }}</a-radio-button>
             </a-radio-group>
 
-            <a-select
-              v-model:value="findingsSearchForm.source_type"
-              size="small"
-              class="gh-width-120"
-              @change="onFindingsSearch"
-            >
-              <a-select-option value="all">{{ pageText('pages.githubSourceAll') }}</a-select-option>
-              <a-select-option value="task">{{ pageText('pages.githubSourceManual') }}</a-select-option>
-              <a-select-option value="scheduler">{{ pageText('pages.githubSourceScheduler') }}</a-select-option>
-            </a-select>
-
-            <a-select
-              v-model:value="findingsSearchForm.channel"
-              size="small"
-              class="gh-width-120"
-              allowClear
-              :placeholder="pageText('pages.githubChannelAll')"
-              @change="onFindingsSearch"
-            >
-              <a-select-option v-for="ch in githubChannelsList" :key="ch.id" :value="ch.id">
-                {{ pageText(ch.labelKey) }}
-              </a-select-option>
-            </a-select>
-
-            <a-select
-              v-model:value="findingsSearchForm.risk_level"
-              size="small"
-              class="gh-width-120"
-              allowClear
-              :placeholder="pageText('pages.githubRiskAll')"
-              @change="onFindingsSearch"
-            >
-              <a-select-option value="high">{{ pageText('pages.githubRiskHigh') }} ({{ findingsStats.high_risk || 0 }})</a-select-option>
-              <a-select-option value="medium">{{ pageText('pages.githubRiskMedium') }} ({{ findingsStats.medium_risk || 0 }})</a-select-option>
-              <a-select-option value="low">{{ pageText('pages.githubRiskLow') }}</a-select-option>
-            </a-select>
-
-            <a-select
-              v-model:value="findingsSearchForm.sort_by"
-              size="small"
-              class="gh-width-120"
-              @change="onFindingsSearch"
-            >
-              <a-select-option value="latest">{{ pageText('pages.githubSortLatest') }}</a-select-option>
-              <a-select-option value="risk">{{ pageText('pages.githubSortRisk') }}</a-select-option>
-            </a-select>
-
             <a-input
               v-model:value="findingsSearchForm.repo_full_name"
               :placeholder="pageText('pages.repositoryEGUserRepo')"
@@ -317,23 +270,20 @@
               <template #prefix><search-outlined class="gh-input-icon" /></template>
             </a-input>
 
-            <a-input
-              v-model:value="findingsSearchForm.path"
-              :placeholder="pageText('pages.filePathEGConfigPy')"
+            <a-button
               size="small"
-              class="gh-width-160"
-              allowClear
-              @pressEnter="onFindingsSearch"
-            />
-
-            <a-input
-              v-model:value="findingsSearchForm.human_content"
-              :placeholder="pageText('pages.keywordInCode')"
-              size="small"
-              class="gh-width-160"
-              allowClear
-              @pressEnter="onFindingsSearch"
-            />
+              :type="findingsAdvancedFilterOpen ? 'primary' : 'default'"
+              :ghost="findingsAdvancedFilterOpen"
+              @click="findingsAdvancedFilterOpen = !findingsAdvancedFilterOpen"
+            >
+              <template #icon><filter-outlined /></template>
+              {{ findingsAdvancedFilterOpen ? pageText('tasks.hideFilters') : pageText('tasks.advancedFilters') }}
+              <a-badge
+                v-if="findingsAdvancedFilterCount > 0"
+                :count="findingsAdvancedFilterCount"
+                :number-style="{ backgroundColor: 'var(--arl-theme-color)', marginLeft: '4px', fontSize: '10px' }"
+              />
+            </a-button>
 
             <a-button size="small" @click="resetFindingsSearch">
               <template #icon><undo-outlined /></template>
@@ -379,6 +329,73 @@
               </template>
             </a-dropdown>
           </div>
+        </div>
+
+        <div v-show="findingsAdvancedFilterOpen" class="gh-advanced-filter-row">
+          <a-select
+            v-model:value="findingsSearchForm.source_type"
+            size="small"
+            class="gh-width-120"
+            @change="onFindingsSearch"
+          >
+            <a-select-option value="all">{{ pageText('pages.githubSourceAll') }}</a-select-option>
+            <a-select-option value="task">{{ pageText('pages.githubSourceManual') }}</a-select-option>
+            <a-select-option value="scheduler">{{ pageText('pages.githubSourceScheduler') }}</a-select-option>
+          </a-select>
+
+          <a-select
+            v-model:value="findingsSearchForm.channel"
+            size="small"
+            class="gh-width-120"
+            allowClear
+            :placeholder="pageText('pages.githubChannelAll')"
+            @change="onFindingsSearch"
+          >
+            <a-select-option v-for="ch in githubChannelsList" :key="ch.id" :value="ch.id">
+              {{ pageText(ch.labelKey) }}
+            </a-select-option>
+          </a-select>
+
+          <a-select
+            v-model:value="findingsSearchForm.risk_level"
+            size="small"
+            class="gh-width-120"
+            allowClear
+            :placeholder="pageText('pages.githubRiskAll')"
+            @change="onFindingsSearch"
+          >
+            <a-select-option value="high">{{ pageText('pages.githubRiskHigh') }} ({{ findingsStats.high_risk || 0 }})</a-select-option>
+            <a-select-option value="medium">{{ pageText('pages.githubRiskMedium') }} ({{ findingsStats.medium_risk || 0 }})</a-select-option>
+            <a-select-option value="low">{{ pageText('pages.githubRiskLow') }}</a-select-option>
+          </a-select>
+
+          <a-select
+            v-model:value="findingsSearchForm.sort_by"
+            size="small"
+            class="gh-width-120"
+            @change="onFindingsSearch"
+          >
+            <a-select-option value="latest">{{ pageText('pages.githubSortLatest') }}</a-select-option>
+            <a-select-option value="risk">{{ pageText('pages.githubSortRisk') }}</a-select-option>
+          </a-select>
+
+          <a-input
+            v-model:value="findingsSearchForm.path"
+            :placeholder="pageText('pages.filePathEGConfigPy')"
+            size="small"
+            class="gh-width-160"
+            allowClear
+            @pressEnter="onFindingsSearch"
+          />
+
+          <a-input
+            v-model:value="findingsSearchForm.human_content"
+            :placeholder="pageText('pages.keywordInCode')"
+            size="small"
+            class="gh-width-160"
+            allowClear
+            @pressEnter="onFindingsSearch"
+          />
         </div>
       </div>
 
@@ -732,7 +749,8 @@
       </div>
     </div>
 
-    <!-- ================= 主内容表区域 ================= -->
+    <!-- ================= 主内容表区域（统一 Fluent 表格外卡） ================= -->
+    <div class="arl-table-card">
     <!-- A1. 泄露命中总览（平铺明细 / 按仓库聚合） -->
     <template v-if="mainTab === 'dlp' && activeTabDlp === 'findings'">
       <a-table
@@ -1529,6 +1547,7 @@
         />
       </div>
     </template>
+    </div>
 
     <!-- ================= 底部悬浮批量操作条 (.arl-floating-action-bar) ================= -->
     <transition name="floating-slide">
@@ -2604,6 +2623,7 @@ import {
   HistoryOutlined,
   ExclamationCircleOutlined,
   WarningOutlined,
+  FilterOutlined,
 } from '@ant-design/icons-vue';
 import { useGlobalPageSize } from '../utils/useGlobalPageSize';
 import { useSticky } from '../utils/useSticky';
@@ -2948,6 +2968,7 @@ const findingsStats = reactive({
   running_tasks: 0,
   running_schedulers: 0,
 });
+const findingsAdvancedFilterOpen = ref(false);
 const findingsSearchForm = reactive({
   source_type: 'all',
   github_task_id: '',
@@ -2961,6 +2982,16 @@ const findingsSearchForm = reactive({
   channel: undefined,
   sort_by: 'latest',
   only_ignored: false,
+});
+const findingsAdvancedFilterCount = computed(() => {
+  let cnt = 0;
+  if (findingsSearchForm.source_type && findingsSearchForm.source_type !== 'all') cnt += 1;
+  if (findingsSearchForm.channel) cnt += 1;
+  if (findingsSearchForm.risk_level) cnt += 1;
+  if (findingsSearchForm.sort_by && findingsSearchForm.sort_by !== 'latest') cnt += 1;
+  if (String(findingsSearchForm.path || '').trim()) cnt += 1;
+  if (String(findingsSearchForm.human_content || '').trim()) cnt += 1;
+  return cnt;
 });
 const findingsPager = reactive({ current: 1, pageSize: globalPageSize.value, total: 0 });
 const findingsSelectedRowKeys = ref([]);
@@ -4907,7 +4938,7 @@ onUnmounted(() => {
 <style scoped>
 .hero-brand-icon {
   margin-right: 6px;
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
 }
 
 .gh-token-pill-wrap {
@@ -4972,12 +5003,21 @@ onUnmounted(() => {
 
 .gh-tab-badge.is-running {
   background: rgba(24, 144, 255, 0.16);
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
   font-weight: 600;
 }
 
 .gh-findings-toolbar-wrap {
   width: 100%;
+}
+.gh-advanced-filter-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--arl-border-color);
 }
 
 .gh-width-110 { width: 110px; }
@@ -5022,7 +5062,7 @@ onUnmounted(() => {
 
 .gh-repo-link,
 .gh-primary-link {
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
   font-weight: 500;
   word-break: break-all;
 }
@@ -5035,7 +5075,7 @@ onUnmounted(() => {
 }
 
 .gh-path-link:hover {
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
 }
 
 .gh-source-meta {
@@ -5632,7 +5672,7 @@ onUnmounted(() => {
 
 .gh-scenario-card.is-active .gh-scenario-badge {
   background: rgba(24, 144, 255, 0.18);
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
   font-weight: 600;
 }
 

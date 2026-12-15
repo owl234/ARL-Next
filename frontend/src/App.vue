@@ -22,7 +22,13 @@ import dayjs from 'dayjs';
 import 'dayjs/locale/zh-cn';
 import 'dayjs/locale/en';
 import 'dayjs/locale/ru';
-import { dbHelper, DEFAULT_ENTERPRISE_THEME_COLOR, resolveInitialThemeColor } from '@/utils/theme';
+import {
+  dbHelper,
+  DEFAULT_ENTERPRISE_THEME_COLOR,
+  resolveDarkAccentColor,
+  resolveDarkAccentHoverColor,
+  resolveInitialThemeColor,
+} from '@/utils/theme';
 
 const { locale } = useI18n({ useScope: 'global' });
 const localeOptions = {
@@ -45,14 +51,13 @@ const updateGlobalCssVariables = () => {
   const isDark = isDarkMode.value;
   const hasBg = !!currentBgImage.value;
   
+  const darkAccent = resolveDarkAccentColor(currentPrimaryColor.value);
+  const darkAccentHover = resolveDarkAccentHoverColor(currentPrimaryColor.value);
+
   root.style.setProperty('--arl-theme-color', currentPrimaryColor.value);
   root.style.setProperty('--arl-primary-color', currentPrimaryColor.value);
-  root.style.setProperty(
-    '--arl-theme-text',
-    isDark
-      ? 'color-mix(in srgb, var(--arl-theme-color) 52%, #ffffff)'
-      : 'var(--arl-theme-color)'
-  );
+  root.style.setProperty('--arl-theme-text', isDark ? darkAccent : currentPrimaryColor.value);
+  root.style.setProperty('--arl-theme-text-hover', isDark ? darkAccentHover : currentPrimaryColor.value);
 
   const cleanHex = currentPrimaryColor.value.replace('#', '');
   if (cleanHex.length === 6) {
@@ -128,6 +133,10 @@ const handleBgImageChange = (e) => {
 const currentTheme = computed(() => {
   const isDark = isDarkMode.value;
   const hasBg = !!currentBgImage.value;
+  const darkAccent = resolveDarkAccentColor(currentPrimaryColor.value);
+  const darkAccentHover = resolveDarkAccentHoverColor(currentPrimaryColor.value);
+  const linkColor = isDark ? darkAccent : currentPrimaryColor.value;
+  const linkHoverColor = isDark ? darkAccentHover : currentPrimaryColor.value;
   
   return {
     algorithm: isDark ? theme.darkAlgorithm : theme.defaultAlgorithm,
@@ -135,10 +144,13 @@ const currentTheme = computed(() => {
       colorBgBase: isDark ? (hasBg ? 'rgba(41, 41, 41, 0.84)' : '#292929') : (hasBg ? 'rgba(255, 255, 255, 0.86)' : '#FFFFFF'),
       colorBgLayout: isDark ? (hasBg ? 'rgba(31, 31, 31, 0.48)' : '#1F1F1F') : (hasBg ? 'rgba(250, 249, 248, 0.45)' : '#FAF9F8'),
       colorPrimary: currentPrimaryColor.value, 
-      colorLink: currentPrimaryColor.value, 
-      colorLinkHover: currentPrimaryColor.value, 
-      colorLinkActive: currentPrimaryColor.value, 
-      colorInfo: currentPrimaryColor.value,
+      colorPrimaryText: linkColor,
+      colorPrimaryTextHover: linkHoverColor,
+      colorPrimaryTextActive: linkColor,
+      colorLink: linkColor, 
+      colorLinkHover: linkHoverColor, 
+      colorLinkActive: linkColor, 
+      colorInfo: linkColor,
       colorSuccess: isDark ? '#54B054' : '#107C10',
       colorWarning: isDark ? '#F2C94C' : '#D89000',
       colorError: isDark ? '#F1707B' : '#C50F1F',
@@ -148,7 +160,22 @@ const currentTheme = computed(() => {
       colorBorderSecondary: isDark ? '#333333' : '#F0F0F0',
       colorTextBase: isDark ? '#F5F5F5' : '#242424',
       borderRadius: 8 
-    }
+    },
+    components: isDark
+      ? {
+          Tabs: {
+            itemSelectedColor: darkAccent,
+            itemHoverColor: darkAccentHover,
+            itemActiveColor: darkAccent,
+            inkBarColor: darkAccent,
+          },
+          Button: {
+            colorLink: darkAccent,
+            colorLinkHover: darkAccentHover,
+            colorLinkActive: darkAccent,
+          },
+        }
+      : undefined
   };
 });
 
@@ -235,15 +262,15 @@ html.has-bg-image, body.has-bg-image {
   padding: 0 !important;      /* 强行覆盖可能遗留的 padding */
 }
 
-/* 全局修复：让没有 href 的 <a> 伪链接也能继承并跟随主题色动态变化 */
+/* 全局修复：让没有 href 的 <a> 伪链接也能继承并跟随主题色动态变化（深色模式下自动提亮至 WCAG AA 可读色） */
 a:not([href]) {
-  color: v-bind('currentPrimaryColor');
+  color: var(--arl-theme-text, var(--arl-theme-color));
   cursor: pointer;
-  transition: color 0.3s, opacity 0.3s;
+  transition: color 0.2s, opacity 0.2s;
 }
 a:not([href]):hover {
-  color: v-bind('currentPrimaryColor');
-  opacity: 0.8;
+  color: var(--arl-theme-text-hover, var(--arl-theme-text, var(--arl-theme-color)));
+  opacity: 0.9;
 }
 
 /* 毛玻璃遮罩层 */
@@ -371,6 +398,92 @@ body.dark-mode .ant-pagination-next .ant-pagination-item-link {
   background: transparent !important;
   border-color: var(--arl-border-color) !important;
   color: rgba(255, 255, 255, 0.65) !important;
+}
+
+/* 深色模式统一提亮链接按钮、激活页签与蓝色语义标签，规避暗底暗蓝 */
+body.dark-mode .ant-btn-link:not(.ant-btn-dangerous):not([disabled]) {
+  color: var(--arl-theme-text);
+}
+body.dark-mode .ant-btn-link:not(.ant-btn-dangerous):not([disabled]):hover {
+  color: var(--arl-theme-text-hover, var(--arl-theme-text));
+}
+body.dark-mode .ant-tabs-tab.ant-tabs-tab-active .ant-tabs-tab-btn {
+  color: var(--arl-theme-text) !important;
+}
+
+/* 全站 AntD Tag 收敛至 Microsoft Fluent 2 柔色语义体系（明/暗双模式一致） */
+.ant-tag-success,
+.ant-tag-green {
+  color: #107C10;
+  background: #DFF6DD;
+  border-color: rgba(16, 124, 16, 0.24);
+}
+.ant-tag-blue,
+.ant-tag-processing {
+  color: #0F6CBD;
+  background: #EFF6FC;
+  border-color: rgba(15, 108, 189, 0.24);
+}
+.ant-tag-cyan,
+.ant-tag-geekblue {
+  color: #038387;
+  background: #E6F7F7;
+  border-color: rgba(3, 131, 135, 0.24);
+}
+.ant-tag-warning,
+.ant-tag-orange,
+.ant-tag-gold {
+  color: #8A5300;
+  background: #FFF9E6;
+  border-color: rgba(216, 144, 0, 0.28);
+}
+.ant-tag-error,
+.ant-tag-red {
+  color: #C50F1F;
+  background: #FDF3F4;
+  border-color: rgba(197, 15, 31, 0.24);
+}
+.ant-tag-purple {
+  color: #5B5FC7;
+  background: #F1F1FB;
+  border-color: rgba(91, 95, 199, 0.24);
+}
+
+body.dark-mode .ant-tag-success,
+body.dark-mode .ant-tag-green {
+  color: #54B054;
+  background: rgba(84, 176, 84, 0.14);
+  border-color: rgba(84, 176, 84, 0.30);
+}
+body.dark-mode .ant-tag-blue,
+body.dark-mode .ant-tag-processing {
+  color: #62ABF5;
+  background: rgba(71, 158, 245, 0.14);
+  border-color: rgba(71, 158, 245, 0.32);
+}
+body.dark-mode .ant-tag-cyan,
+body.dark-mode .ant-tag-geekblue {
+  color: #4FD1D5;
+  background: rgba(79, 209, 213, 0.14);
+  border-color: rgba(79, 209, 213, 0.32);
+}
+body.dark-mode .ant-tag-warning,
+body.dark-mode .ant-tag-orange,
+body.dark-mode .ant-tag-gold {
+  color: #F2C94C;
+  background: rgba(242, 201, 76, 0.14);
+  border-color: rgba(242, 201, 76, 0.32);
+}
+body.dark-mode .ant-tag-error,
+body.dark-mode .ant-tag-red {
+  color: #F1707B;
+  background: rgba(241, 112, 123, 0.15);
+  border-color: rgba(241, 112, 123, 0.32);
+}
+body.dark-mode .ant-tag-purple {
+  color: #9DA0F8;
+  background: rgba(139, 143, 245, 0.14);
+  border-color: rgba(139, 143, 245, 0.32);
 }
 
 body.has-bg-image .ant-modal-title,

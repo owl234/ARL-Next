@@ -196,7 +196,7 @@
               <div class="card-title-with-meta">
                 <RadarChartOutlined class="card-title-icon" />
                 <span>{{ pageText('pages.assetDiscoveryIntelligenceFofa') }}</span>
-                <a-tag color="purple" class="proxy-route-tag" @click="jumpToProxyDomain('intel')">
+                <a-tag class="proxy-route-tag is-intel" @click="jumpToProxyDomain('intel')">
                   {{ pageText('pages.proxyDomainTagPrefix', { domain: 'INTEL' }) }}
                 </a-tag>
                 <a-tag v-if="intelChecks.fofa.status !== 'idle'" :color="intelChecks.fofa.color" style="margin: 0;">
@@ -243,7 +243,7 @@
                   <div class="card-title-with-meta">
                     <BankOutlined class="card-title-icon" />
                     <span>{{ pageText('pages.enterpriseDiscoveryCredentialsTianyanchaApi') }}</span>
-                    <a-tag color="orange" class="proxy-route-tag" @click="jumpToProxyDomain('osint')">
+                    <a-tag class="proxy-route-tag is-osint" @click="jumpToProxyDomain('osint')">
                       {{ pageText('pages.proxyDomainTagPrefix', { domain: 'OSINT' }) }}
                     </a-tag>
                     <a-tag v-if="intelChecks.tyc.status !== 'idle'" :color="intelChecks.tyc.color" style="margin: 0;">
@@ -274,7 +274,7 @@
                   <div class="card-title-with-meta">
                     <GithubOutlined class="card-title-icon" />
                     <span>GitHub Token</span>
-                    <a-tag color="purple" class="proxy-route-tag" @click="jumpToProxyDomain('intel')">
+                    <a-tag class="proxy-route-tag is-intel" @click="jumpToProxyDomain('intel')">
                       {{ pageText('pages.proxyDomainTagPrefix', { domain: 'INTEL' }) }}
                     </a-tag>
                     <a-tag v-if="intelChecks.github.status !== 'idle'" :color="intelChecks.github.color" style="margin: 0;">
@@ -309,7 +309,7 @@
               <div class="card-title-with-meta">
                 <SearchOutlined class="card-title-icon" />
                 <span>{{ pageText('pages.searchEnginesAndOpenSourceIntelligence') }}</span>
-                <a-tag color="purple" class="proxy-route-tag" @click="jumpToProxyDomain('intel')">
+                <a-tag class="proxy-route-tag is-intel" @click="jumpToProxyDomain('intel')">
                   {{ pageText('pages.proxyDomainTagPrefix', { domain: 'INTEL' }) }}
                 </a-tag>
                 <a-tag v-if="searchEngineProbeSummary.visible" :color="searchEngineProbeSummary.color" style="margin: 0;">
@@ -363,7 +363,7 @@
               <div class="card-title-with-meta">
                 <AppstoreOutlined class="card-title-icon" />
                 <span>{{ pageText('pages.domainCollectionPluginConfigurationQueryPlugin') }}</span>
-                <a-tag color="purple" class="proxy-route-tag" @click="jumpToProxyDomain('intel')">
+                <a-tag class="proxy-route-tag is-intel" @click="jumpToProxyDomain('intel')">
                   {{ pageText('pages.proxyDomainTagPrefix', { domain: 'INTEL' }) }}
                 </a-tag>
                 <a-tag v-if="queryPluginBatchSummary.visible" :color="queryPluginBatchSummary.color" style="margin: 0;">
@@ -1280,7 +1280,7 @@
                     <a-tag :color="channelStatus.telegram ? 'success' : 'default'" style="margin: 0;">
                       {{ channelStatus.telegram ? pageText('pages.channelConfiguredTag') : pageText('pages.channelUnconfiguredTag') }}
                     </a-tag>
-                    <a-tag color="purple" class="proxy-route-tag" @click="jumpToProxyDomain('intel')">
+                    <a-tag class="proxy-route-tag is-intel" @click="jumpToProxyDomain('intel')">
                       {{ pageText('pages.channelProxyIntelTag') }}
                     </a-tag>
                   </div>
@@ -1313,7 +1313,7 @@
                     <a-tag :color="channelStatus.webhook ? 'success' : 'default'" style="margin: 0;">
                       {{ channelStatus.webhook ? pageText('pages.channelConfiguredTag') : pageText('pages.channelUnconfiguredTag') }}
                     </a-tag>
-                    <a-tag color="purple" class="proxy-route-tag" @click="jumpToProxyDomain('intel')">
+                    <a-tag class="proxy-route-tag is-intel" @click="jumpToProxyDomain('intel')">
                       {{ pageText('pages.channelProxyIntelTag') }}
                     </a-tag>
                   </div>
@@ -4135,7 +4135,7 @@ onBeforeRouteLeave(() => {
 }
 
 .hero-brand-icon {
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
   margin-right: 6px;
 }
 
@@ -4234,12 +4234,29 @@ onBeforeRouteLeave(() => {
 }
 
 .card-title-icon {
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
 }
 
 .proxy-route-tag {
   margin: 0;
   cursor: pointer;
+  font-size: 11px;
+  line-height: 18px;
+  border-radius: 4px;
+  background: var(--arl-bg-light);
+  color: var(--arl-text-secondary);
+  border-color: var(--arl-border-color);
+  transition: color 0.16s ease, border-color 0.16s ease, background-color 0.16s ease;
+}
+.proxy-route-tag:hover {
+  color: var(--arl-theme-text);
+  border-color: var(--arl-theme-soft-border);
+  background: var(--arl-theme-soft-bg);
+}
+.proxy-route-tag.is-osint {
+  background: var(--arl-theme-soft-bg);
+  color: var(--arl-theme-text);
+  border-color: var(--arl-theme-soft-border);
 }
 
 .search-engine-label-row {
@@ -4300,13 +4317,13 @@ onBeforeRouteLeave(() => {
 }
 
 .plugin-tile-probe-btn:hover:not(:disabled) {
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
 }
 
 .plugin-tile-name {
   font-weight: 600;
   text-transform: uppercase;
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
 }
 
 .plugin-tile-pair {

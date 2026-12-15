@@ -29,6 +29,57 @@ export const LEGACY_THEME_COLOR_MAP = {
   '#475569': '#5B5FC7',
 };
 
+// Fluent 2 Dark 模式前景色提亮映射（保证在 #292929 炭灰卡片上对比度 >= 4.5:1）
+export const DARK_ACCENT_COLOR_MAP = {
+  '#0f6cbd': '#479EF5',
+  '#038387': '#4FD1D5',
+  '#107c10': '#54B054',
+  '#ca5010': '#F08A5D',
+  '#5b5fc7': '#8B8FF5',
+};
+
+export const DARK_ACCENT_HOVER_MAP = {
+  '#0f6cbd': '#62ABF5',
+  '#038387': '#72DCDF',
+  '#107c10': '#73C473',
+  '#ca5010': '#F4A37F',
+  '#5b5fc7': '#A5A8F8',
+};
+
+const liftChannelForDark = (value, ratio = 0.44) => Math.min(255, Math.round(value + (255 - value) * ratio));
+
+const liftColorForDark = (color, ratio = 0.44, fallback = '#479EF5') => {
+  const normalized = String(color || '').trim().toLowerCase();
+  const hexMatch = normalized.match(/^#([0-9a-f]{6})$/);
+  if (hexMatch) {
+    const hex = hexMatch[1];
+    const r = liftChannelForDark(parseInt(hex.slice(0, 2), 16), ratio);
+    const g = liftChannelForDark(parseInt(hex.slice(2, 4), 16), ratio);
+    const b = liftChannelForDark(parseInt(hex.slice(4, 6), 16), ratio);
+    return `#${[r, g, b].map((n) => n.toString(16).padStart(2, '0')).join('')}`;
+  }
+  const rgbMatch = normalized.match(/^rgb\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)$/);
+  if (rgbMatch) {
+    const r = liftChannelForDark(Number(rgbMatch[1]), ratio);
+    const g = liftChannelForDark(Number(rgbMatch[2]), ratio);
+    const b = liftChannelForDark(Number(rgbMatch[3]), ratio);
+    return `rgb(${r}, ${g}, ${b})`;
+  }
+  return fallback;
+};
+
+export const resolveDarkAccentColor = (color) => {
+  const normalized = String(color || '').trim().toLowerCase();
+  if (DARK_ACCENT_COLOR_MAP[normalized]) return DARK_ACCENT_COLOR_MAP[normalized];
+  return liftColorForDark(normalized, 0.44, '#479EF5');
+};
+
+export const resolveDarkAccentHoverColor = (color) => {
+  const normalized = String(color || '').trim().toLowerCase();
+  if (DARK_ACCENT_HOVER_MAP[normalized]) return DARK_ACCENT_HOVER_MAP[normalized];
+  return liftColorForDark(normalized, 0.56, '#62ABF5');
+};
+
 /**
  * 解析并平滑迁移本地保存的主题色：
  * - 新浏览器默认落入商务深海蓝 (#1D4ED8)

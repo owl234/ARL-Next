@@ -46,7 +46,8 @@
       </div>
     </div>
 
-    <!-- 表格：统一小尺寸，保留 sticky -->
+    <!-- 表格容器：统一 Fluent 纯白柔影外框 -->
+    <div class="arl-table-card">
     <a-table
       :sticky="stickyConfig"
       :row-selection="{ selectedRowKeys: selectedRowKeys, onChange: keys => selectedRowKeys = keys, preserveSelectedRowKeys: true }"
@@ -61,16 +62,18 @@
         <template v-if="column.key === 'index'"><span>{{ (pagination.current - 1) * pagination.pageSize + index + 1 }}</span></template>
 
         <template v-else-if="column.key === 'action'">
-          <div style="display: flex; gap: 6px;">
-            <a-button size="small" @click="openDispatchModal(record)">{{ pageText('tasks.runDiscoveryNow') }}</a-button>
-            <a-button size="small" @click="router.push({ path: '/policyDetail', query: { _id: record._id } })">{{ pageText('assets.edit') }}</a-button>
+          <div class="policy-action-links">
+            <a-button type="link" size="small" class="policy-link-btn" @click="openDispatchModal(record)">{{ pageText('tasks.runDiscoveryNow') }}</a-button>
+            <a-divider type="vertical" style="margin: 0;" />
+            <a-button type="link" size="small" class="policy-link-btn" @click="router.push({ path: '/policyDetail', query: { _id: record._id } })">{{ pageText('assets.edit') }}</a-button>
+            <a-divider type="vertical" style="margin: 0;" />
             <a-popconfirm
                 :title="pageText('pages.deleteTheSelectedRecordsLabel2')"
                 :ok-text="pageText('assets.confirm')"
                 :cancel-text="pageText('tasks.cancel')"
                 @confirm="handleDelete(record)"
             >
-              <a-button size="small" danger>{{ pageText('tasks.delete') }}</a-button>
+              <a-button type="link" size="small" danger class="policy-link-btn">{{ pageText('tasks.delete') }}</a-button>
             </a-popconfirm>
           </div>
         </template>
@@ -120,6 +123,7 @@
         @change="handleTableChange"
         @showSizeChange="handleTableChange"
       />
+    </div>
     </div>
   </div>
 
@@ -453,4 +457,6 @@ onDeactivated(() => {
 .policy-divider { height: 1px; background: var(--arl-border-color); margin: 0; }
 
 .page-modal-form { margin-top: 20px; }
+.policy-action-links { display: inline-flex; align-items: center; gap: 4px; flex-wrap: nowrap; }
+.policy-link-btn { padding: 0 4px; height: 22px; }
 </style>

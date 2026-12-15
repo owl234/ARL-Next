@@ -422,9 +422,9 @@ const onFinish = async (values) => {
 .login-page.is-dark {
   background: linear-gradient(
     145deg,
-    #161920 0%,
-    color-mix(in srgb, var(--arl-theme-color) 7%, #14171e) 55%,
-    #101319 100%
+    #242424 0%,
+    #1F1F1F 55%,
+    #1A1A1A 100%
   );
 }
 
@@ -469,11 +469,11 @@ const onFinish = async (values) => {
 }
 
 .login-page.is-dark .login-orb {
-  opacity: 0.45;
+  opacity: 0.34;
 }
 
 .login-page.is-dark .login-orb-secondary {
-  background: color-mix(in srgb, var(--arl-theme-color) 9%, rgba(51, 65, 85, 0.32));
+  background: color-mix(in srgb, var(--arl-theme-color) 8%, rgba(64, 64, 64, 0.28));
 }
 
 .login-topbar {
@@ -509,15 +509,15 @@ const onFinish = async (values) => {
 }
 
 .login-page.is-dark .login-theme-toggle {
-  color: rgba(255, 255, 255, 0.72);
-  background: rgba(30, 34, 43, 0.72);
-  border-color: rgba(255, 255, 255, 0.1);
+  color: rgba(255, 255, 255, 0.78);
+  background: rgba(41, 41, 41, 0.85);
+  border-color: #3D3D3D;
 }
 
 .login-page.is-dark .login-theme-toggle:hover {
-  color: rgba(255, 255, 255, 0.94);
-  background: rgba(40, 46, 58, 0.9);
-  border-color: color-mix(in srgb, var(--arl-theme-color) 40%, rgba(255, 255, 255, 0.14));
+  color: #FFFFFF;
+  background: #333333;
+  border-color: #525252;
 }
 
 .login-theme-icon {
@@ -535,8 +535,8 @@ const onFinish = async (values) => {
 }
 
 .login-page.is-dark .login-lang-switcher :deep(.ant-select-selector) {
-  background: rgba(30, 34, 43, 0.72) !important;
-  border-color: rgba(255, 255, 255, 0.1) !important;
+  background: rgba(41, 41, 41, 0.85) !important;
+  border-color: #3D3D3D !important;
 }
 
 .login-main {
@@ -562,10 +562,10 @@ const onFinish = async (values) => {
 }
 
 .login-page.is-dark .login-card {
-  background: rgba(25, 29, 37, 0.86);
-  border-color: rgba(255, 255, 255, 0.08);
+  background: rgba(41, 41, 41, 0.92);
+  border-color: #3D3D3D;
   box-shadow:
-    0 24px 56px -18px rgba(0, 0, 0, 0.58),
+    0 20px 48px -16px rgba(0, 0, 0, 0.56),
     0 2px 8px rgba(0, 0, 0, 0.24);
 }
 
@@ -574,7 +574,7 @@ const onFinish = async (values) => {
 }
 
 :global(body.has-bg-image.dark-mode) .login-card {
-  background: rgba(20, 24, 31, 0.78);
+  background: rgba(36, 36, 36, 0.82);
 }
 
 .login-brand {
@@ -599,7 +599,7 @@ const onFinish = async (values) => {
 
 .login-brand-icon {
   font-size: 24px;
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
 }
 
 .login-brand-title {

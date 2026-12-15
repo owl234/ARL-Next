@@ -126,7 +126,8 @@ test('TaskList 资产统计列：nuclei_result_cnt 为 0 或缺失时隐藏 Nucl
   assert.match(emptyHtml, />-<\/span>/);
 });
 
-test('TaskList 样式表包含 Nuclei 胶囊火山橙配色定义', () => {
+test('TaskList 样式表包含 Nuclei 胶囊 Fluent 2 语义警示配色定义（明/暗双模式）', () => {
   const styles = descriptor.styles.map((s) => s.content).join('\n');
-  assert.match(styles, /\.stat-capsule\.nuclei\s*\{[^}]*background:\s*rgba\(250,\s*84,\s*28,\s*0\.14\);[^}]*color:\s*#d4380d;/);
+  assert.match(styles, /\.stat-capsule\.nuclei\s*\{[^}]*background:\s*rgba\(216,\s*144,\s*0,\s*0\.10\);[^}]*color:\s*#8A5300;/);
+  assert.match(styles, /:global\(body\.dark-mode\)\s+\.stat-capsule\.nuclei\s*\{[^}]*color:\s*#F2C94C;/);
 });

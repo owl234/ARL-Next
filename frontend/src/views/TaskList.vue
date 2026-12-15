@@ -1351,6 +1351,7 @@ import {
 import { Modal, message, Checkbox } from 'ant-design-vue';
 import { useRouter, useRoute } from 'vue-router';
 import {
+  AppstoreOutlined,
   ExclamationCircleOutlined,
   InfoCircleOutlined,
   CheckCircleOutlined,
@@ -2080,16 +2081,16 @@ watch(globalPageSize, (newSize) => {
 
 // 列配置
 const columns = [
-  { get title() { return taskText('tasks.taskName'); }, dataIndex: 'name', key: 'name', width: 200, sorter: true, ellipsis: true },
-  { get title() { return taskText('tasks.target'); }, dataIndex: 'target', key: 'target', width: 220, sorter: true, ellipsis: true },
-  { get title() { return taskText('tasks.assetCounts'); }, dataIndex: 'statistic', key: 'statistic', width: 210 },
-  { get title() { return taskText('tasks.assetGroup'); }, key: 'asset_group', width: 180 },
-  { get title() { return taskText('tasks.policyConfiguration'); }, dataIndex: 'options', key: 'options', width: 140 },
-  { get title() { return taskText('tasks.status'); }, dataIndex: 'status', key: 'status', width: 150 },
-  { get title() { return taskText('tasks.startTime'); }, dataIndex: 'start_time', key: 'start_time', width: 160 },
-  { get title() { return taskText('tasks.endTime'); }, dataIndex: 'end_time', key: 'end_time', width: 160 },
-  { get title() { return taskText('tasks.taskId'); }, dataIndex: '_id', key: 'task_id', width: 190 },
-  { get title() { return taskText('tasks.actions'); }, key: 'action', fixed: 'right', width: 160 },
+  { get title() { return taskText('tasks.taskName'); }, dataIndex: 'name', key: 'name', width: 185, sorter: true, ellipsis: true },
+  { get title() { return taskText('tasks.target'); }, dataIndex: 'target', key: 'target', width: 190, sorter: true, ellipsis: true },
+  { get title() { return taskText('tasks.assetCounts'); }, dataIndex: 'statistic', key: 'statistic', width: 195 },
+  { get title() { return taskText('tasks.assetGroup'); }, key: 'asset_group', width: 155 },
+  { get title() { return taskText('tasks.policyConfiguration'); }, dataIndex: 'options', key: 'options', width: 145 },
+  { get title() { return taskText('tasks.status'); }, dataIndex: 'status', key: 'status', width: 130 },
+  { get title() { return taskText('tasks.startTime'); }, dataIndex: 'start_time', key: 'start_time', width: 155 },
+  { get title() { return taskText('tasks.endTime'); }, dataIndex: 'end_time', key: 'end_time', width: 155 },
+  { get title() { return taskText('tasks.taskId'); }, dataIndex: '_id', key: 'task_id', width: 185 },
+  { get title() { return taskText('tasks.actions'); }, key: 'action', fixed: 'right', width: 150 },
 ];
 
 const isStatusRunning = (status) => {
@@ -3274,22 +3275,32 @@ onUnmounted(() => {
 
 .stat-icon-box.all {
   background: var(--arl-theme-soft-bg);
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
 }
 
 .stat-icon-box.running {
-  background: rgba(82, 196, 26, 0.12);
-  color: #52c41a;
+  background: var(--arl-theme-soft-bg);
+  color: var(--arl-theme-text);
 }
 
 .stat-icon-box.done {
-  background: rgba(0, 188, 212, 0.12);
-  color: #00bcd4;
+  background: rgba(16, 124, 16, 0.10);
+  color: #107C10;
 }
 
 .stat-icon-box.error {
-  background: rgba(255, 77, 79, 0.1);
-  color: #ff4d4f;
+  background: rgba(197, 15, 31, 0.10);
+  color: #C50F1F;
+}
+
+:global(body.dark-mode) .stat-icon-box.done {
+  background: rgba(84, 176, 84, 0.16);
+  color: #54B054;
+}
+
+:global(body.dark-mode) .stat-icon-box.error {
+  background: rgba(241, 112, 123, 0.16);
+  color: #F1707B;
 }
 
 .stat-info {
@@ -3309,7 +3320,7 @@ onUnmounted(() => {
 .mini-pulse-beacon {
   width: 5px;
   height: 5px;
-  background: #52c41a;
+  background: var(--arl-theme-text);
   border-radius: 50%;
   animation: pulseBeacon 1.6s infinite ease-in-out;
 }
@@ -3318,13 +3329,14 @@ onUnmounted(() => {
   font-size: 17px;
   font-weight: 600;
   color: var(--arl-text-color);
+  font-variant-numeric: tabular-nums;
   line-height: 1.3;
   margin-top: 2px;
 }
 
-.stat-value.running { color: #52c41a; }
-.stat-value.done { color: var(--arl-theme-color); }
-.stat-value.error { color: #ff4d4f; }
+.stat-value.running { color: var(--arl-text-color); }
+.stat-value.done { color: var(--arl-text-color); }
+.stat-value.error { color: var(--arl-text-color); }
 
 /* ==========================================================================
    下层：常驻核心检索与折叠高级筛选
@@ -3389,7 +3401,7 @@ onUnmounted(() => {
 .asset-yield-trigger-btn.is-active {
   border-color: var(--arl-theme-color);
   background: var(--arl-theme-soft-bg);
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
   font-weight: 500;
 }
 
@@ -3512,13 +3524,13 @@ onUnmounted(() => {
 
 :global(.task-yield-popover .yield-dim-chip:hover) {
   border-color: var(--arl-theme-color);
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
 }
 
 :global(.task-yield-popover .yield-dim-chip.is-selected) {
   border-color: var(--arl-theme-color);
   background: var(--arl-theme-soft-bg);
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
   font-weight: 600;
 }
 
@@ -3588,7 +3600,7 @@ onUnmounted(() => {
 
 .selected-count-badge {
   font-size: 13px;
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
 }
 
 .batch-right {
@@ -3610,7 +3622,7 @@ onUnmounted(() => {
 
 .task-title-link {
   font-weight: 500;
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
   transition: color 0.2s;
 }
 
@@ -3658,22 +3670,52 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   font-size: 11px;
-  padding: 1px 6px;
-  border-radius: 3px;
-  line-height: 16px;
+  padding: 1px 7px;
+  border-radius: 4px;
+  line-height: 17px;
   gap: 3px;
   cursor: default;
+  background: var(--arl-bg-light);
+  color: var(--arl-text-secondary);
+  border: 1px solid var(--arl-border-color);
 }
 
-.stat-capsule.site { background: rgba(0, 188, 212, 0.12); color: #00838f; }
-.stat-capsule.domain { background: rgba(24, 144, 255, 0.14); color: #1890ff; }
-.stat-capsule.ip { background: rgba(82, 196, 26, 0.12); color: #389e0d; }
-.stat-capsule.wih { background: rgba(250, 173, 20, 0.15); color: #d48806; }
-.stat-capsule.vuln { background: rgba(255, 77, 79, 0.15); color: #cf1322; }
-.stat-capsule.nuclei { background: rgba(250, 84, 28, 0.14); color: #d4380d; }
+.stat-capsule.site,
+.stat-capsule.domain,
+.stat-capsule.ip,
+.stat-capsule.wih {
+  background: var(--arl-bg-light);
+  color: var(--arl-text-secondary);
+}
+.stat-capsule.site .stat-num,
+.stat-capsule.domain .stat-num,
+.stat-capsule.ip .stat-num,
+.stat-capsule.wih .stat-num {
+  color: var(--arl-text-color);
+}
+.stat-capsule.vuln {
+  background: rgba(197, 15, 31, 0.08);
+  border-color: rgba(197, 15, 31, 0.22);
+  color: #C50F1F;
+}
+.stat-capsule.nuclei {
+  background: rgba(216, 144, 0, 0.10);
+  border-color: rgba(216, 144, 0, 0.24);
+  color: #8A5300;
+}
+:global(body.dark-mode) .stat-capsule.vuln {
+  background: rgba(241, 112, 123, 0.14);
+  border-color: rgba(241, 112, 123, 0.28);
+  color: #F1707B;
+}
+:global(body.dark-mode) .stat-capsule.nuclei {
+  background: rgba(242, 201, 76, 0.14);
+  border-color: rgba(242, 201, 76, 0.28);
+  color: #F2C94C;
+}
 
-.stat-lbl { opacity: 0.8; font-weight: 400; }
-.stat-num { font-weight: 600; }
+.stat-lbl { opacity: 0.85; font-weight: 400; }
+.stat-num { font-weight: 600; font-family: var(--arl-font-mono); font-variant-numeric: tabular-nums; }
 
 /* 策略配置 */
 .options-badge-trigger {
@@ -3691,7 +3733,7 @@ onUnmounted(() => {
 
 .options-badge-trigger:hover {
   border-color: var(--arl-theme-color);
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
 }
 
 .options-tooltip-content {
@@ -3784,7 +3826,7 @@ onUnmounted(() => {
   color: var(--arl-text-secondary);
 }
 .task-id-text:hover {
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
 }
 
 .task-action-cell {
@@ -3804,7 +3846,7 @@ onUnmounted(() => {
   color: var(--arl-text-secondary);
 }
 .more-action-btn:hover {
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
 }
 
 /* 同步状态标签 */
@@ -3862,7 +3904,7 @@ onUnmounted(() => {
 
 .target-fanout-hint .anticon {
   margin-top: 2px;
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
 }
 
 /* 字典下拉被依赖开关禁用时，显式告知解锁位置，避免用户面对灰置控件无从下手 */

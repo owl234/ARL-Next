@@ -79,7 +79,8 @@
       </div>
     </div>
 
-    <!-- 表格：统一小尺寸 -->
+    <!-- 表格容器：统一 Fluent 纯白柔影外框 -->
+    <div class="arl-table-card">
     <a-table
       :sticky="stickyConfig"
       :row-selection="{ selectedRowKeys: selectedRowKeys, onChange: onSelectChange }"
@@ -95,7 +96,10 @@
       </template>
 
       <template #bodyCell="{ column, record }">
-        <template v-if="column.key === 'action'">
+        <template v-if="column.key === 'human_rule'">
+          <span class="fingerprint-rule-code">{{ record.human_rule }}</span>
+        </template>
+        <template v-else-if="column.key === 'action'">
           <a class="page-action-link" @click="openEditModal(record)">{{ pageText('assets.edit') }}</a>
           <span class="page-danger-link" @click="handleDelete(record)">{{ pageText('tasks.delete') }}</span>
         </template>
@@ -115,6 +119,7 @@
         @change="handleTableChange"
         @showSizeChange="handleTableChange"
       />
+    </div>
     </div>
 
 
@@ -378,7 +383,15 @@ onDeactivated(() => {
 </script>
 <style scoped>
 .page-action-link { cursor: pointer; margin-right: 8px; }
-.page-danger-link { color: #ff4d4f; cursor: pointer; }
+.page-danger-link { color: #C50F1F; cursor: pointer; }
+:global(body.dark-mode) .page-danger-link { color: #F1707B; }
+.fingerprint-rule-code {
+  font-family: var(--arl-font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  word-break: break-word;
+  color: var(--arl-text-color);
+}
 
 .page-risk-form { margin-top: 20px; }
 </style>

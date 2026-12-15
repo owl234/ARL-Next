@@ -311,6 +311,7 @@
         :dataSource="pagedRows"
         :columns="unifiedColumns"
         :pagination="false"
+        :scroll="{ x: 'max-content' }"
         size="small"
         :rowKey="(record) => record.uid"
       >
@@ -1040,7 +1041,7 @@ const unifiedColumns = [
   { get title() { return taskText('tasks.lastRun'); }, dataIndex: 'last_run_date', key: 'last_run_date', width: 165 },
   { get title() { return taskText('tasks.nextRun'); }, dataIndex: 'next_run_date', key: 'next_run_date', width: 165 },
   { get title() { return taskText('tasks.runCount'); }, dataIndex: 'run_number', key: 'run_number', width: 95, align: 'center' },
-  { get title() { return taskText('tasks.actions'); }, key: 'action', width: 250 }
+  { get title() { return taskText('tasks.actions'); }, key: 'action', width: 220, fixed: 'right' }
 ];
 
 const goToAssetScope = (id) => {
@@ -1688,22 +1689,32 @@ onUnmounted(() => {
 
 .stat-icon-box.all {
   background: var(--arl-theme-soft-bg);
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
 }
 
 .stat-icon-box.running {
-  background: rgba(82, 196, 26, 0.12);
-  color: #52c41a;
+  background: var(--arl-theme-soft-bg);
+  color: var(--arl-theme-text);
 }
 
 .stat-icon-box.done {
-  background: rgba(0, 188, 212, 0.12);
-  color: #00bcd4;
+  background: rgba(16, 124, 16, 0.10);
+  color: #107C10;
 }
 
 .stat-icon-box.error {
-  background: rgba(255, 77, 79, 0.1);
-  color: #ff4d4f;
+  background: rgba(197, 15, 31, 0.10);
+  color: #C50F1F;
+}
+
+:global(body.dark-mode) .stat-icon-box.done {
+  background: rgba(84, 176, 84, 0.16);
+  color: #54B054;
+}
+
+:global(body.dark-mode) .stat-icon-box.error {
+  background: rgba(241, 112, 123, 0.16);
+  color: #F1707B;
 }
 
 .stat-info {
@@ -1723,7 +1734,7 @@ onUnmounted(() => {
 .mini-pulse-beacon {
   width: 5px;
   height: 5px;
-  background: #52c41a;
+  background: var(--arl-theme-text);
   border-radius: 50%;
   animation: pulseBeacon 1.6s infinite ease-in-out;
 }
@@ -1737,13 +1748,14 @@ onUnmounted(() => {
   font-size: 17px;
   font-weight: 600;
   color: var(--arl-text-color);
+  font-variant-numeric: tabular-nums;
   line-height: 1.3;
   margin-top: 2px;
 }
 
-.stat-value.running { color: #52c41a; }
-.stat-value.done { color: var(--arl-theme-color); }
-.stat-value.error { color: #ff4d4f; }
+.stat-value.running { color: var(--arl-text-color); }
+.stat-value.done { color: var(--arl-text-color); }
+.stat-value.error { color: var(--arl-text-color); }
 
 /* ==========================================================================
    下层：常驻核心检索栏
@@ -1820,7 +1832,7 @@ onUnmounted(() => {
 
 .selected-count-badge {
   font-size: 13px;
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
 }
 
 .batch-right {
@@ -1861,15 +1873,20 @@ onUnmounted(() => {
 }
 
 .arl-schedule-capsule.is-plan {
-  background: color-mix(in srgb, #4f46e5 12%, transparent);
-  color: #4f46e5;
-  border-color: color-mix(in srgb, #4f46e5 28%, transparent);
+  background: var(--arl-theme-soft-bg);
+  color: var(--arl-theme-text);
+  border-color: var(--arl-theme-soft-border);
 }
 
 .arl-schedule-capsule.is-monitor {
-  background: color-mix(in srgb, #0d9488 12%, transparent);
-  color: #0d9488;
-  border-color: color-mix(in srgb, #0d9488 28%, transparent);
+  background: rgba(3, 131, 135, 0.10);
+  color: #038387;
+  border-color: rgba(3, 131, 135, 0.24);
+}
+:global(body.dark-mode) .arl-schedule-capsule.is-monitor {
+  background: rgba(79, 209, 213, 0.14);
+  color: #4FD1D5;
+  border-color: rgba(79, 209, 213, 0.30);
 }
 
 .arl-sub-tag-pill {
@@ -1886,9 +1903,14 @@ onUnmounted(() => {
 }
 
 .arl-sub-tag-pill.is-risk {
-  color: #d97706;
-  border-color: color-mix(in srgb, #d97706 30%, transparent);
-  background: color-mix(in srgb, #d97706 10%, transparent);
+  color: #8A5300;
+  border-color: rgba(216, 144, 0, 0.28);
+  background: #FFF9E6;
+}
+:global(body.dark-mode) .arl-sub-tag-pill.is-risk {
+  color: #F2C94C;
+  border-color: rgba(242, 201, 76, 0.30);
+  background: rgba(242, 201, 76, 0.14);
 }
 
 .arl-target-cell {

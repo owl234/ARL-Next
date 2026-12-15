@@ -359,7 +359,7 @@
           <!-- 域名可点击外链与快捷复制 -->
           <template v-else-if="column.key === 'domain'">
             <div style="display: flex; align-items: center; justify-content: space-between; gap: 4px;">
-              <a v-if="getOsintDomain(record)" :href="getOsintDomain(record).startsWith('http') ? getOsintDomain(record) : ('http://' + getOsintDomain(record))" target="_blank" rel="noopener noreferrer" style="color: var(--arl-theme-color); word-break: break-all;">
+              <a v-if="getOsintDomain(record)" :href="getOsintDomain(record).startsWith('http') ? getOsintDomain(record) : ('http://' + getOsintDomain(record))" target="_blank" rel="noopener noreferrer" style="color: var(--arl-theme-text); word-break: break-all;">
                 {{ getOsintDomain(record) }} <export-outlined style="font-size: 11px;" />
               </a>
               <span v-else>-</span>
@@ -385,7 +385,7 @@
           <!-- 首页网址外链与快捷复制 -->
           <template v-else-if="column.key === 'homeUrl'">
             <div style="display: flex; align-items: center; justify-content: space-between; gap: 4px;">
-              <a v-if="getAssetHomeUrl(record)" :href="getAssetHomeUrl(record)" target="_blank" rel="noopener noreferrer" style="color: var(--arl-theme-color); word-break: break-all;">
+              <a v-if="getAssetHomeUrl(record)" :href="getAssetHomeUrl(record)" target="_blank" rel="noopener noreferrer" style="color: var(--arl-theme-text); word-break: break-all;">
                 {{ getAssetHomeUrl(record) }} <export-outlined style="font-size: 11px;" />
               </a>
               <span v-else>-</span>
@@ -399,7 +399,7 @@
 
           <!-- 微博主页外链 -->
           <template v-else-if="column.key === 'href'">
-            <a v-if="record.href || record.homeUrl" :href="record.href || record.homeUrl" target="_blank" rel="noopener noreferrer" style="color: var(--arl-theme-color);">
+            <a v-if="record.href || record.homeUrl" :href="record.href || record.homeUrl" target="_blank" rel="noopener noreferrer" style="color: var(--arl-theme-text);">
               {{ assetText('assets.openWeibo') }} <export-outlined class="asset-small-label" />
             </a>
             <span v-else>-</span>
@@ -545,7 +545,7 @@
       <transition name="floating-slide">
         <div v-if="activeTab === 'web' && selectedWebRowKeys.length > 0" class="arl-floating-action-bar">
           <div class="floating-info">
-            <check-circle-filled style="color: var(--arl-theme-color); font-size: 16px;" />
+            <check-circle-filled style="color: var(--arl-theme-text); font-size: 16px;" />
             <span>{{ assetText('tasks.selected') }} <b class="asset-selection-number">{{ selectedWebRowKeys.length }}</b> {{ assetText('assets.registeredDomains') }}</span>
           </div>
           <div class="floating-actions">
@@ -1912,7 +1912,7 @@ defineExpose({
   border-top-left-radius: 8px;
   border-top-right-radius: 8px;
   font-size: 13px;
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
 }
 
 .updating-banner-content {
@@ -1993,7 +1993,7 @@ defineExpose({
 
 .osint-tab-badge.has-data {
   background: color-mix(in srgb, var(--arl-theme-color) 12%, transparent);
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
   font-weight: 600;
 }
 
@@ -2066,7 +2066,7 @@ defineExpose({
 
 
 .json-icon-btn {
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
   padding: 0 4px;
   height: 24px;
   line-height: 24px;
@@ -2161,7 +2161,7 @@ defineExpose({
   font-size: 11px;
 }
 .filter-search-icon:hover {
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
   opacity: 1;
   transform: scale(1.15);
 }
@@ -2315,7 +2315,7 @@ defineExpose({
 .asset-small-label { font-size: 11px; }
 .asset-action-hint { font-size: 12px; color: #8c8c8c; margin-top: 4px; display: block; }
 .asset-clickable { cursor: pointer; }
-.asset-selection-number { color: var(--arl-theme-color); margin: 0 4px; }
+.asset-selection-number { color: var(--arl-theme-text); margin: 0 4px; }
 .asset-toolbar-heading { font-weight: 600; font-size: 13px; }
 .asset-secondary-caption { color: var(--arl-text-secondary); font-size: 12px; }
 </style>

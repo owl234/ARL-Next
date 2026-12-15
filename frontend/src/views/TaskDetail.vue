@@ -55,7 +55,7 @@
           </div>
         </div>
 
-        <!-- 维度标签页 -->
+        <!-- 维度标签页（与资产搜索 / 资产组详情统一圆角计数徽标风格） -->
         <a-tabs
           v-model:activeKey="activeTab"
           type="card"
@@ -63,18 +63,102 @@
           class="arl-detail-tabs task-detail-tabs"
           :class="{ 'is-log-tab': activeTab === 'syslog' }"
         >
-          <a-tab-pane key="site" :tab="taskId ? taskText('tasks.websitesCountLabel', { count: queryCounts.site }) : taskText('tasks.websites')"></a-tab-pane>
-          <a-tab-pane key="domain" :tab="taskId ? taskText('tasks.subdomainsCount', { count: queryCounts.domain }) : taskText('tasks.subdomains')"></a-tab-pane>
-          <a-tab-pane key="ip" :tab="taskId ? `IP - ${queryCounts.ip}` : 'IP'"></a-tab-pane>
-          <a-tab-pane key="cert" :tab="taskId ? taskText('tasks.sslCertificatesCount', { count: queryCounts.cert }) : taskText('tasks.sslCertificates')"></a-tab-pane>
-          <a-tab-pane key="service" :tab="taskId ? taskText('tasks.servicesCount', { count: getTaskServiceCount() }) : taskText('tasks.services')"></a-tab-pane>
-          <a-tab-pane key="fileleak" :tab="taskId ? taskText('tasks.fileDisclosuresCount', { count: queryCounts.fileleak }) : taskText('tasks.fileDisclosure')"></a-tab-pane>
-          <a-tab-pane key="url" :tab="taskId ? taskText('tasks.urlsCount', { count: queryCounts.url }) : taskText('tasks.urls')"></a-tab-pane>
-          <a-tab-pane key="cip" :tab="taskId ? taskText('tasks.cClassNetworksCount', { count: queryCounts.cip }) : taskText('tasks.cClassNetworks')"></a-tab-pane>
-          <a-tab-pane key="stat_finger" :tab="taskId ? taskText('tasks.fingerprintStatisticsCount', { count: queryCounts.stat_finger }) : taskText('tasks.fingerprintStatistics')"></a-tab-pane>
-          <a-tab-pane key="wih" :tab="taskId ? `WIH - ${queryCounts.wih}` : 'WIH'"></a-tab-pane>
-          <a-tab-pane key="vuln" :tab="taskId ? taskText('tasks.risksCountLabel', { count: queryCounts.vuln }) : taskText('tasks.risks')"></a-tab-pane>
-          <a-tab-pane key="nuclei_result" :tab="taskId ? `nuclei - ${queryCounts.nuclei_result}` : 'nuclei'"></a-tab-pane>
+          <a-tab-pane key="site">
+            <template #tab>
+              <span class="arl-tab-item">
+                <span>{{ taskText('tasks.websites') }}</span>
+                <span v-if="taskId" class="arl-tab-badge" :class="{ 'has-data': queryCounts.site > 0 }">{{ queryCounts.site }}</span>
+              </span>
+            </template>
+          </a-tab-pane>
+          <a-tab-pane key="domain">
+            <template #tab>
+              <span class="arl-tab-item">
+                <span>{{ taskText('tasks.subdomains') }}</span>
+                <span v-if="taskId" class="arl-tab-badge" :class="{ 'has-data': queryCounts.domain > 0 }">{{ queryCounts.domain }}</span>
+              </span>
+            </template>
+          </a-tab-pane>
+          <a-tab-pane key="ip">
+            <template #tab>
+              <span class="arl-tab-item">
+                <span>IP</span>
+                <span v-if="taskId" class="arl-tab-badge" :class="{ 'has-data': queryCounts.ip > 0 }">{{ queryCounts.ip }}</span>
+              </span>
+            </template>
+          </a-tab-pane>
+          <a-tab-pane key="cert">
+            <template #tab>
+              <span class="arl-tab-item">
+                <span>{{ taskText('tasks.sslCertificates') }}</span>
+                <span v-if="taskId" class="arl-tab-badge" :class="{ 'has-data': queryCounts.cert > 0 }">{{ queryCounts.cert }}</span>
+              </span>
+            </template>
+          </a-tab-pane>
+          <a-tab-pane key="service">
+            <template #tab>
+              <span class="arl-tab-item">
+                <span>{{ taskText('tasks.services') }}</span>
+                <span v-if="taskId" class="arl-tab-badge" :class="{ 'has-data': getTaskServiceCount() > 0 }">{{ getTaskServiceCount() }}</span>
+              </span>
+            </template>
+          </a-tab-pane>
+          <a-tab-pane key="fileleak">
+            <template #tab>
+              <span class="arl-tab-item">
+                <span>{{ taskText('tasks.fileDisclosure') }}</span>
+                <span v-if="taskId" class="arl-tab-badge" :class="{ 'has-data': queryCounts.fileleak > 0 }">{{ queryCounts.fileleak }}</span>
+              </span>
+            </template>
+          </a-tab-pane>
+          <a-tab-pane key="url">
+            <template #tab>
+              <span class="arl-tab-item">
+                <span>{{ taskText('tasks.urls') }}</span>
+                <span v-if="taskId" class="arl-tab-badge" :class="{ 'has-data': queryCounts.url > 0 }">{{ queryCounts.url }}</span>
+              </span>
+            </template>
+          </a-tab-pane>
+          <a-tab-pane key="cip">
+            <template #tab>
+              <span class="arl-tab-item">
+                <span>{{ taskText('tasks.cClassNetworks') }}</span>
+                <span v-if="taskId" class="arl-tab-badge" :class="{ 'has-data': queryCounts.cip > 0 }">{{ queryCounts.cip }}</span>
+              </span>
+            </template>
+          </a-tab-pane>
+          <a-tab-pane key="stat_finger">
+            <template #tab>
+              <span class="arl-tab-item">
+                <span>{{ taskText('tasks.fingerprintStatistics') }}</span>
+                <span v-if="taskId" class="arl-tab-badge" :class="{ 'has-data': queryCounts.stat_finger > 0 }">{{ queryCounts.stat_finger }}</span>
+              </span>
+            </template>
+          </a-tab-pane>
+          <a-tab-pane key="wih">
+            <template #tab>
+              <span class="arl-tab-item">
+                <span>WIH</span>
+                <span v-if="taskId" class="arl-tab-badge" :class="{ 'has-data': queryCounts.wih > 0 }">{{ queryCounts.wih }}</span>
+              </span>
+            </template>
+          </a-tab-pane>
+          <a-tab-pane key="vuln">
+            <template #tab>
+              <span class="arl-tab-item">
+                <span>{{ taskText('tasks.risks') }}</span>
+                <span v-if="taskId" class="arl-tab-badge" :class="{ 'has-data': queryCounts.vuln > 0 }">{{ queryCounts.vuln }}</span>
+              </span>
+            </template>
+          </a-tab-pane>
+          <a-tab-pane key="nuclei_result">
+            <template #tab>
+              <span class="arl-tab-item">
+                <span>Nuclei</span>
+                <span v-if="taskId" class="arl-tab-badge" :class="{ 'has-data': queryCounts.nuclei_result > 0 }">{{ queryCounts.nuclei_result }}</span>
+              </span>
+            </template>
+          </a-tab-pane>
           <a-tab-pane v-if="taskId" key="syslog" :tab="taskText('tasks.taskLogs')"></a-tab-pane>
         </a-tabs>
 
@@ -217,9 +301,9 @@
         </div>
       </div>
 
+    <div v-show="activeTab !== 'syslog'" class="arl-table-card">
     <a-table
         :sticky="stickyConfig"
-        v-show="activeTab !== 'syslog'"
         :row-selection="canSelectAssets ? { selectedRowKeys: selectedRowKeys, onChange: onSelectChange, preserveSelectedRowKeys: true } : null"
         :loading="loading"
         :dataSource="dataSource"
@@ -604,6 +688,12 @@
       </template>
     </a-table>
 
+    <div v-if="tabConfig[effectiveTab]" class="arl-pagination-bar">
+      <div class="pagination-info">{{ taskText('tasks.paginationSummary', { pages: Math.ceil(pagination.total / pagination.pageSize) || 1, total: pagination.total }) }}</div>
+      <a-pagination size="small" :pageSizeOptions="$pageSizeOptions" v-model:current="pagination.current" v-model:pageSize="pagination.pageSize" :total="pagination.total" show-size-changer @change="handleTableChange" @showSizeChange="handleTableChange" />
+    </div>
+    </div>
+
     <WihApiDetailsDrawer v-model:open="wihApiDetailsOpen" :record="wihApiDetailsRecord" :context-key="route.fullPath + ':' + activeTab" />
 
     <!-- 综合C段详情弹窗 (提取为组件) -->
@@ -640,11 +730,6 @@
         </template>
       </a-table>
     </a-modal>
-
-    <div v-if="tabConfig[effectiveTab] && activeTab !== 'syslog'" class="arl-pagination-bar">
-      <div class="pagination-info">{{ taskText('tasks.paginationSummary', { pages: Math.ceil(pagination.total / pagination.pageSize) || 1, total: pagination.total }) }}</div>
-      <a-pagination size="small" :pageSizeOptions="$pageSizeOptions" v-model:current="pagination.current" v-model:pageSize="pagination.pageSize" :total="pagination.total" show-size-changer @change="handleTableChange" @showSizeChange="handleTableChange" />
-    </div>
 
     <div v-show="activeTab === 'syslog'">
       <div style="border: 1px solid var(--arl-border-color); border-radius: 4px; padding: 8px; background-color: var(--arl-bg-light);">
@@ -2169,21 +2254,22 @@ onDeactivated(() => {
   transition: all 0.3s;
 }
 .add-tag:hover {
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
   border-color: var(--arl-theme-color);
 }
 .mt5 { margin-top: 5px; }
 
 /* ================= Headers 样式 ================= */
 .scroll-x {
-  /* 🚨 核心修复：删除了 max-height，让内容自然撑开表格的高度 */
-  background: transparent;
-  border: none;
-  padding: 8px;
+  background: var(--arl-bg-subtle);
+  border: 1px solid var(--arl-border-color);
+  border-radius: 4px;
+  padding: 5px 8px;
   width: 100%;
-  max-width: 600px; /* 保持最大宽度，防止撑破整个表格列 */
-  overflow-x: auto; /* 单行太长时，出现横向滚动条 */
-  overflow-y: hidden; /* 绝对禁止内部出现垂直滚动条 */
+  max-width: 440px;
+  max-height: 85px;
+  overflow: auto;
+  box-sizing: content-box;
 }
 
 .scroll-x pre {
@@ -2192,16 +2278,17 @@ onDeactivated(() => {
   background-color: transparent;
   border: none;
   font-family: var(--arl-font-mono);
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--arl-text-color); opacity: 0.65;
-  white-space: pre; /* 🚨 核心修复：强制不换行，这是触发横向滚动条的关键 */
+  font-size: 11px;
+  line-height: 17px;
+  color: var(--arl-text-color);
+  opacity: 0.82;
+  white-space: pre;
   word-wrap: normal;
 }
 
-/* 定制横向滚动条的纤细样式，让它不那么突兀 */
 .scroll-x::-webkit-scrollbar {
-  height: 6px;
+  width: 4px;
+  height: 4px;
 }
 .scroll-x::-webkit-scrollbar-track {
   background: transparent;

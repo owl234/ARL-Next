@@ -7,10 +7,13 @@ import { parse, compileScript } from 'vue/compiler-sfc';
 import { i18n } from '../src/i18n/index.js';
 import {
   CURRENT_THEME_PALETTE_VERSION,
+  DARK_ACCENT_COLOR_MAP,
   DEFAULT_ENTERPRISE_THEME_COLOR,
   ENTERPRISE_THEME_PRESETS,
   LEGACY_THEME_COLOR_MAP,
   THEME_PALETTE_VERSION_KEY,
+  resolveDarkAccentColor,
+  resolveDarkAccentHoverColor,
   resolveInitialThemeColor,
 } from '../src/utils/theme.js';
 
@@ -170,4 +173,46 @@ test('Dashboard.vue 趋势图与漏洞环形图采用 Fluent 2 双模式明朗�
     tealTrend.series[0].itemStyle.color.toLowerCase(),
     tealTrend.series[3].itemStyle.color.toLowerCase(),
   );
+});
+
+test('全站 UI Review Wave 1-3 回归保护：深色变量作用域、对比度提亮、图标导入、表格溢出与重复保存栏', () => {
+  // 1. 深色主题前景色提亮（保证 #292929 炭灰底高可读性）
+  for (const [lightHex, expectedDark] of Object.entries(DARK_ACCENT_COLOR_MAP)) {
+    assert.equal(resolveDarkAccentColor(lightHex), expectedDark);
+  }
+  assert.equal(resolveDarkAccentHoverColor('#0F6CBD'), '#62ABF5');
+  assert.match(resolveDarkAccentColor('#112233'), /^#[0-9a-f]{6}$/);
+  assert.match(resolveDarkAccentColor('rgb(20, 60, 120)'), /^rgb\(\d+, \d+, \d+\)$/);
+
+  // 2. Dashboard.vue 深色 token 绑定在同级 .is-dark-mode（规避 scoped :global 遮蔽），且日志映射收敛内部函数名与 CVE 胶囊
+  const { source, descriptor, bindings } = readDashboardBindings();
+  assert.match(descriptor.template.content, /'is-dark-mode':\s*isDarkMode/);
+  assert.match(source, /\.dashboard-container\.is-dark-mode\s*\{/);
+  assert.doesNotMatch(source, /:global\(body\.dark-mode\)\s+\.dashboard-container/);
+
+  const logCtx = vm.createContext({ pageText });
+  vm.runInContext(`globalThis.resolveLogSourceTag = (${bindings.resolveLogSourceTag})`, logCtx);
+  vm.runInContext(`globalThis.getLogMeta = (${bindings.getLogMeta})`, logCtx);
+  assert.equal(logCtx.resolveLogSourceTag('run_forever'), pageText('pages.logTagSchedulerHeartbeat'));
+  assert.equal(logCtx.resolveLogSourceTag('_run_task_with_managed_signal'), pageText('pages.logTagTaskExecution'));
+  assert.equal(logCtx.resolveLogSourceTag('run_threat_task_worker'), pageText('pages.logTagThreatMonitor'));
+  const cveMeta = logCtx.getLogMeta({ message: 'New CVE found: CVE-2026-149771 (severity=critical, pocs=1)', level: 'info' });
+  assert.equal(cveMeta.mainText, 'CVE-2026-149771');
+  assert.match(cveMeta.desc, /severity=critical, pocs=1/);
+
+  // 3. TaskList.vue 补全 AppstoreOutlined 导入，PlanningTasks.vue 表格开启横向滚动保护，PolicyDetail.vue 移除底部重复保存栏
+  const taskListSource = fs.readFileSync(new URL('../src/views/TaskList.vue', import.meta.url), 'utf8');
+  assert.match(taskListSource, /\bAppstoreOutlined\b/);
+
+  const planningSource = fs.readFileSync(new URL('../src/views/PlanningTasks.vue', import.meta.url), 'utf8');
+  assert.match(planningSource, /:scroll="\{\s*x:\s*'max-content'\s*\}"/);
+
+  const policyDetailSource = fs.readFileSync(new URL('../src/views/PolicyDetail.vue', import.meta.url), 'utf8');
+  assert.doesNotMatch(policyDetailSource, /policy-footer-actions/);
+
+  // 4. .arl-table-card 严禁设置 overflow: hidden，避免破坏 AntD sticky 表头吸顶参照系
+  const styleSource = fs.readFileSync(new URL('../src/style.css', import.meta.url), 'utf8');
+  const cardMatch = styleSource.match(/\.arl-table-card\s*\{[^}]*\}/);
+  assert.ok(cardMatch, 'missing .arl-table-card rule');
+  assert.doesNotMatch(cardMatch[0], /overflow\s*:\s*hidden/);
 });

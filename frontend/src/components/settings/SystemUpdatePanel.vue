@@ -119,7 +119,7 @@
       <template #title>
         <div style="display: flex; align-items: center; justify-content: space-between; padding-right: 24px;">
           <div style="display: flex; align-items: center; gap: 8px;">
-            <RocketOutlined style="font-size: 17px; color: var(--arl-theme-color);" />
+            <RocketOutlined style="font-size: 17px; color: var(--arl-theme-text);" />
             <span class="page-sidebar-heading">{{ pageText('pages.arlNextOnlineSystemUpdate') }}</span>
           </div>
           <div style="display: flex; align-items: center; gap: 12px;">
@@ -138,7 +138,7 @@
       <div style="margin-bottom: 12px; background: var(--arl-bg-light); border: 1px solid var(--arl-border-color); padding: 10px 14px; border-radius: 6px;">
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
           <span style="font-size: 13px; font-weight: 500; color: var(--arl-text-color);">{{ currentStageTitle }}</span>
-          <span style="font-size: 13px; font-weight: 600; color: var(--arl-theme-color);">{{ updateProgress }}%</span>
+          <span style="font-size: 13px; font-weight: 600; color: var(--arl-theme-text);">{{ updateProgress }}%</span>
         </div>
         <a-progress :percent="updateProgress" :show-info="false" :status="updateHasError ? 'exception' : (updateFinished ? 'success' : 'active')" stroke-linecap="square" />
       </div>
@@ -790,7 +790,7 @@ defineExpose({
 }
 
 .markdown-release-notes :deep(a) {
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
   text-decoration: underline;
 }
 
@@ -881,7 +881,7 @@ defineExpose({
   display: flex;
   align-items: center;
   gap: 6px;
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
   margin-bottom: 6px;
 }
 
@@ -907,7 +907,7 @@ defineExpose({
 
 .layer-id {
   font-weight: 600;
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
 }
 
 .layer-status {

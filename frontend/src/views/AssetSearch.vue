@@ -297,6 +297,7 @@
       </div>
     </div>
 
+    <div class="arl-table-card">
     <a-table :sticky="pagination.pageSize >= 100 ? false : stickyConfig"
         :loading="loading"
         :dataSource="dataSource"
@@ -663,17 +664,6 @@
       </template>
     </a-table>
 
-    <ChainDrawer
-      v-model:open="chainDrawerOpen"
-      :scope-id="chainDrawerScopeId"
-      :target="chainDrawerTarget"
-    />
-
-    <WihApiDetailsDrawer v-model:open="wihApiDetailsOpen" :record="wihApiDetailsRecord" :context-key="route.fullPath + ':' + activeTab" />
-
-    <!-- 综合C段详情弹窗 (提取为组件) -->
-    <CidrDetailModal v-model:open="cipDetailModalVisible" :record="currentCidrRecord" />
-
     <div v-if="tabConfig[effectiveTab]" class="arl-pagination-bar">
       <div class="pagination-info">{{ assetText('tasks.paginationSummary', { pages: Math.ceil(pagination.total / pagination.pageSize) || 1, total: pagination.total }) }}</div>
       <a-pagination
@@ -687,6 +677,18 @@
         @showSizeChange="handleTableChange"
       />
     </div>
+    </div>
+
+    <ChainDrawer
+      v-model:open="chainDrawerOpen"
+      :scope-id="chainDrawerScopeId"
+      :target="chainDrawerTarget"
+    />
+
+    <WihApiDetailsDrawer v-model:open="wihApiDetailsOpen" :record="wihApiDetailsRecord" :context-key="route.fullPath + ':' + activeTab" />
+
+    <!-- 综合C段详情弹窗 (提取为组件) -->
+    <CidrDetailModal v-model:open="cipDetailModalVisible" :record="currentCidrRecord" />
 
     <a-modal v-model:open="previewVisible" :footer="null" width="85vw" centered @cancel="previewVisible = false" :bodyStyle="{ padding: '16px' }">
       <img :src="previewImage" style="width: 100%; max-height: 85vh; object-fit: contain; display: block;" />
@@ -1111,8 +1113,8 @@ const openFingerModal = async (fingerName) => {
 };
 const searchForm = ref({});
 
-// 高级筛选折叠状态（默认展开）
-const isAdvancedFilterOpen = ref(true);
+// 高级筛选折叠状态（默认收起，释放首屏数据行空间；携带深链过滤参数时自动展开）
+const isAdvancedFilterOpen = ref(false);
 
 const activeFilterCount = computed(() => {
   let cnt = 0;
@@ -2432,7 +2434,7 @@ onDeactivated(() => {
   font-size: 11px;
 }
 .filter-search-icon:hover {
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
   opacity: 1;
   transform: scale(1.15);
 }
@@ -2564,7 +2566,7 @@ onDeactivated(() => {
 
 .asm-tab-badge.has-data {
   background: color-mix(in srgb, var(--arl-theme-color) 12%, transparent);
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
   font-weight: 600;
 }
 
@@ -2636,7 +2638,7 @@ onDeactivated(() => {
   border-radius: 10px;
   font-size: 12px;
   font-weight: 500;
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
   background: var(--arl-theme-soft-bg);
   border: 1px solid var(--arl-theme-soft-border);
 }
@@ -2668,7 +2670,7 @@ onDeactivated(() => {
   border-radius: 4px;
   border: 1px solid var(--arl-theme-soft-border);
   background: var(--arl-theme-soft-bg);
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
   cursor: pointer;
   transition: all 0.2s;
 }
@@ -2685,12 +2687,34 @@ onDeactivated(() => {
 .add-tag:hover {  }
 .mt5 { margin-top: 5px; }
 
-.scroll-x { background: transparent; border: none; padding: 8px; width: 100%; max-width: 600px; overflow-x: auto; overflow-y: hidden; }
-.scroll-x pre { margin: 0; padding: 0; background-color: transparent; border: none; font-family: Consolas, Menlo, Courier, monospace; font-size: 12px; line-height: 1.5; color: var(--arl-text-color); opacity: 0.65; white-space: pre; word-wrap: normal; }
-.scroll-x::-webkit-scrollbar { height: 6px; }
+.scroll-x {
+  background: var(--arl-bg-subtle);
+  border: 1px solid var(--arl-border-color);
+  border-radius: 4px;
+  padding: 5px 8px;
+  width: 100%;
+  max-width: 440px;
+  max-height: 85px;
+  overflow: auto;
+  box-sizing: content-box;
+}
+.scroll-x pre {
+  margin: 0;
+  padding: 0;
+  background-color: transparent;
+  border: none;
+  font-family: var(--arl-font-mono);
+  font-size: 11px;
+  line-height: 17px;
+  color: var(--arl-text-color);
+  opacity: 0.82;
+  white-space: pre;
+  word-wrap: normal;
+}
+.scroll-x::-webkit-scrollbar { width: 4px; height: 4px; }
 .scroll-x::-webkit-scrollbar-track { background: transparent; }
-.scroll-x::-webkit-scrollbar-thumb { background-color: rgba(144, 147, 153, 0.3); border-radius: 4px; }
-.scroll-x::-webkit-scrollbar-thumb:hover { background-color: rgba(144, 147, 153, 0.6); }
+.scroll-x::-webkit-scrollbar-thumb { background-color: rgba(144, 147, 153, 0.35); border-radius: 3px; }
+.scroll-x::-webkit-scrollbar-thumb:hover { background-color: rgba(144, 147, 153, 0.65); }
 
 .asset-search-page.is-virtual-mode {
   height: calc(100vh - 64px);

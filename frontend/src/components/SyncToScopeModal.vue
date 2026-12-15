@@ -193,14 +193,14 @@
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; font-size: 14px;">
             <span class="task-secondary-label">{{ taskText('tasks.targetGroup') }}</span>
             <span style="font-weight: 600;">
-              <span v-if="syncResult.group_name" style="color: var(--arl-theme-color);">{{ syncResult.group_name }} / </span>
+              <span v-if="syncResult.group_name" style="color: var(--arl-theme-text);">{{ syncResult.group_name }} / </span>
               <span>{{ syncResult.target_name }}</span>
             </span>
           </div>
 
           <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; text-align: center;">
             <div style="padding: 12px 8px; background: var(--arl-bg-white); border-radius: 6px; border: 1px solid var(--arl-border-color);">
-              <div style="font-size: 20px; font-weight: bold; color: var(--arl-theme-color);">+{{ syncResult.insert_count || 0 }}</div>
+              <div style="font-size: 20px; font-weight: bold; color: var(--arl-theme-text);">+{{ syncResult.insert_count || 0 }}</div>
               <div class="task-result-label">{{ taskText('tasks.newDomainsSaved') }}</div>
             </div>
             <div style="padding: 12px 8px; background: var(--arl-bg-white); border-radius: 6px; border: 1px solid var(--arl-border-color);">
@@ -547,7 +547,7 @@ const handleGoToScope = () => {
   color: var(--arl-warning-color, #faad14);
 }
 
-.task-new-count { color: var(--arl-theme-color); font-weight: bold; margin-right: 8px; }
+.task-new-count { color: var(--arl-theme-text); font-weight: bold; margin-right: 8px; }
 .task-existing-count { color: #8c8c8c; margin-right: 8px; }
 .task-selection-count { margin-left: 8px; color: #52c41a; }
 .task-compact-tag { margin-right: 0; }

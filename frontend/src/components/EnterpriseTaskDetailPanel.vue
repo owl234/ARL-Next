@@ -210,19 +210,19 @@
             <span v-else>-</span>
           </template>
           <template v-else-if="column.key === 'domain'">
-            <a v-if="getOsintDomain(record)" :href="getOsintDomain(record).startsWith('http') ? getOsintDomain(record) : ('http://' + getOsintDomain(record))" target="_blank" rel="noopener noreferrer" style="color: var(--arl-theme-color); word-break: break-all;">
+            <a v-if="getOsintDomain(record)" :href="getOsintDomain(record).startsWith('http') ? getOsintDomain(record) : ('http://' + getOsintDomain(record))" target="_blank" rel="noopener noreferrer" style="color: var(--arl-theme-text); word-break: break-all;">
               {{ getOsintDomain(record) }}
             </a>
             <span v-else>-</span>
           </template>
           <template v-else-if="column.key === 'homeUrl'">
-            <a v-if="getOsintHomeUrl(record)" :href="getOsintHomeUrl(record)" target="_blank" rel="noopener noreferrer" style="color: var(--arl-theme-color); word-break: break-all;">
+            <a v-if="getOsintHomeUrl(record)" :href="getOsintHomeUrl(record)" target="_blank" rel="noopener noreferrer" style="color: var(--arl-theme-text); word-break: break-all;">
               {{ getOsintHomeUrl(record) }}
             </a>
             <span v-else>-</span>
           </template>
           <template v-else-if="column.key === 'href'">
-            <a v-if="record.href || record.homeUrl" :href="record.href || record.homeUrl" target="_blank" rel="noopener noreferrer" style="color: var(--arl-theme-color);">
+            <a v-if="record.href || record.homeUrl" :href="record.href || record.homeUrl" target="_blank" rel="noopener noreferrer" style="color: var(--arl-theme-text);">
               {{ taskText('assets.openWeibo') }} <export-outlined style="font-size: 11px;" />
             </a>
             <span v-else>-</span>

@@ -338,7 +338,7 @@ body.dark-mode .ant-table-tbody > tr.ant-table-row-selected > td.ant-table-cell-
     border-bottom-color: var(--arl-bg-card);
 }
 .arl-detail-tabs.ant-tabs-card > .ant-tabs-nav .ant-tabs-tab-active .ant-tabs-tab-btn {
-    color: var(--arl-theme-color);
+    color: var(--arl-theme-text);
     font-weight: 600;
 }
 
@@ -406,7 +406,7 @@ body.dark-mode .ant-table-tbody > tr.ant-table-row-selected > td.ant-table-cell-
     transition: all 0.2s ease;
 }
 .arl-capsule-switcher .arl-capsule-item:hover {
-    color: var(--arl-theme-color);
+    color: var(--arl-theme-text);
 }
 .arl-capsule-switcher .arl-capsule-item.is-active {
     background: var(--arl-theme-color);
@@ -476,7 +476,7 @@ body.dark-mode .ant-table-tbody > tr.ant-table-row-selected > td.ant-table-cell-
     transition: all 0.2s ease;
 }
 .arl-detail-back-btn:hover {
-    color: var(--arl-theme-color);
+    color: var(--arl-theme-text);
     border-color: var(--arl-theme-soft-border);
     background: var(--arl-theme-soft-bg);
 }
@@ -739,12 +739,63 @@ body.dark-mode .ant-table-tbody > tr.ant-table-row-selected > td.ant-table-cell-
     text-align: center;
 }
 .arl-code-limit-hint {
-    color: var(--arl-theme-color);
+    color: var(--arl-theme-text);
     margin-top: 16px;
     font-style: italic;
     border-top: 1px dashed var(--arl-border-color);
     padding-top: 12px;
     opacity: 0.85;
+}
+
+/* 15. 全站统一表格外框容器 (.arl-table-card — Fluent 2 纯白柔影 / 暗色炭灰)
+   注意：严禁对 .arl-table-card 设置 overflow: hidden，否则会截断 .ant-table-sticky-holder 的吸顶参照系 */
+.arl-table-card {
+    background: var(--arl-bg-card);
+    border: 1px solid var(--arl-border-color);
+    border-radius: 8px;
+    padding: 12px 16px;
+    box-shadow: 0 1.6px 3.6px 0 rgba(0, 0, 0, 0.05), 0 0.3px 0.9px 0 rgba(0, 0, 0, 0.03);
+}
+body.dark-mode .arl-table-card {
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.24);
+}
+
+/* 16. 统一资产维度 Tab 计数胶囊 (.arl-tab-item / .arl-tab-badge) 与长页签末尾渐隐 */
+.arl-tab-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+.arl-tab-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
+    height: 17px;
+    padding: 0 5px;
+    border-radius: 9px;
+    font-size: 11px;
+    font-family: var(--arl-font-mono);
+    font-weight: 500;
+    background: var(--arl-bg-hover);
+    color: var(--arl-text-secondary);
+    line-height: 1;
+}
+.arl-tab-badge.has-data {
+    background: var(--arl-theme-soft-bg);
+    color: var(--arl-theme-text);
+    font-weight: 600;
+}
+.arl-detail-tabs.ant-tabs > .ant-tabs-nav .ant-tabs-nav-wrap-ping-right::after {
+    box-shadow: inset -14px 0 10px -8px rgba(0, 0, 0, 0.14);
+}
+body.dark-mode .arl-detail-tabs.ant-tabs > .ant-tabs-nav .ant-tabs-nav-wrap-ping-right::after {
+    box-shadow: inset -14px 0 10px -8px rgba(0, 0, 0, 0.55);
+}
+.ant-tabs-nav-operations .ant-tabs-nav-more {
+    padding: 4px 10px !important;
+    background: var(--arl-bg-card);
+    border-left: 1px solid var(--arl-border-color);
 }
 
 

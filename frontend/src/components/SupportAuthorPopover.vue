@@ -9,9 +9,7 @@
   >
     <!-- 顶部导航栏入口触发器 -->
     <div class="support-header-entry header-text-action" :class="{ 'is-active': visible }">
-      <span class="support-heart-icon" :class="{ 'pulse-anim': SUPPORT_CONFIG.entry.showPulse }">
-        {{ SUPPORT_CONFIG.entry.icon }}
-      </span>
+      <HeartOutlined class="support-heart-icon" />
       <span class="support-entry-text">{{ SUPPORT_CONFIG.entry.text }}</span>
     </div>
 
@@ -21,7 +19,7 @@
         <!-- 卡片头部标题 -->
         <div class="support-card-header">
           <div class="support-card-title-row">
-            <span class="support-sparkle">✨</span>
+            <HeartOutlined class="support-sparkle" />
             <span class="support-card-title">{{ pageText('pages.supportArlNextDevelopment') }}</span>
           </div>
           <p class="support-card-desc">{{ pageText('pages.yourFollowsFeedbackAndSponsorshipHelpKeepTheProject') }}</p>
@@ -146,6 +144,7 @@ import { ref, computed } from 'vue';
 import { message } from 'ant-design-vue';
 import { copyText } from '@/utils/clipboard';
 import {
+  HeartOutlined,
   CoffeeOutlined,
   NotificationOutlined,
   WechatOutlined,
@@ -218,44 +217,17 @@ const handleCopyWechat = async () => {
 }
 
 .support-heart-icon {
-  display: inline-block;
-  font-size: 16px;
+  display: inline-flex;
+  align-items: center;
+  font-size: 15px;
   margin-right: 5px;
   line-height: 1;
-  transform-origin: center;
-}
-
-.pulse-anim {
-  animation: heartPulse 2.2s infinite ease-in-out;
-  will-change: transform;
-}
-
-@keyframes heartPulse {
-  0%, 100% {
-    transform: scale(1);
-    opacity: 0.92;
-  }
-  14% {
-    transform: scale(1.18);
-    opacity: 1;
-  }
-  28% {
-    transform: scale(1);
-    opacity: 0.92;
-  }
-  42% {
-    transform: scale(1.12);
-    opacity: 1;
-  }
-  70% {
-    transform: scale(1);
-    opacity: 0.92;
-  }
+  opacity: 0.85;
 }
 
 .support-header-entry:hover .support-entry-text,
 .support-header-entry.is-active .support-entry-text {
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
 }
 
 .support-header-entry:hover .support-heart-icon {
@@ -416,7 +388,7 @@ const handleCopyWechat = async () => {
 }
 
 .highlight-text {
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
 }
 
 .support-panel-desc {
@@ -459,7 +431,7 @@ const handleCopyWechat = async () => {
   font-size: 13px;
   font-weight: 600;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
 }
 
 .copy-wechat-btn {
@@ -470,7 +442,7 @@ const handleCopyWechat = async () => {
   font-size: 11px;
   border: 1px solid var(--arl-theme-color);
   background: transparent;
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
   border-radius: 4px;
   cursor: pointer;
   transition: all 0.2s ease;

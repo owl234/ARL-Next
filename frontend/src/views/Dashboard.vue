@@ -1,5 +1,5 @@
 <template>
-  <div class="dashboard-container" :class="{ 'page-wide-text': pageLocale !== 'zh-CN' }">
+  <div class="dashboard-container" :class="{ 'is-dark-mode': isDarkMode, 'page-wide-text': pageLocale !== 'zh-CN' }">
     <!-- 顶部 Microsoft Defender EASM 风格 Command Bar -->
     <div class="dashboard-meta-bar">
       <div class="meta-bar-left">
@@ -138,10 +138,7 @@
                   <AlertOutlined class="card-header-glyph" :class="criticalVulnCount > 0 ? 'is-danger' : 'is-brand'" />
                 </div>
                 <div class="vuln-matrix-header">
-                  <div class="vuln-total-group">
-                    <span class="vuln-total-num">{{ totalVulnCount }}</span>
-                    <span class="vuln-total-unit">{{ pageText('pages.findingsAllEnginesCombinedWithoutDeduplication') }}</span>
-                  </div>
+                  <span class="vuln-total-num">{{ totalVulnCount }}</span>
                   <span v-if="criticalVulnCount > 0" class="risk-status-badge is-alert">
                     <span class="status-dot-sm is-danger pulse-subtle"></span>
                     {{ pageText('pages.highCriticalCount', { count: criticalVulnCount }) }}
@@ -150,6 +147,9 @@
                     <span class="status-dot-sm is-ok"></span>
                     {{ pageText('pages.nucleiNoCriticalOrHighFindings') }}
                   </span>
+                </div>
+                <div class="vuln-total-unit" :title="pageText('pages.findingsAllEnginesCombinedWithoutDeduplication')">
+                  {{ pageText('pages.findingsAllEnginesCombinedWithoutDeduplication') }}
                 </div>
 
                 <!-- 8px 清澈 Fluent 5 级堆叠比例条 -->
@@ -486,7 +486,7 @@
                       </div>
                       <div class="log-item-msg">
                         <span v-if="!getLogMeta(item).isCve">{{ getLogMeta(item).desc || item.message }}</span>
-                        <span v-else class="cve-msg-highlight">{{ pageText('pages.assetDiscoveryFoundAPotentialDisclosureThreatAndSaved') }}</span>
+                        <span v-else class="cve-msg-highlight">{{ getLogMeta(item).desc }}</span>
                       </div>
                     </div>
                   </template>
@@ -885,6 +885,30 @@ const formatTaskTitle = (name) => {
   return name.replace(/^(一次性扫描|周期监控|定时任务)-/, '');
 };
 
+// 后端日志函数名映射为人类可读业务标签，避免内部 Python 符号直接暴露在控制台
+const resolveLogSourceTag = (rawTitle) => {
+  const normalized = String(rawTitle || '').trim();
+  if (!normalized) return pageText('pages.schedulingNotification');
+  const lower = normalized.toLowerCase();
+  if (lower === 'run_forever' || lower.includes('heartbeat')) {
+    return pageText('pages.logTagSchedulerHeartbeat');
+  }
+  if (lower === 'run') {
+    return pageText('pages.scheduledActivity');
+  }
+  if (lower.includes('threat') || lower.includes('github') || lower.includes('cve')) {
+    return pageText('pages.logTagThreatMonitor');
+  }
+  if (lower.includes('task') || lower.includes('worker') || lower.includes('signal')) {
+    return pageText('pages.logTagTaskExecution');
+  }
+  // 兜底收敛其余内部下划线函数名
+  if (/^_?[a-z0-9]+(?:_[a-z0-9]+)+$/i.test(normalized)) {
+    return pageText('pages.schedulingNotification');
+  }
+  return normalized;
+};
+
 // 智能结构化日志元数据解析
 const getLogMeta = (item) => {
   const msg = item?.message || '';
@@ -892,11 +916,16 @@ const getLogMeta = (item) => {
   const level = item?.level || 'info';
 
   if (msg.includes('New CVE found:')) {
-    const cve = msg.replace('New CVE found:', '').trim();
+    const rawCve = msg.replace('New CVE found:', '').trim();
+    const cveMatch = rawCve.match(/^(CVE-\d{4}-\d+)(?:\s*(.*))?$/i);
+    const cveId = cveMatch ? cveMatch[1].toUpperCase() : rawCve.split(/\s+/)[0];
+    const cveExtra = cveMatch && cveMatch[2] ? cveMatch[2].replace(/^\(|\)$/g, '').trim() : '';
+    const baseDesc = pageText('pages.assetDiscoveryFoundAPotentialDisclosureThreatAndSaved');
     return {
       type: 'cve',
       tag: pageText('pages.cveDiscovered'),
-      mainText: cve,
+      mainText: cveId,
+      desc: cveExtra ? `${cveExtra} · ${baseDesc}` : baseDesc,
       isCve: true
     };
   }
@@ -913,7 +942,7 @@ const getLogMeta = (item) => {
     return {
       type: 'error',
       tag: pageText('pages.systemError'),
-      mainText: title || pageText('pages.errorAlert'),
+      mainText: resolveLogSourceTag(title) || pageText('pages.errorAlert'),
       isCve: false
     };
   }
@@ -921,13 +950,13 @@ const getLogMeta = (item) => {
     return {
       type: 'warning',
       tag: pageText('pages.riskWarning'),
-      mainText: title || pageText('pages.alert'),
+      mainText: resolveLogSourceTag(title) || pageText('pages.alert'),
       isCve: false
     };
   }
   return {
     type: 'info',
-    tag: title === 'run' ? pageText('pages.scheduledActivity') : (title || pageText('pages.schedulingNotification')),
+    tag: resolveLogSourceTag(title),
     mainText: msg,
     isCve: false
   };
@@ -1296,7 +1325,7 @@ const renderTrendChart = (customColor) => {
       left: 10,
       right: 12,
       bottom: 8,
-      top: 40,
+      top: 50,
       containLabel: true
     },
     xAxis: [
@@ -1317,6 +1346,7 @@ const renderTrendChart = (customColor) => {
       {
         type: 'value',
         name: pageText('pages.websiteCount'),
+        nameGap: 14,
         nameTextStyle: { color: axisTextColor, padding: [0, 0, 0, 12], fontSize: 11 },
         axisLabel: { color: axisTextColor, fontSize: 11, fontFamily: 'ui-monospace, monospace' },
         minInterval: 1,
@@ -1330,6 +1360,7 @@ const renderTrendChart = (customColor) => {
       {
         type: 'value',
         name: pageText('pages.risksEvents'),
+        nameGap: 14,
         nameTextStyle: { color: axisTextColor, padding: [0, 12, 0, 0], fontSize: 11 },
         axisLabel: { color: axisTextColor, fontSize: 11, fontFamily: 'ui-monospace, monospace' },
         minInterval: 1,
@@ -1591,6 +1622,7 @@ const handleResize = () => {
 };
 
 onMounted(async () => {
+  isDarkMode.value = localStorage.getItem('darkMode') === 'true' || document.body.classList.contains('dark-mode');
   window.addEventListener('theme-changed', handleThemeChange);
   window.addEventListener('dark-mode-changed', handleDarkModeChange);
   window.addEventListener('resize', handleResize);
@@ -1604,7 +1636,7 @@ onMounted(async () => {
 
 onActivated(() => {
   isPageActive.value = true;
-  isDarkMode.value = localStorage.getItem('darkMode') === 'true';
+  isDarkMode.value = localStorage.getItem('darkMode') === 'true' || document.body.classList.contains('dark-mode');
   const mutated = assetMutationVersion.value !== lastObservedMutationVersion;
   if (mutated) {
     lastObservedMutationVersion = assetMutationVersion.value;
@@ -1698,13 +1730,13 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   box-sizing: border-box;
-  padding: 16px 24px 24px;
+  padding: 12px 20px 20px;
   background: var(--arl-bg-layout);
-  gap: 16px;
+  gap: 12px;
   min-height: 100%;
 }
 
-:global(body.dark-mode) .dashboard-container {
+.dashboard-container.is-dark-mode {
   --easm-brand: var(--arl-theme-text, #479EF5);
   --easm-brand-soft: color-mix(in srgb, var(--arl-theme-color) 22%, #292929);
   --easm-critical: #F1707B;
@@ -1908,7 +1940,7 @@ onUnmounted(() => {
 }
 
 .posture-card :deep(.ant-card-body) {
-  padding: 18px 20px 16px;
+  padding: 15px 18px 14px;
   height: 100%;
   box-sizing: border-box;
   display: flex;
@@ -1920,7 +1952,7 @@ onUnmounted(() => {
   flex-direction: column;
   height: 100%;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
 }
 
 .card-top-header {
@@ -2073,17 +2105,9 @@ onUnmounted(() => {
 /* 卡片 3: 漏洞风险概览（8px Fluent 堆叠条 + 清爽微色点） */
 .vuln-matrix-header {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 8px;
-}
-
-.vuln-total-group {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  min-width: 0;
-  flex-wrap: wrap;
 }
 
 .vuln-total-num {
@@ -2098,6 +2122,11 @@ onUnmounted(() => {
   font-size: 11px;
   color: var(--arl-text-secondary);
   font-weight: 400;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: -2px;
 }
 
 .risk-status-badge {
@@ -2242,7 +2271,7 @@ onUnmounted(() => {
   background: var(--arl-bg-container);
   border: 1px solid var(--easm-card-border);
   border-radius: 8px;
-  padding: 12px 20px;
+  padding: 10px 18px;
   box-shadow: var(--easm-card-shadow);
   display: flex;
   align-items: center;
@@ -2429,18 +2458,18 @@ onUnmounted(() => {
 }
 
 /* ========================================================
-   Row 3: 主体态势卡片（360px 舒展高度）
+   Row 3: 主体态势卡片（306px 紧凑比例，确保 1440x900 首屏可见 Row 4）
    ======================================================== */
 .main-card {
-  height: 360px;
+  height: 306px;
   display: flex;
   flex-direction: column;
 }
 
 .main-card :deep(.ant-card-head),
 .widget-card :deep(.ant-card-head) {
-  min-height: 50px;
-  padding: 0 20px;
+  min-height: 44px;
+  padding: 0 18px;
   border-bottom: 1px solid var(--easm-divider) !important;
   font-size: 14px;
   font-weight: 600;
@@ -2459,7 +2488,7 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  padding: 14px 20px 16px;
+  padding: 12px 18px 14px;
   overflow: hidden;
 }
 
@@ -2550,7 +2579,7 @@ onUnmounted(() => {
 .echarts-box {
   width: 100%;
   height: 100%;
-  min-height: 270px;
+  min-height: 224px;
 }
 
 /* ========================================================
@@ -2727,6 +2756,7 @@ onUnmounted(() => {
   padding: 0 6px;
   border-radius: 4px;
   line-height: 18px;
+  white-space: nowrap;
 }
 
 .log-item-time {
@@ -2756,10 +2786,10 @@ onUnmounted(() => {
 }
 
 /* ========================================================
-   Row 4: 底部三栏洞察（296px 舒展高度）
+   Row 4: 底部三栏洞察（280px 紧凑比例）
    ======================================================== */
 .widget-card {
-  height: 296px;
+  height: 280px;
   display: flex;
   flex-direction: column;
 }
@@ -2769,7 +2799,7 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  padding: 14px 20px 16px;
+  padding: 12px 18px 14px;
   overflow: hidden;
 }
 
@@ -2801,7 +2831,7 @@ onUnmounted(() => {
 .echarts-widget-box {
   width: 100%;
   height: 100%;
-  min-height: 210px;
+  min-height: 196px;
 }
 
 .empty-widget-box {

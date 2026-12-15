@@ -27,7 +27,7 @@
     >
       <div class="sidebar-header">
         <div style="display: flex; align-items: center; gap: 6px; min-width: 0;">
-          <ApartmentOutlined style="font-size: 16px; color: var(--arl-theme-color); flex-shrink: 0;" />
+          <ApartmentOutlined style="font-size: 16px; color: var(--arl-theme-text); flex-shrink: 0;" />
           <span class="asset-sidebar-heading" :title="assetText('assets.organizationGroupCatalog')" style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">{{ assetText('assets.organizationGroupCatalog') }}</span>
           <a-tooltip :title="assetText('assets.organizationGroupCatalogTooltip')" placement="right">
             <question-circle-outlined style="font-size: 13px; color: var(--arl-text-color); opacity: 0.45; cursor: pointer; flex-shrink: 0;" />
@@ -67,7 +67,7 @@
 
         <!-- 无自定义集团时的轻量指引卡片 -->
         <div v-if="groupList.length === 0" style="margin: 12px 10px; padding: 10px; background: var(--arl-bg-light, rgba(0,0,0,0.02)); border: 1px dashed var(--arl-border-color); border-radius: 6px; font-size: 12px; line-height: 1.5; color: var(--arl-text-color); opacity: 0.8;">
-          <div style="font-weight: 500; margin-bottom: 4px; display: flex; align-items: center; gap: 4px; color: var(--arl-theme-color);">
+          <div style="font-weight: 500; margin-bottom: 4px; display: flex; align-items: center; gap: 4px; color: var(--arl-theme-text);">
             <info-circle-outlined />
             <span>{{ assetText('assets.sidebarCatalogTipTitle') }}</span>
           </div>
@@ -369,7 +369,7 @@
             </div>
 
             <div v-if="hasSelected" class="selection-indicator">
-              <InfoCircleOutlined style="color: var(--arl-theme-color);" />
+              <InfoCircleOutlined style="color: var(--arl-theme-text);" />
               <span>{{ assetText('assets.selected') }} <strong>{{ selectedRowKeys.length }}</strong> {{ assetText('assets.items') }}</span>
               <a-button type="link" size="small" @click="clearSelection" class="asset-inline-action">{{ assetText('tasks.clearSelection') }}</a-button>
             </div>
@@ -384,7 +384,7 @@
           :dataSource="dataSource"
           :columns="columns"
           :pagination="false"
-          :scroll="{ x: 1000 }"
+          :scroll="{ x: 'max-content' }"
           class="arl-scope-table"
           size="small"
           :rowKey="(record) => record._id"
@@ -398,8 +398,8 @@
                   <a-badge v-if="record.has_increment" :count="assetText('assets.newAssets')" class="asset-increment-badge" />
                 </div>
                 <div v-if="record.enterprise_name || record.updating_icp_task_id" class="enterprise-tag-row">
-                  <a-tag v-if="record.enterprise_name" color="cyan" size="small" class="enterprise-osint-tag" @click.stop="goToOsintDetail(record)">
-                    <BankOutlined style="margin-right: 2px;" />{{ record.enterprise_name }}
+                  <a-tag v-if="record.enterprise_name" size="small" class="enterprise-osint-tag" @click.stop="goToOsintDetail(record)">
+                    <BankOutlined style="margin-right: 3px;" />{{ record.enterprise_name }}
                   </a-tag>
                   <a-tag
                     v-if="record.updating_icp_task_id"
@@ -470,7 +470,7 @@
                                   <div v-if="record.domain_status?.[item]?.task_name"><b>{{ assetText('assets.relatedTask') }}</b> {{ record.domain_status[item].task_name }}</div>
                                   <div v-if="record.domain_status?.[item]?.sync_time"><b>{{ assetText('assets.syncedAt') }}</b> {{ record.domain_status[item].sync_time }}</div>
                                   <div v-if="record.domain_status?.[item]?.task_id" style="margin-top: 4px; border-top: 1px dashed rgba(255,255,255,0.3); padding-top: 4px;">
-                                    <a style="color: var(--arl-theme-color); font-weight: 500;" @click="goToReconDetail(record.domain_status[item].task_id)">
+                                    <a style="color: var(--arl-theme-text); font-weight: 500;" @click="goToReconDetail(record.domain_status[item].task_id)">
                                       {{ assetText('assets.viewEnterpriseTaskDetails') }}
                                     </a>
                                   </div>
@@ -564,7 +564,7 @@
                 </a-button>
                 <a-dropdown :getPopupContainer="getBodyContainer">
                   <a-button type="link" size="small" class="grid-action-btn">
-                    <ScheduleOutlined />{{ assetText('assets.schedule') }} <DownOutlined class="asset-small-caption" />
+                    <MoreOutlined />{{ assetText('tasks.more') }}
                   </a-button>
                   <template #overlay>
                     <a-menu>
@@ -577,33 +577,27 @@
                       <a-menu-item key="wih" @click="openAddWihMonitorModal(record)">
                         <RadarChartOutlined class="asset-purple-icon" />{{ assetText('assets.wihMonitoring') }}
                       </a-menu-item>
+                      <a-menu-divider />
+                      <a-menu-item
+                        v-if="record.has_increment"
+                        key="sync_inc"
+                        @click="openSyncIncrement(record)"
+                      >
+                        <SyncOutlined class="asset-success-icon" />{{ assetText('assets.newAssets') }}
+                      </a-menu-item>
+                      <a-menu-item
+                        v-else-if="!record.synced_icp_task_id"
+                        key="bind_ent"
+                        @click="openBindEnterprise(record)"
+                      >
+                        <LinkOutlined style="margin-right: 6px; color: #D89000;" />{{ assetText('assets.link') }}
+                      </a-menu-item>
+                      <a-menu-item key="delete" danger @click="handleSingleDelete(record)">
+                        <DeleteOutlined style="margin-right: 6px;" />{{ assetText('tasks.delete') }}
+                      </a-menu-item>
                     </a-menu>
                   </template>
                 </a-dropdown>
-                <a-button
-                  v-if="record.has_increment"
-                  type="link"
-                  size="small"
-                  class="grid-action-btn btn-success"
-                  @click="openSyncIncrement(record)"
-                  :title="assetText('assets.newAssetsFoundClickToSync')"
-                >
-                  <SyncOutlined />{{ assetText('assets.newAssets') }}
-                </a-button>
-                <a-button
-                  v-else-if="!record.synced_icp_task_id"
-                  type="link"
-                  size="small"
-                  class="grid-action-btn"
-                  style="color: #fa8c16;"
-                  @click="openBindEnterprise(record)"
-                  :title="assetText('assets.noOrganizationLinkedClickToLinkOne')"
-                >
-                  <LinkOutlined />{{ assetText('assets.link') }}
-                </a-button>
-                <a-button type="link" danger size="small" class="grid-action-btn btn-danger" @click="handleSingleDelete(record)">
-                  <DeleteOutlined />{{ assetText('tasks.delete') }}
-                </a-button>
               </div>
             </template>
 
@@ -618,7 +612,7 @@
                 {{ assetText('assets.emptyGuideDesc') }}
               </div>
               <div style="display: inline-flex; align-items: center; gap: 8px; background: var(--arl-bg-light); border: 1px solid var(--arl-border-color); border-radius: 6px; padding: 10px 18px; margin-bottom: 24px; font-size: 12px; color: var(--arl-text-color); opacity: 0.85;">
-                <ApartmentOutlined style="color: var(--arl-theme-color);" />
+                <ApartmentOutlined style="color: var(--arl-theme-text);" />
                 <span>{{ assetText('assets.architectureHierarchyTip') }}</span>
               </div>
               <div style="display: flex; justify-content: center; gap: 12px;">
@@ -1675,7 +1669,6 @@ import {
   ApartmentOutlined,
   InfoCircleOutlined,
   RightCircleOutlined,
-  ScheduleOutlined,
   CloseOutlined,
   CloudDownloadOutlined,
   CheckCircleOutlined,
@@ -1740,13 +1733,13 @@ const clearSelection = () => {
 // 表格列定义
 const columns = computed(() => {
   const baseColumns = [
-    { title: assetText('tasks.assetGroupName'), key: 'name', width: 220, sorter: true },
-    { title: assetText('assets.seedTargetsAndCoverage'), key: 'scope_and_stat', minWidth: 260 },
-    { title: assetText('assets.assetScopeIdLabel'), key: 'scope_id', width: 150 },
-    { title: assetText('tasks.actions'), key: 'action', width: 250, fixed: 'right' }
+    { title: assetText('tasks.assetGroupName'), key: 'name', width: 185, sorter: true },
+    { title: assetText('assets.seedTargetsAndCoverage'), key: 'scope_and_stat', width: 260 },
+    { title: assetText('assets.assetScopeIdLabel'), key: 'scope_id', width: 155 },
+    { title: assetText('tasks.actions'), key: 'action', width: 155, fixed: 'right' }
   ];
   if (activeGroupId.value === 'all') {
-    baseColumns.splice(1, 0, { title: assetText('tasks.parentOrganization'), key: 'group_name', width: 120 });
+    baseColumns.splice(1, 0, { title: assetText('tasks.parentOrganization'), key: 'group_name', width: 100 });
   }
   return baseColumns;
 });
@@ -3775,7 +3768,7 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-.asset-increment-badge :deep(.ant-badge-count) { background-color: #52c41a; font-size: 10px; }
+.asset-increment-badge :deep(.ant-badge-count) { background-color: #107C10; font-size: 10px; }
 
 /* 投资层级成本提示：层级越高，天眼查付费额度消耗越大 */
 .depth-cost-hint {
@@ -3843,7 +3836,7 @@ onUnmounted(() => {
   background: var(--arl-bg-light, #f1f5f9) !important;
 }
 .sidebar-collapse-handle:hover :deep(.anticon) {
-  color: var(--arl-theme-color) !important;
+  color: var(--arl-theme-text) !important;
 }
 
 .sidebar-expand-handle {
@@ -3854,7 +3847,7 @@ onUnmounted(() => {
   background: var(--arl-bg-light, #f1f5f9) !important;
 }
 .sidebar-expand-handle:hover :deep(.anticon) {
-  color: var(--arl-theme-color) !important;
+  color: var(--arl-theme-text) !important;
 }
 
 /* 一体化卡片容器 */
@@ -3912,7 +3905,7 @@ onUnmounted(() => {
 }
 .group-switch-trigger {
   cursor: pointer;
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
   font-weight: 500;
 }
 .scope-header-actions {
@@ -3996,7 +3989,7 @@ onUnmounted(() => {
   font-size: 13px;
 }
 .group-name-title:hover {
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
 }
 .enterprise-tag-row {
   display: flex;
@@ -4014,6 +4007,14 @@ onUnmounted(() => {
   cursor: pointer;
   margin-right: 0 !important;
   border-radius: 4px;
+  background: var(--arl-bg-light) !important;
+  color: var(--arl-text-secondary) !important;
+  border-color: var(--arl-border-color) !important;
+  transition: color 0.16s ease, border-color 0.16s ease;
+}
+.enterprise-osint-tag:hover {
+  color: var(--arl-theme-text) !important;
+  border-color: var(--arl-theme-soft-border) !important;
 }
 .group-cell-tag {
   cursor: pointer;
@@ -4053,14 +4054,14 @@ onUnmounted(() => {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 11px;
   color: var(--arl-text-color);
-  max-width: 110px;
+  max-width: 92px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .scope-compact-count-badge {
   font-size: 11px;
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
   background: var(--arl-theme-soft-bg);
   border: 1px solid var(--arl-theme-soft-border);
   border-radius: 10px;
@@ -4093,17 +4094,17 @@ onUnmounted(() => {
   transition: width 0.3s ease;
 }
 .progress-seg.probed {
-  background: #52c41a;
+  background: #107C10;
 }
 .progress-seg.scanning {
-  background: #1890ff;
+  background: var(--arl-theme-color);
   animation: progress-pulse 1.5s infinite;
 }
 .progress-seg.error {
-  background: #ff4d4f;
+  background: #C50F1F;
 }
 .progress-seg.unprobed {
-  background: #d9d9d9;
+  background: var(--arl-border-color);
 }
 @keyframes progress-pulse {
   0% { opacity: 0.6; }
@@ -4182,10 +4183,10 @@ onUnmounted(() => {
   margin-left: 8px;
   white-space: nowrap;
 }
-.scope-popover-item-status.text-probed { color: #52c41a; }
-.scope-popover-item-status.text-scanning { color: #1890ff; }
-.scope-popover-item-status.text-unprobed { color: #faad14; }
-.scope-popover-item-status.text-error { color: #ff4d4f; }
+.scope-popover-item-status.text-probed { color: #107C10; }
+.scope-popover-item-status.text-scanning { color: var(--arl-theme-text); }
+.scope-popover-item-status.text-unprobed { color: #D89000; }
+.scope-popover-item-status.text-error { color: #C50F1F; }
 
 .domain-status-dot {
   width: 6px;
@@ -4196,21 +4197,21 @@ onUnmounted(() => {
   flex-shrink: 0;
 }
 .domain-status-dot.status-probed {
-  background-color: #52c41a;
-  box-shadow: 0 0 0 1.5px rgba(82, 196, 26, 0.25);
+  background-color: #107C10;
+  box-shadow: 0 0 0 1.5px rgba(16, 124, 16, 0.22);
 }
 .domain-status-dot.status-scanning {
-  background-color: #1890ff;
-  box-shadow: 0 0 0 1.5px rgba(24, 144, 255, 0.25);
+  background-color: var(--arl-theme-text);
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--arl-theme-color) 25%, transparent);
   animation: pulse-dot 1.5s infinite ease-in-out;
 }
 .domain-status-dot.status-unprobed {
-  background-color: #faad14;
-  box-shadow: 0 0 0 1.5px rgba(250, 173, 20, 0.25);
+  background-color: #D89000;
+  box-shadow: 0 0 0 1.5px rgba(216, 144, 0, 0.22);
 }
 .domain-status-dot.status-error {
-  background-color: #ff4d4f;
-  box-shadow: 0 0 0 1.5px rgba(255, 77, 79, 0.25);
+  background-color: #C50F1F;
+  box-shadow: 0 0 0 1.5px rgba(197, 15, 31, 0.22);
 }
 @keyframes pulse-dot {
   0% { transform: scale(0.9); opacity: 0.7; }
@@ -4226,7 +4227,7 @@ onUnmounted(() => {
   opacity: 0.85;
 }
 .scope-id-text:hover {
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
 }
 .copy-id-icon {
   cursor: pointer;
@@ -4237,7 +4238,7 @@ onUnmounted(() => {
 }
 .copy-id-icon:hover {
   opacity: 1;
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
 }
 
 /* 操作列平铺紧凑按钮 */
@@ -4266,22 +4267,10 @@ onUnmounted(() => {
 }
 .grid-action-btn:hover {
   opacity: 1;
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
 }
 .grid-action-btn.btn-theme {
-  color: var(--arl-theme-color) !important;
-  opacity: 1;
-}
-.grid-action-btn.btn-success {
-  color: #52c41a !important;
-  font-weight: 500;
-  opacity: 1;
-}
-.grid-action-btn.btn-danger {
-  color: #ff4d4f !important;
-  opacity: 0.85;
-}
-.grid-action-btn.btn-danger:hover {
+  color: var(--arl-theme-text) !important;
   opacity: 1;
 }
 
@@ -4309,7 +4298,7 @@ onUnmounted(() => {
 }
 .sidebar-add-btn:hover {
   opacity: 1;
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
   background: var(--arl-bg-light);
 }
 .sidebar-search-container {
@@ -4338,12 +4327,12 @@ onUnmounted(() => {
 }
 .sidebar-group-menu :deep(.ant-menu-item-selected) {
   background-color: var(--arl-theme-soft-bg) !important;
-  color: var(--arl-theme-color) !important;
+  color: var(--arl-theme-text) !important;
   font-weight: 600 !important;
 }
 .sidebar-group-menu :deep(.ant-menu-item-selected) .sidebar-scope-pill {
   background-color: var(--arl-bg-white) !important;
-  color: var(--arl-theme-color) !important;
+  color: var(--arl-theme-text) !important;
   opacity: 0.9;
 }
 .group-action-icon {
@@ -4355,7 +4344,7 @@ onUnmounted(() => {
 }
 .group-action-icon:hover {
   opacity: 1;
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
 }
 
 .sidebar-group-divider {
@@ -4396,13 +4385,13 @@ onUnmounted(() => {
 
 .group-nav-item-active {
   background-color: var(--arl-theme-soft-bg) !important;
-  color: var(--arl-theme-color) !important;
+  color: var(--arl-theme-text) !important;
   font-weight: 600 !important;
 }
 
 .group-nav-item-active .sidebar-scope-pill {
   background-color: var(--arl-bg-white) !important;
-  color: var(--arl-theme-color) !important;
+  color: var(--arl-theme-text) !important;
   opacity: 0.9;
 }
 
@@ -4425,7 +4414,7 @@ onUnmounted(() => {
 
 .group-nav-item:hover .group-drag-handle {
   opacity: 0.85;
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
 }
 
 .group-drag-handle:hover {
@@ -4482,7 +4471,7 @@ onUnmounted(() => {
 .asset-width-175 { width: 175px; }
 .asset-inline-action { padding: 0 4px; }
 .asset-source-label { color: #69c0ff; }
-.asset-sync-marker { color: var(--arl-theme-color); margin-right: 3px; font-size: 11px; }
+.asset-sync-marker { color: var(--arl-theme-text); margin-right: 3px; font-size: 11px; }
 .asset-no-targets { color: var(--arl-text-color); opacity: 0.45; font-size: 12px; }
 .asset-info { color: #1890ff; }
 .asset-success { color: #52c41a; }
@@ -4495,9 +4484,9 @@ onUnmounted(() => {
 .asset-section-caption { font-weight: 500; font-size: 13px; }
 .asset-flush-bottom { margin-bottom: 0; }
 .asset-width-160 { width: 160px; }
-.asset-theme-text { color: var(--arl-theme-color); }
+.asset-theme-text { color: var(--arl-theme-text); }
 .asset-form-spacing { margin-bottom: 8px; }
-.asset-theme-fallback { color: var(--arl-theme-color); }
+.asset-theme-fallback { color: var(--arl-theme-text); }
 .asset-inline-icon { margin-right: 4px; }
 .asset-text-action { padding: 0; height: auto; }
 .asset-risk-form { margin-top: 20px; }
@@ -4627,7 +4616,7 @@ onUnmounted(() => {
 }
 
 .settings-row-help:hover {
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
 }
 
 .settings-row-subtitle {

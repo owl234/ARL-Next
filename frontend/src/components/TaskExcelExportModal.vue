@@ -459,7 +459,7 @@ const handleConfirmExport = async () => {
   font-family: var(--arl-font-mono);
   font-size: 11px;
   font-weight: 600;
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
   background: var(--arl-theme-soft-bg);
   border: 1px solid var(--arl-theme-soft-border);
   line-height: 1;

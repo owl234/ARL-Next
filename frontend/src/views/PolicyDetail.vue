@@ -532,12 +532,6 @@
         </a-collapse-panel>
 
       </a-collapse>
-
-      <!-- 底部保存/取消操作条 -->
-      <div class="policy-footer-actions">
-        <a-button type="primary" size="large" class="submit-btn" @click="submitPolicy" :loading="submitLoading">{{ pageText('pages.savePolicy') }}</a-button>
-        <a-button size="large" class="cancel-btn" @click="goBack">{{ pageText('assets.cancel') }}</a-button>
-      </div>
     </a-form>
   </div>
 </template>
@@ -1566,7 +1560,7 @@ const submitPolicy = async () => {
   background: color-mix(in srgb, var(--arl-theme-color) 14%, transparent);
   border: 1px solid color-mix(in srgb, var(--arl-theme-color) 32%, transparent);
   border-radius: 12px;
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
   letter-spacing: 0.3px;
 }
 
@@ -1637,46 +1631,6 @@ const submitPolicy = async () => {
 
 .plugin-name-text {
   font-size: 13px;
-}
-
-.policy-footer-actions {
-  position: sticky;
-  bottom: 16px;
-  z-index: 99;
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 12px 16px;
-  padding: 10px 24px;
-  margin: 32px auto 16px auto;
-  width: fit-content;
-  max-width: calc(100vw - 32px);
-  background: color-mix(in srgb, var(--arl-bg-card, #141414) 85%, transparent);
-  border: 1px solid var(--arl-border-color);
-  border-radius: 28px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-}
-
-.submit-btn {
-  min-width: 120px;
-  width: auto;
-  padding: 0 22px;
-  height: 38px;
-  font-size: 14px;
-  font-weight: 500;
-  border-radius: 20px;
-}
-
-.cancel-btn {
-  min-width: 96px;
-  width: auto;
-  padding: 0 20px;
-  height: 38px;
-  font-size: 14px;
-  border-radius: 20px;
 }
 
 .page-width-280 { width: 280px; }

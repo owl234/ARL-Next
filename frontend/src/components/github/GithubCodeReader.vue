@@ -125,7 +125,7 @@ const handleCopy = async (text) => {
 
 .legend-chip.is-network {
   background: rgba(24, 144, 255, 0.14);
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
 }
 
 .gh-code-actions {
@@ -139,7 +139,7 @@ const handleCopy = async (text) => {
 }
 
 .gh-reader-btn:hover {
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
 }
 
 .gh-code-body {
@@ -197,7 +197,7 @@ const handleCopy = async (text) => {
 
 .gh-tok-network {
   background: rgba(24, 144, 255, 0.14);
-  color: var(--arl-theme-color);
+  color: var(--arl-theme-text);
   border-radius: 3px;
   padding: 0 2px;
 }
