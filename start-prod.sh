@@ -184,10 +184,17 @@ detect_os_and_pkg_manager() {
     fi
 }
 
-# 2. 检查并安装 Python 3
+# 2. 检查并安装 Python 3 (最低要求 Python 3.6+)
 check_and_install_python3() {
     if command -v python3 &>/dev/null; then
-        echo "✅ 检测到 Python 3 已安装：$(python3 --version | head -n 1)"
+        local py_ver
+        py_ver=$(python3 --version 2>&1 | head -n 1)
+        if ! python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 6) else 1)' 2>/dev/null; then
+            echo "❌ 错误：检测到宿主机 ${py_ver}，但部署脚本与更新服务 (arl-updater) 至少需要 Python 3.6+。"
+            echo "👉 请升级宿主机 python3 至 3.6 及以上版本后重试。"
+            exit 1
+        fi
+        echo "✅ 检测到 Python 3 已安装：${py_ver}"
         return 0
     fi
 
@@ -1253,6 +1260,15 @@ EOF
 
         systemctl daemon-reload
         if [ "${ARL_UPDATER_SKIP_RESTART:-0}" != "1" ]; then
+            # 重启前用宿主机实际 python3 做编译与导入预检，提前暴露版本/依赖不兼容（如 Python 3.6 缺标准库类）
+            if command -v python3 &>/dev/null; then
+                if ! python3 -c "import importlib.util, py_compile, sys; p = sys.argv[1]; py_compile.compile(p, doraise=True); spec = importlib.util.spec_from_file_location('_arl_updater_preflight', p); mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)" "$updater_script"; then
+                    echo "❌ 错误：更新服务脚本 ($updater_script) 未通过宿主机 $(python3 --version 2>&1 | head -n 1) 预检！"
+                    echo "👉 请检查宿主机 python3 版本（需 >= 3.6）及上述导入报错信息。"
+                    exit 1
+                fi
+            fi
+
             # 仅在即将重启 systemd 托管服务前检查并清理非托管 8888 端口冲突
             cleanup_port_8888_conflicts
             systemctl enable arl-updater.service >/dev/null 2>&1
@@ -1268,7 +1284,9 @@ EOF
                 journalctl -u arl-updater.service -n 15 --no-pager 2>/dev/null || true
                 echo "====================================================================="
                 if ! command -v python3 &>/dev/null; then
-                    echo "👉 核心根因：宿主机未检测到 python3，请先安装 python3 后重试。"
+                    echo "👉 核心根因：宿主机未检测到 python3，请先安装 python3 (3.6+) 后重试。"
+                else
+                    echo "👉 当前宿主机 python3 版本：$(python3 --version 2>&1 | head -n 1)"
                 fi
                 exit 1
             fi
@@ -1399,6 +1417,11 @@ fi
 
 echo "🚀 [3/3] 正在启动生产多服务容器组并清理可能遗留的孤儿容器..."
 docker compose -f docker-compose.prod.yml up -d --remove-orphans
+
+# 若前端容器未因镜像变更而重建，主动校验并热重载 Nginx 以确保新版 default.conf.prod 生效
+if docker exec arl-frontend-prod nginx -t >/dev/null 2>&1; then
+    docker exec arl-frontend-prod nginx -s reload >/dev/null 2>&1 || true
+fi
 
 # 兜底自愈：若存量 arl-web-prod 镜像尚未内置 mongodump/mongorestore，自动从同架构 arl-mongodb-prod 注入
 if ! docker exec arl-web-prod test -x /usr/local/bin/mongodump 2>/dev/null; then

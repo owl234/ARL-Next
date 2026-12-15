@@ -320,3 +320,140 @@ test('SystemUpdatePanel: 跨国高延迟轮询具备并发防重入保护，不�
   assert.equal((page.context.updateLogs.value.match(/line-once/g) || []).length, 1);
   assert.equal(page.context.logByteOffset.value, 10);
 });
+
+test('SystemUpdatePanel: 结构化阶段严格单调递增，snapshot 不再误跳 45% 或出现 2/3->1/3 错序', () => {
+  const currentStageKey = ref('pages.preparingTheUpdateEnvironment');
+  const updateProgress = ref(10);
+  const page = loadUpdatePanel({ currentStageKey, updateProgress });
+  const applyUpdateStageFromPayload = page.read('applyUpdateStageFromPayload');
+
+  const steps = [
+    { stage: 'snapshot', log: '正在为当前运行版本创建稳定备份快照', expectProgress: 15, expectStagePrefix: '阶段 1/3' },
+    { stage: 'pull_core', log: '正在拉取核心镜像', expectProgress: 30, expectStagePrefix: '阶段 1/3' },
+    { stage: 'pull_images', log: '正在预拉取全量微服务镜像', expectProgress: 55, expectStagePrefix: '阶段 2/3' },
+    { stage: 'extract_files', log: '核心镜像拉取完成', expectProgress: 70, expectStagePrefix: '阶段 2/3' },
+    { stage: 'deploy', log: '基础架构同步完毕', expectProgress: 80, expectStagePrefix: '阶段 3/3' },
+    { stage: 'deploy', log: '后端服务已完全就绪', expectProgress: 95, expectStagePrefix: '阶段 3/3' },
+  ];
+
+  let combinedLog = '';
+  for (const s of steps) {
+    combinedLog += s.log + '\n';
+    applyUpdateStageFromPayload({ stage: s.stage }, combinedLog);
+    assert.equal(updateProgress.value, s.expectProgress);
+    assert.ok(
+      pageText(currentStageKey.value).startsWith(s.expectStagePrefix),
+      `stage ${s.stage} expected ${s.expectStagePrefix}, got ${pageText(currentStageKey.value)}`
+    );
+  }
+});
+
+test('SystemUpdatePanel: 区分旧版 updater(404) 与离线(502)，支持 sessionStorage 重连与失联超阈值解锁关闭', async () => {
+  const store = new Map();
+  const mockSessionStorage = {
+    getItem: (k) => store.get(k) ?? null,
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: (k) => store.delete(k),
+  };
+  const timers = new Map();
+  let seq = 0;
+  let sourceStatusCode = 404;
+  let pollMode = '502';
+
+  const page = loadUpdatePanel({
+    ...Object.fromEntries([
+      'updaterOnline', 'updaterLegacy', 'sourceStatusLoading', 'isPinnedTag', 'updateInProgress',
+      'hasStoredLogToken', 'updateModalVisible', 'updateButtonLoading', 'updateHasError',
+      'updateFinished', 'pollDisconnectStalled',
+    ].map((k) => [k, ref(false)])),
+    updaterOfflineReason: ref(''),
+    registrySource: ref('aliyun'),
+    imageRegistry: ref(''),
+    imageTag: ref('latest'),
+    consecutivePollFailures: ref(0),
+    POLL_STALL_THRESHOLD: 3,
+    updateLogs: ref(''),
+    updateProgress: ref(0),
+    updateOfflineNotices: ref(''),
+    logByteOffset: ref(0),
+    activeLayers: ref({}),
+    updateElapsedSeconds: ref(0),
+    updateTimer: ref(null),
+    updatePollInterval: ref(null),
+    sessionStorage: mockSessionStorage,
+    scrollToBottom() {},
+    message: { success() {}, error() {} },
+    setInterval(fn, ms) { const id = ++seq; timers.set(id, { fn, ms }); return id; },
+    clearInterval(id) { timers.delete(id); },
+    request: { async post() { return { code: 200, data: { token: 'tok-ok' } }; } },
+    async fetch(url) {
+      if (url === '/update_stream/source_status') {
+        if (sourceStatusCode === 200) {
+          return {
+            ok: true,
+            status: 200,
+            async json() {
+              return { status: 'ok', updater_online: true, registry_source: 'aliyun', update_in_progress: true };
+            },
+          };
+        }
+        return { ok: false, status: sourceStatusCode, async json() { return {}; } };
+      }
+      if (url === '/update_stream/trigger') {
+        return { ok: true, status: 200, async json() { return { log_token: 'saved-read-token' }; } };
+      }
+      if (url.startsWith('/update_stream/log')) {
+        if (pollMode === '502') {
+          return { ok: false, status: 502 };
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          async json() { return { offset: 20, chunk: '[DONE] ok\n', done: true }; },
+        };
+      }
+      throw new Error(`unexpected url ${url}`);
+    },
+  });
+
+  for (const name of ['currentStageKey', 'currentStageTitle', 'applyUpdateStageFromPayload', 'stopUpdateTimers', 'finishUpdate', 'fetchRegistrySourceStatus', 'startUpdate', 'handleReattachUpdateLogs']) {
+    page.read(name);
+  }
+
+  // 1. 404 -> legacy updater online
+  await page.context.fetchRegistrySourceStatus();
+  assert.equal(page.context.updaterLegacy.value, true);
+  assert.equal(page.context.updaterOnline.value, false);
+  assert.equal(page.context.updaterOfflineReason.value, '');
+
+  // 2. 502 -> truly offline with HTTP 502 reason
+  sourceStatusCode = 502;
+  await page.context.fetchRegistrySourceStatus();
+  assert.equal(page.context.updaterLegacy.value, false);
+  assert.equal(page.context.updaterOfflineReason.value, 'HTTP 502');
+
+  // 3. Trigger saves log_token to sessionStorage; 3 consecutive 502 polls unlock modal close
+  await page.context.startUpdate();
+  assert.equal(store.get('arl_update_log_token'), 'saved-read-token');
+  const poll = [...timers.values()].find((t) => t.ms === 1200).fn;
+  await poll();
+  await poll();
+  assert.equal(page.context.pollDisconnectStalled.value, false);
+  await poll();
+  assert.equal(page.context.pollDisconnectStalled.value, true);
+
+  // 4. Reattach after refresh when update_in_progress=true & saved token exists
+  page.context.stopUpdateTimers();
+  page.context.updateModalVisible.value = false;
+  sourceStatusCode = 200;
+  await page.context.fetchRegistrySourceStatus();
+  assert.equal(page.context.updateInProgress.value, true);
+  assert.equal(page.context.hasStoredLogToken.value, true);
+
+  pollMode = 'done';
+  page.context.handleReattachUpdateLogs();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(page.context.updateFinished.value, true);
+  assert.equal(store.has('arl_update_log_token'), false);
+});

@@ -713,10 +713,46 @@ def updater_mod(tmp_path):
     return mod
 
 
-def test_updater_uses_threading_http_server():
+def test_updater_uses_threading_http_server_with_py36_fallback():
+    import ast
+    import http.server
+    import socketserver
+
     src = UPDATER_PATH.read_text(encoding="utf-8")
     assert "ThreadingHTTPServer((" in src
     assert not re.search(r"(?<!Threading)HTTPServer\(", src)
+
+    # AST static guard: ensure updater.py stays Python 3.6 compatible (CentOS 7 / Ubuntu 18.04)
+    tree = ast.parse(src)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "__future__":
+            assert all(a.name != "annotations" for a in node.names)
+        if hasattr(ast, "NamedExpr"):
+            assert not isinstance(node, ast.NamedExpr), f"Python 3.8+ walrus at line {node.lineno}"
+        if hasattr(ast, "Match"):
+            assert not isinstance(node, ast.Match), f"Python 3.10+ match at line {node.lineno}"
+        if isinstance(node, ast.Call):
+            for kw in node.keywords:
+                assert kw.arg not in ("capture_output", "text"), f"Python 3.7+ subprocess kw {kw.arg} at line {node.lineno}"
+
+    # Simulate Python 3.6 environment where http.server has no ThreadingHTTPServer
+    orig = getattr(http.server, "ThreadingHTTPServer", None)
+    if orig is not None:
+        delattr(http.server, "ThreadingHTTPServer")
+    try:
+        mod36 = _load_module("dual_registry_updater_py36", UPDATER_PATH)
+        cls = mod36.ThreadingHTTPServer
+        assert issubclass(cls, socketserver.ThreadingMixIn)
+        assert issubclass(cls, http.server.HTTPServer)
+        assert cls.daemon_threads is True
+        srv = cls(("127.0.0.1", 0), mod36.PollingHandler)
+        try:
+            assert srv.allow_reuse_address == 1
+        finally:
+            srv.server_close()
+    finally:
+        if orig is not None:
+            http.server.ThreadingHTTPServer = orig
 
 
 def test_updater_env_resolution_and_injection_guard(updater_mod, tmp_path):
@@ -971,4 +1007,190 @@ def test_updater_preserves_basic_auth_passes_skip_pull_and_aborts_on_copy_failur
     assert updater_mod.get_update_state()["status"] == "done"
     assert deploy_envs == [{"ARL_SKIP_PULL": "1"}]
     assert updater_mod.check_nginx_auth_status(nginx_live.read_text(encoding="utf-8")) is True
+
+
+def test_updater_preflight_keeps_old_script_on_incompatible_candidate(updater_mod, tmp_path, monkeypatch):
+    (tmp_path / ".env").write_text("ARL_REGISTRY_SOURCE=aliyun\n", encoding="utf-8")
+    (tmp_path / "updater").mkdir()
+    live_updater = tmp_path / "updater" / "updater.py"
+    live_updater.write_text("# healthy legacy updater\n", encoding="utf-8")
+    candidate_updater = tmp_path / "updater" / ".updater.py.candidate"
+    (tmp_path / "start-prod.sh").write_text("#!/bin/bash\nexit 0\n", encoding="utf-8")
+
+    handler = object.__new__(updater_mod.PollingHandler)
+    monkeypatch.setattr(handler, "ensure_docker_daemon", lambda: True)
+    monkeypatch.setattr(handler, "_docker_info_ok", lambda: True)
+    monkeypatch.setattr(handler, "_run_quiet", lambda *a, **kw: 1)
+    monkeypatch.setattr(updater_mod.time, "sleep", lambda *_: None)
+
+    exit_called = []
+    monkeypatch.setattr(updater_mod.os, "_exit", lambda code: exit_called.append(("exit", code)))
+    monkeypatch.setattr(updater_mod.os, "execv", lambda *a: exit_called.append(("execv", a)))
+
+    deploy_called = []
+
+    def fake_bad_candidate(cmd, extra_env=None, capture_tail=None, log_failure_as_error=True):
+        if cmd[:2] == ["docker", "pull"]:
+            return True
+        if cmd[:2] == ["docker", "run"] and "/staging" in " ".join(cmd):
+            mount = cmd[cmd.index("-v") + 1]
+            (Path(mount.split(":", 1)[0]) / "docker-compose.prod.yml").write_text("compose\n", encoding="utf-8")
+            return True
+        if cmd[:2] == ["docker", "compose"]:
+            return True
+        if cmd[:2] == ["docker", "run"] and "/host" in " ".join(cmd):
+            # Simulate an incompatible new updater.py (e.g. missing stdlib class on Py3.6)
+            candidate_updater.write_text("from http.server import NonExistentPy37Class\n", encoding="utf-8")
+            return True
+        if cmd[0] == "bash":
+            deploy_called.append(cmd)
+            return True
+        return True
+
+    monkeypatch.setattr(handler, "run_command", fake_bad_candidate)
+    handler.run_update_task()
+
+    assert deploy_called, "业务容器部署应继续完成"
+    assert live_updater.read_text(encoding="utf-8") == "# healthy legacy updater\n"
+    assert not candidate_updater.exists()
+    assert exit_called == [], "旧版 updater 未被替换时不应自我退出或重启"
+    assert updater_mod.get_update_state()["status"] == "done"
+    assert "预检失败" in Path(updater_mod.LOG_FILE).read_text(encoding="utf-8")
+
+
+def test_updater_multislot_status_tokens_utf8_log_head_413_deploy_lock_and_crash_guard(updater_mod, tmp_path, monkeypatch):
+    import fcntl
+
+    # 1. Multi-slot status token issuance & verification (concurrent Layout + SystemUpdatePanel)
+    token_mod = _load_module("test_updater_token_mod", REPO_ROOT / "backend" / "app" / "utils" / "updater_token.py")
+    status_file = tmp_path / "status_token.json"
+    ctrl_file = tmp_path / "ctrl_token.json"
+    lock_file = tmp_path / "status_token.lock"
+    monkeypatch.setattr(token_mod, "TOKEN_PATHS", {"control": str(ctrl_file), "status": str(status_file)})
+    monkeypatch.setattr(token_mod, "STATUS_TOKEN_LOCK_PATH", str(lock_file))
+
+    tok1 = token_mod.issue_updater_token("status")
+    tok2 = token_mod.issue_updater_token("status")
+    assert tok1 != tok2
+    assert (status_file.stat().st_mode & 0o777) == 0o600
+    saved_doc = json.loads(status_file.read_text(encoding="utf-8"))
+    # Top-level token remains backwards compatible with legacy updater.py
+    assert saved_doc["token"] == tok2
+    assert len(saved_doc["tokens"]) == 2
+
+    handler = object.__new__(updater_mod.PollingHandler)
+    monkeypatch.setattr(
+        updater_mod.subprocess,
+        "run",
+        Mock(return_value=types.SimpleNamespace(returncode=0, stdout=status_file.read_text(encoding="utf-8"), stderr="")),
+    )
+    assert handler.verify_token(tok1, purpose="status") is True
+    assert handler.verify_token(tok2, purpose="status") is True
+    assert handler.verify_token(tok1, purpose="control") is False
+
+    # 2. Binary UTF-8 prefix decoding never drops partial trailing multi-byte chars
+    sample = "⏳ 正在拉取镜像🎉".encode("utf-8")
+    part_a, consumed_a = updater_mod._decode_utf8_prefix(sample[:-2])  # cut inside 4-byte emoji
+    assert part_a == "⏳ 正在拉取镜像"
+    part_b, consumed_b = updater_mod._decode_utf8_prefix(sample[consumed_a:])
+    assert part_b == "🎉"
+    assert consumed_a + consumed_b == len(sample)
+
+    # 3. Top-level crash guard in run_update_task prevents permanent running state
+    monkeypatch.setattr(handler, "_execute_update_task", Mock(side_effect=RuntimeError("simulated disk full")))
+    updater_mod.set_update_state(status="running", stage="pull_core", error_code="")
+    handler.run_update_task()
+    st = updater_mod.get_update_state()
+    assert st["status"] == "error"
+    assert st["error_code"] == "unexpected_error"
+
+    # 4. HTTP checks: HEAD sends no body, oversized POST returns 413, dead running thread reconciles to error, deploy lock -> 409
+    valid_ctrl_tok = "c" * 40
+    monkeypatch.setattr(updater_mod.PollingHandler, "verify_token", lambda self, tok, purpose="control": tok == valid_ctrl_tok)
+    monkeypatch.setattr(updater_mod.PollingHandler, "_consume_control_token", lambda self: True)
+
+    deploy_lock_path = tmp_path / "arl_deploy.lock"
+    updater_mod.DEPLOY_LOCK_FILE = str(deploy_lock_path)
+    Path(updater_mod.LOG_FILE).write_text("中文日志✅\n", encoding="utf-8")
+    read_tok = updater_mod.issue_log_token()
+
+    server = updater_mod.ThreadingHTTPServer(("127.0.0.1", 0), updater_mod.PollingHandler)
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    try:
+        base = f"http://127.0.0.1:{server.server_port}"
+
+        # HEAD returns 200 with empty body
+        head_resp = requests.head(f"{base}/update/log?offset=0", headers={"X-Update-Read-Token": read_tok}, timeout=3)
+        assert head_resp.status_code == 200
+        assert head_resp.content == b""
+
+        # Dead thread with status=running reconciles to worker_crashed
+        updater_mod.update_thread = None
+        updater_mod.set_update_state(status="running", stage="pull_images", error_code="")
+        log_resp = requests.get(f"{base}/update/log?offset=0", headers={"X-Update-Read-Token": read_tok}, timeout=3)
+        assert log_resp.status_code == 200
+        body = log_resp.json()
+        assert body["error"] is True
+        assert body["error_code"] == "worker_crashed"
+        assert body["chunk"] == "中文日志✅\n"
+
+        # Oversized POST body rejected with 413
+        big_resp = requests.post(
+            f"{base}/update/set_source",
+            headers={"X-Update-Token": valid_ctrl_tok, "Content-Type": "application/json"},
+            data="{" + (" " * (updater_mod.MAX_JSON_BODY_BYTES + 10)) + "}",
+            timeout=3,
+        )
+        assert big_resp.status_code == 413
+
+        # Active start-prod.sh flock returns 409 deploy_in_progress
+        with open(deploy_lock_path, "wb") as lf:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                trig = requests.post(f"{base}/update/trigger", headers={"X-Update-Token": valid_ctrl_tok}, timeout=3)
+                assert trig.status_code == 409
+                assert trig.json()["error_code"] == "deploy_in_progress"
+            finally:
+                fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+    finally:
+        server.shutdown()
+        server.server_close()
+        t.join(timeout=2)
+
+
+def test_start_prod_deploy_updater_fails_fast_on_broken_script(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    systemctl_log = tmp_path / "systemctl.log"
+    systemd_dir = tmp_path / "systemd"
+    systemd_dir.mkdir()
+    updater_dir = tmp_path / "updater"
+    updater_dir.mkdir()
+    (updater_dir / "updater.py").write_text("from http.server import NonExistentPy37Class\n", encoding="utf-8")
+
+    _write_exec(
+        bin_dir / "systemctl",
+        f"#!/bin/bash\nprintf '%s\\n' \"$*\" >> {str(systemctl_log)!r}\nexit 0\n",
+    )
+    _write_exec(bin_dir / "sleep", "#!/bin/bash\nexit 0\n")
+
+    proc = _run_start_prod_funcs(
+        tmp_path,
+        [
+            "get_systemd_service_main_pid",
+            "is_ancestor_or_self_pid",
+            "get_port_8888_listener_pids",
+            "cleanup_port_8888_conflicts",
+            "deploy_and_start_updater",
+        ],
+        "deploy_and_start_updater",
+        bin_dir=bin_dir,
+        env_extra={"ARL_SYSTEMD_DIR": str(systemd_dir)},
+    )
+    assert proc.returncode != 0
+    assert "预检" in proc.stdout
+    sc_calls = systemctl_log.read_text(encoding="utf-8").splitlines() if systemctl_log.exists() else []
+    assert not any(c.startswith("restart ") for c in sc_calls)
+
 

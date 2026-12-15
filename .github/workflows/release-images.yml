@@ -294,28 +294,55 @@ jobs:
           skopeo copy --override-os linux --override-arch amd64 \
             oci:/tmp/oci-dir docker-daemon:arl-web-smoke:local
           trap 'docker rmi -f arl-web-smoke:local >/dev/null 2>&1 || true' EXIT
-          docker run --rm arl-web-smoke:local bash -euo pipefail -c '
-            for f in \
-              /code/version.txt \
-              /code/start-prod.sh \
-              /code/docker-compose.prod.yml \
-              /code/CHANGELOG.md \
-              /code/CHANGELOG_en.md \
-              /code/updater/updater.py \
-              /code/tools/fetch_geoip.py \
-              /code/frontend/default.conf.prod; do
-              test -s "$f" || { echo "Missing or empty required artifact: $f" >&2; exit 1; }
-            done
-            bash -n /code/start-prod.sh
-            python3 -m py_compile /code/updater/updater.py
-            /usr/local/bin/nmap --version >/dev/null
-            /usr/local/bin/nuclei -version >/dev/null
-            test -x /usr/local/bin/massdns
-            /usr/local/bin/mongodump --version >/dev/null
-            tpl_count=$(find /root/nuclei-templates -name "*.yaml" 2>/dev/null | wc -l)
-            test "$tpl_count" -gt 0 || { echo "Nuclei templates directory is empty" >&2; exit 1; }
-            echo "Smoke gate passed (nuclei templates: ${tpl_count})."
-          '
+          docker run --rm -i arl-web-smoke:local bash -euo pipefail <<'SMOKE_EOF'
+          for f in \
+            /code/version.txt \
+            /code/start-prod.sh \
+            /code/docker-compose.prod.yml \
+            /code/CHANGELOG.md \
+            /code/CHANGELOG_en.md \
+            /code/updater/updater.py \
+            /code/tools/fetch_geoip.py \
+            /code/frontend/default.conf.prod; do
+            test -s "$f" || { echo "Missing or empty required artifact: $f" >&2; exit 1; }
+          done
+          bash -n /code/start-prod.sh
+          python3 -m py_compile /code/updater/updater.py
+          python3 - <<'PY_EOF'
+          import ast, http.server, importlib.util, pathlib
+          p = pathlib.Path("/code/updater/updater.py")
+          tree = ast.parse(p.read_text(encoding="utf-8"))
+          for node in ast.walk(tree):
+              if isinstance(node, ast.ImportFrom) and node.module == "__future__" and any(a.name == "annotations" for a in node.names):
+                  raise SystemExit("updater.py must not use from __future__ import annotations (Python 3.7+)")
+              if hasattr(ast, "NamedExpr") and isinstance(node, ast.NamedExpr):
+                  raise SystemExit(f"updater.py must not use walrus operator (Python 3.8+) at line {node.lineno}")
+              if hasattr(ast, "Match") and isinstance(node, ast.Match):
+                  raise SystemExit(f"updater.py must not use match/case (Python 3.10+) at line {node.lineno}")
+              if isinstance(node, ast.Call):
+                  for kw in node.keywords:
+                      if kw.arg in ("capture_output", "text"):
+                          raise SystemExit(f"updater.py must not use subprocess {kw.arg}= (Python 3.7+) at line {node.lineno}")
+          orig = getattr(http.server, "ThreadingHTTPServer", None)
+          if orig is not None:
+              delattr(http.server, "ThreadingHTTPServer")
+          try:
+              spec = importlib.util.spec_from_file_location("_updater_py36_smoke", str(p))
+              mod = importlib.util.module_from_spec(spec)
+              spec.loader.exec_module(mod)
+              assert hasattr(mod, "ThreadingHTTPServer") and hasattr(mod, "PollingHandler")
+          finally:
+              if orig is not None:
+                  http.server.ThreadingHTTPServer = orig
+          PY_EOF
+          /usr/local/bin/nmap --version >/dev/null
+          /usr/local/bin/nuclei -version >/dev/null
+          test -x /usr/local/bin/massdns
+          /usr/local/bin/mongodump --version >/dev/null
+          tpl_count=$(find /root/nuclei-templates -name "*.yaml" 2>/dev/null | wc -l)
+          test "$tpl_count" -gt 0 || { echo "Nuclei templates directory is empty" >&2; exit 1; }
+          echo "Smoke gate passed (nuclei templates: ${tpl_count})."
+          SMOKE_EOF
       - name: Fan-out push Web and Worker to enabled registries
         env:
           ALIYUN_REGISTRY: ${{ vars.ALIYUN_REGISTRY || 'crpi-laul1izptqrf0tkf.cn-beijing.personal.cr.aliyuncs.com' }}

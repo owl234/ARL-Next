@@ -5,7 +5,6 @@ import time
 import subprocess
 import threading
 import re
-import uuid
 import hashlib
 import hmac
 import secrets
@@ -15,18 +14,41 @@ import random
 import ipaddress
 import shutil
 import glob
-from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+import codecs
+from http.server import HTTPServer, BaseHTTPRequestHandler
+from socketserver import ThreadingMixIn
 from urllib.parse import urlparse, parse_qs
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+
+try:
+    from http.server import ThreadingHTTPServer
+except ImportError:
+    # Python 3.6 兼容（CentOS 7 / Ubuntu 18.04 默认 python3 为 3.6，标准库从 3.7 起才提供 ThreadingHTTPServer）
+    class ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
+        daemon_threads = True
 
 TOKEN_FILE = "/tmp/arl_update_token"
 STATUS_TOKEN_FILE = '/tmp/arl_update_status_token'
 READ_TOKEN_FILE = '/var/lib/arl-updater/read_token.json'
+DEPLOY_LOCK_FILE = '/tmp/arl_deploy.lock'
 LOG_FILE = "/tmp/arl_update.log"
 PORT = 8888
+MAX_JSON_BODY_BYTES = 65536
+REQUEST_SOCKET_TIMEOUT = 15
 
 DEFAULT_ALIYUN_REGISTRY = "crpi-laul1izptqrf0tkf.cn-beijing.personal.cr.aliyuncs.com/owl234-arl-prod"
 DEFAULT_DOCKERHUB_REGISTRY = "docker.io/owl234"
-SNAPSHOT_SERVICES = ("arl-web", "arl-worker", "arl-frontend", "arl-puppeteer", "osint-service")
+SNAPSHOT_CONTAINER_MAP = (
+    ("arl-web", "arl-web-prod"),
+    ("arl-worker", "arl-worker-prod"),
+    ("arl-frontend", "arl-frontend-prod"),
+    ("arl-puppeteer", "arl-puppeteer-prod"),
+    ("osint-service", "arl-osint-service-prod"),
+)
 VALID_REGISTRY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,254}$")
 VALID_TAG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 RATE_LIMIT_RE = re.compile(r"(toomanyrequests|pull rate limit|429 Too Many Requests)", re.IGNORECASE)
@@ -54,9 +76,125 @@ update_state = {
     "stage": "idle",
     "error_code": "",
 }
-progress_lock = threading.Lock()
-config_lock = threading.Lock()
+# 全局锁顺序约定（严格遵守以防死锁）：control_token_lock -> update_lock -> config_lock -> progress_lock
+control_token_lock = threading.Lock()
 update_lock = threading.Lock()
+config_lock = threading.Lock()
+progress_lock = threading.Lock()
+
+
+class _PayloadTooLargeError(Exception):
+    pass
+
+
+def is_deploy_lock_held(lock_path=None):
+    """非阻塞探测 start-prod.sh 是否正在终端运行并持有 /tmp/arl_deploy.lock。"""
+    if fcntl is None:
+        return False
+    path = lock_path or DEPLOY_LOCK_FILE
+    if not os.path.exists(path):
+        return False
+    fd = None
+    try:
+        fd = os.open(path, os.O_RDWR)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            return False
+        except BlockingIOError:
+            return True
+        except OSError:
+            return False
+    except OSError:
+        return False
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def _decode_utf8_prefix(raw):
+    """解码字节流并保留尾部未写完的多字节 UTF-8 残片，返回 (text, consumed_bytes)。"""
+    if not raw:
+        return "", 0
+    end = len(raw)
+    check_start = max(0, end - 3)
+    for pos in range(end - 1, check_start - 1, -1):
+        b = raw[pos]
+        if b < 0x80:
+            break
+        if (b & 0xC0) == 0xC0:
+            if (b & 0xE0) == 0xC0:
+                seq_len = 2
+            elif (b & 0xF0) == 0xE0:
+                seq_len = 3
+            elif (b & 0xF8) == 0xF0:
+                seq_len = 4
+            else:
+                seq_len = 1
+            if end - pos < seq_len:
+                end = pos
+            break
+    return raw[:end].decode("utf-8", errors="ignore"), end
+
+
+def validate_updater_script(script_path, python_exe=None):
+    """使用宿主机当前 Python 解释器对候选 updater.py 做语法编译与导入预检（不启动监听端口）。"""
+    exe = python_exe or sys.executable
+    if not script_path or not os.path.isfile(script_path) or os.path.getsize(script_path) == 0:
+        return False, "candidate updater.py is missing or empty"
+    probe_code = (
+        "import importlib.util, py_compile, sys; "
+        "p = sys.argv[1]; "
+        "py_compile.compile(p, doraise=True); "
+        "spec = importlib.util.spec_from_file_location('_arl_updater_preflight', p); "
+        "mod = importlib.util.module_from_spec(spec); "
+        "spec.loader.exec_module(mod); "
+        "assert hasattr(mod, 'ThreadingHTTPServer') and hasattr(mod, 'PollingHandler'), "
+        "'missing required HTTP server classes'"
+    )
+    try:
+        res = subprocess.run(
+            [exe, "-c", probe_code, script_path],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            universal_newlines=True,
+            timeout=15,
+        )
+        if res.returncode == 0:
+            return True, ""
+        err_text = (res.stderr or res.stdout or f"exit code {res.returncode}").strip()
+        return False, err_text.splitlines()[-1] if err_text else f"exit code {res.returncode}"
+    except Exception as exc:
+        return False, str(exc)
+
+
+def _is_managed_by_systemd():
+    """精确判定当前进程自身是否由 systemd (arl-updater.service) 托管，兼容 CentOS 7 systemd 219。"""
+    if os.environ.get("INVOCATION_ID"):
+        return True
+    if not os.path.exists("/run/systemd/system"):
+        return False
+    try:
+        res = subprocess.run(
+            ["systemctl", "show", "-p", "MainPID", "arl-updater.service"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            universal_newlines=True,
+            timeout=3,
+        )
+        if res.returncode == 0:
+            for line in res.stdout.splitlines():
+                if line.startswith("MainPID="):
+                    val = line.split("=", 1)[1].strip()
+                    if val.isdigit() and int(val) == os.getpid():
+                        return True
+                    return False
+    except Exception:
+        pass
+    return os.getppid() == 1
 
 
 def set_update_state(status=None, stage=None, error_code=None):
@@ -152,8 +290,8 @@ def _is_valid_tag(value: str) -> bool:
     return bool(value and VALID_TAG_RE.match(value))
 
 
-def get_registry_source_status(base_dir: str) -> dict:
-    """动态读取部署目录 .env 并解析当前镜像源、通道标签与更新运行态。"""
+def _read_registry_source_info(base_dir: str, in_progress: bool) -> dict:
+    """读取部署目录 .env 并构造镜像源状态字典（不持有 update_lock，供内部组合加锁调用）。"""
     env_data = load_env_file(os.path.join(base_dir, ".env"))
     raw_source = str(env_data.get("ARL_REGISTRY_SOURCE") or "").strip().lower()
     raw_registry = str(env_data.get("ARL_IMAGE_REGISTRY") or "").strip().rstrip("/")
@@ -176,17 +314,22 @@ def get_registry_source_status(base_dir: str) -> dict:
         image_registry = DEFAULT_ALIYUN_REGISTRY
 
     image_tag = raw_tag if _is_valid_tag(raw_tag) else "latest"
-    with update_lock:
-        in_progress = bool(update_thread is not None and update_thread.is_alive())
-
     return {
         "updater_online": True,
         "registry_source": registry_source,
         "image_registry": image_registry,
         "image_tag": image_tag,
         "is_pinned_tag": image_tag != "latest",
-        "update_in_progress": in_progress,
+        "update_in_progress": bool(in_progress),
     }
+
+
+def get_registry_source_status(base_dir: str) -> dict:
+    """动态读取部署目录 .env 并解析当前镜像源、通道标签与更新运行态。"""
+    with update_lock:
+        in_progress = bool(update_thread is not None and update_thread.is_alive())
+        with config_lock:
+            return _read_registry_source_info(base_dir, in_progress)
 
 
 def resolve_web_image(base_dir: str) -> str:
@@ -194,19 +337,25 @@ def resolve_web_image(base_dir: str) -> str:
     return f"{info['image_registry']}/arl-web:{info['image_tag']}"
 
 
-def apply_registry_source(base_dir: str, target_source: str) -> dict:
+def apply_registry_source(base_dir: str, target_source: str, *, _in_progress: bool = None) -> dict:
     """受控官方双源切换：仅接受 aliyun/dockerhub 枚举，拒绝覆盖企业私有仓。"""
     normalized = str(target_source or "").strip().lower()
     if normalized not in REGISTRY_PRESETS:
         raise ValueError("Unsupported registry source; only 'aliyun' or 'dockerhub' is allowed")
 
-    current = get_registry_source_status(base_dir)
+    if _in_progress is None:
+        current = get_registry_source_status(base_dir)
+    else:
+        current = _read_registry_source_info(base_dir, _in_progress)
+
     if current["registry_source"] == "custom":
         raise PermissionError("Custom private registry is configured in .env; change it via host CLI or .env")
 
     env_path = os.path.join(base_dir, ".env")
     upsert_env_values(env_path, REGISTRY_PRESETS[normalized])
-    return get_registry_source_status(base_dir)
+    if _in_progress is None:
+        return get_registry_source_status(base_dir)
+    return _read_registry_source_info(base_dir, _in_progress)
 
 
 def prune_old_compose_backups(base_dir: str, keep: int = 3):
@@ -433,12 +582,28 @@ def update_nginx_auth_config(content: str, enable: bool) -> str:
     return server_scope + rest_scope
 
 class PollingHandler(BaseHTTPRequestHandler):
+    timeout = REQUEST_SOCKET_TIMEOUT
+
     def do_HEAD(self):
-        self.do_GET()
+        self._suppress_body = True
+        try:
+            self.do_GET()
+        finally:
+            self._suppress_body = False
 
     def _send_cors_headers(self):
         # The frontend uses the same-origin Nginx proxy; no wildcard CORS needed.
         self.send_header('Cache-Control', 'no-store')
+
+    def _send_bytes(self, status_code: int, body: bytes, content_type: str = None):
+        self.send_response(status_code)
+        if content_type:
+            self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self._send_cors_headers()
+        self.end_headers()
+        if body and not getattr(self, "_suppress_body", False):
+            self.wfile.write(body)
 
     def do_OPTIONS(self):
         self.send_response(200)
@@ -448,12 +613,18 @@ class PollingHandler(BaseHTTPRequestHandler):
     def _read_json_body(self):
         try:
             content_length = int(self.headers.get('Content-Length', 0))
-            if content_length > 0:
-                raw_body = self.rfile.read(content_length).decode('utf-8', errors='ignore')
-                return json.loads(raw_body)
+        except (TypeError, ValueError):
+            return {}
+        if content_length <= 0:
+            return {}
+        if content_length > MAX_JSON_BODY_BYTES:
+            raise _PayloadTooLargeError("Request body exceeds maximum allowed size")
+        try:
+            raw_body = self.rfile.read(content_length).decode('utf-8', errors='ignore')
+            parsed = json.loads(raw_body)
+            return parsed if isinstance(parsed, dict) else {}
         except Exception:
-            pass
-        return {}
+            return {}
 
     def _extract_token(self, parsed_url, body_data=None):
         # 1. Header: Authorization: Bearer <token>
@@ -477,13 +648,14 @@ class PollingHandler(BaseHTTPRequestHandler):
         
         client_ip = self.client_address[0]
         if not is_trusted_ip(client_ip):
-            self.send_response(403)
-            self._send_cors_headers()
-            self.end_headers()
-            self.wfile.write(b'Forbidden: External IP access denied')
+            self._send_bytes(403, b'Forbidden: External IP access denied', 'text/plain; charset=utf-8')
             return
 
-        body_data = self._read_json_body()
+        try:
+            body_data = self._read_json_body()
+        except _PayloadTooLargeError:
+            self._send_json(413, {"status": "error", "message": "Request body too large"})
+            return
         
         if parsed_url.path == "/update/toggle_auth":
             self.handle_toggle_auth(parsed_url, body_data)
@@ -492,24 +664,20 @@ class PollingHandler(BaseHTTPRequestHandler):
         elif parsed_url.path == "/update/trigger":
             self.handle_trigger(parsed_url, body_data)
         else:
-            self.send_response(404)
-            self._send_cors_headers()
-            self.end_headers()
+            self._send_bytes(404, b'')
 
     def do_GET(self):
         parsed_url = urlparse(self.path)
         
         client_ip = self.client_address[0]
         if not is_trusted_ip(client_ip):
-            self.send_response(403)
-            self._send_cors_headers()
-            self.end_headers()
-            self.wfile.write(b'Forbidden: External IP access denied')
+            self._send_bytes(403, b'Forbidden: External IP access denied', 'text/plain; charset=utf-8')
             return
 
         if parsed_url.path in ('/update/trigger', '/update/toggle_auth', '/update/set_source'):
             self.send_response(405)
             self.send_header('Allow', 'POST')
+            self._send_cors_headers()
             self.end_headers()
         elif parsed_url.path == "/update/log":
             self.handle_log(parsed_url)
@@ -517,18 +685,14 @@ class PollingHandler(BaseHTTPRequestHandler):
             if self.verify_token(self._extract_token(parsed_url), purpose='status'):
                 self.handle_auth_status()
             else:
-                self.send_response(403)
-                self.end_headers()
+                self._send_bytes(403, b'')
         elif parsed_url.path == "/update/source_status":
             if self.verify_token(self._extract_token(parsed_url), purpose='status'):
                 self.handle_source_status()
             else:
-                self.send_response(403)
-                self.end_headers()
+                self._send_bytes(403, b'')
         else:
-            self.send_response(404)
-            self._send_cors_headers()
-            self.end_headers()
+            self._send_bytes(404, b'')
 
     def _authorize_token(self, token):
         """Reject unauthenticated requests before any host service mutation."""
@@ -536,21 +700,28 @@ class PollingHandler(BaseHTTPRequestHandler):
 
     def _consume_control_token(self):
         try:
-            subprocess.run(['docker', 'exec', get_web_container(), 'rm', '-f', TOKEN_FILE],
-                           check=True, timeout=5, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            return True
+            res = subprocess.run(
+                ['docker', 'exec', get_web_container(), 'rm', TOKEN_FILE],
+                timeout=5,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                universal_newlines=True,
+            )
+            if res.returncode == 0:
+                return True
+            err_msg = (res.stderr or "").lower()
+            if "no such file" in err_msg:
+                self._send_json(403, {"status": "error", "message": "Token already consumed"})
+            else:
+                self._send_json(503, {"status": "error", "message": "Unable to consume control token"})
+            return False
         except Exception:
-            self.send_response(503)
-            self._send_cors_headers()
-            self.end_headers()
+            self._send_json(503, {"status": "error", "message": "Unable to consume control token"})
             return False
 
     def _send_json(self, status_code: int, payload: dict):
-        self.send_response(status_code)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self._send_cors_headers()
-        self.end_headers()
-        self.wfile.write(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self._send_bytes(status_code, body, "application/json; charset=utf-8")
 
     def handle_source_status(self):
         info = get_registry_source_status(get_base_dir())
@@ -558,83 +729,105 @@ class PollingHandler(BaseHTTPRequestHandler):
 
     def handle_set_source(self, parsed_url, body_data=None):
         token = self._extract_token(parsed_url, body_data)
-        if not self._authorize_token(token):
-            self._send_json(403, {"status": "error", "message": "Invalid token"})
-            return
-
-        with update_lock:
-            if update_thread is not None and update_thread.is_alive():
-                self._send_json(409, {
-                    "status": "error",
-                    "error_code": "update_in_progress",
-                    "message": "System update is currently in progress; cannot switch registry source now",
-                })
-                return
-
-        if not self._consume_control_token():
-            return
-
         target_source = body_data.get("source") if isinstance(body_data, dict) else None
-        with config_lock:
-            try:
-                updated = apply_registry_source(get_base_dir(), target_source)
-            except ValueError as exc:
-                self._send_json(400, {"status": "error", "error_code": "invalid_source", "message": str(exc)})
+
+        with control_token_lock:
+            if not self._authorize_token(token):
+                self._send_json(403, {"status": "error", "message": "Invalid token"})
                 return
-            except PermissionError as exc:
-                self._send_json(409, {"status": "error", "error_code": "custom_registry", "message": str(exc)})
-                return
-            except Exception as exc:
-                self._send_json(500, {"status": "error", "message": str(exc)})
-                return
+
+            with update_lock:
+                if update_thread is not None and update_thread.is_alive():
+                    self._send_json(409, {
+                        "status": "error",
+                        "error_code": "update_in_progress",
+                        "message": "System update is currently in progress; cannot switch registry source now",
+                    })
+                    return
+
+                if is_deploy_lock_held():
+                    self._send_json(409, {
+                        "status": "error",
+                        "error_code": "deploy_in_progress",
+                        "message": "A host deployment script (start-prod.sh) is currently running; try again after it finishes",
+                    })
+                    return
+
+                if not self._consume_control_token():
+                    return
+
+                with config_lock:
+                    try:
+                        updated = apply_registry_source(get_base_dir(), target_source, _in_progress=False)
+                    except ValueError as exc:
+                        self._send_json(400, {"status": "error", "error_code": "invalid_source", "message": str(exc)})
+                        return
+                    except PermissionError as exc:
+                        self._send_json(409, {"status": "error", "error_code": "custom_registry", "message": str(exc)})
+                        return
+                    except Exception as exc:
+                        self._send_json(500, {"status": "error", "message": str(exc)})
+                        return
 
         self._send_json(200, {"status": "ok", "message": "Registry source updated", **updated})
 
     def handle_trigger(self, parsed_url, body_data=None):
         global update_thread, dynamic_progress
         token = self._extract_token(parsed_url, body_data)
-        
-        if not self._authorize_token(token):
-            self._send_json(403, {"status": "error", "message": "Invalid token"})
-            return
 
-        source_info = get_registry_source_status(get_base_dir())
-        if source_info["is_pinned_tag"]:
-            self._send_json(409, {
-                "status": "error",
-                "error_code": "pinned_tag",
-                "image_tag": source_info["image_tag"],
-                "message": (
-                    f"Version tag is pinned to '{source_info['image_tag']}' in .env. "
-                    "Switch back to latest via 'sudo bash start-prod.sh --tag latest' before using online update."
-                ),
-            })
-            return
-
-        with update_lock:
-            if update_thread is not None and update_thread.is_alive():
-                self._send_json(409, {
-                    "status": "error",
-                    "error_code": "update_in_progress",
-                    "message": "An update task is already running",
-                })
+        with control_token_lock:
+            if not self._authorize_token(token):
+                self._send_json(403, {"status": "error", "message": "Invalid token"})
                 return
 
-            if not self._consume_control_token():
-                return
-            log_token = issue_log_token()
+            with update_lock:
+                in_progress = bool(update_thread is not None and update_thread.is_alive())
+                with config_lock:
+                    source_info = _read_registry_source_info(get_base_dir(), in_progress)
 
-            with open(LOG_FILE, 'w', encoding='utf-8') as f:
-                f.write("⏳ 正在初始化更新任务...\n")
+                if source_info["is_pinned_tag"]:
+                    self._send_json(409, {
+                        "status": "error",
+                        "error_code": "pinned_tag",
+                        "image_tag": source_info["image_tag"],
+                        "message": (
+                            f"Version tag is pinned to '{source_info['image_tag']}' in .env. "
+                            "Switch back to latest via 'sudo bash start-prod.sh --tag latest' before using online update."
+                        ),
+                    })
+                    return
 
-            with progress_lock:
-                dynamic_progress.clear()
-                update_state["status"] = "running"
-                update_state["stage"] = "pull_core"
-                update_state["error_code"] = ""
+                if in_progress:
+                    self._send_json(409, {
+                        "status": "error",
+                        "error_code": "update_in_progress",
+                        "message": "An update task is already running",
+                    })
+                    return
 
-            update_thread = threading.Thread(target=self.run_update_task)
-            update_thread.start()
+                if is_deploy_lock_held():
+                    self._send_json(409, {
+                        "status": "error",
+                        "error_code": "deploy_in_progress",
+                        "message": "A host deployment script (start-prod.sh) is already running",
+                    })
+                    return
+
+                if not self._consume_control_token():
+                    return
+                log_token = issue_log_token()
+
+                with open(LOG_FILE, 'w', encoding='utf-8') as f:
+                    f.write("⏳ 正在初始化更新任务...\n")
+
+                with progress_lock:
+                    dynamic_progress.clear()
+                    update_state["status"] = "running"
+                    update_state["stage"] = "snapshot"
+                    update_state["error_code"] = ""
+
+                update_thread = threading.Thread(target=self.run_update_task)
+                update_thread.start()
 
         self._send_json(200, {
             "status": "ok",
@@ -646,38 +839,41 @@ class PollingHandler(BaseHTTPRequestHandler):
 
     def handle_log(self, parsed_url=None):
         if not verify_log_token(self.headers.get('X-Update-Read-Token', '').strip()):
-            self.send_response(403)
-            self._send_cors_headers()
-            self.end_headers()
+            self._send_bytes(403, b'')
             return
         query_params = parse_qs(parsed_url.query) if parsed_url else {}
         raw_offset = query_params.get("offset", [None])[0]
         
-        # 1. 增量 Byte-Offset 日志拉取模式 (降低90%网络带宽与前端DOM消耗)
+        # 1. 增量 Byte-Offset 日志拉取模式（二进制精确字节偏移 + 多字节 UTF-8 截断保护）
         if raw_offset is not None:
             try:
-                offset = int(raw_offset)
+                offset = max(0, int(raw_offset))
             except ValueError:
                 offset = 0
                 
             chunk = ""
             new_offset = offset
-            full_log = ""
             
             if os.path.exists(LOG_FILE):
                 try:
-                    with open(LOG_FILE, 'r', encoding='utf-8', errors='ignore') as f:
+                    with open(LOG_FILE, 'rb') as f:
                         f.seek(offset)
-                        chunk = f.read()
-                        new_offset = f.tell()
-                        f.seek(0)
-                        full_log = f.read()
+                        raw_chunk = f.read()
+                    chunk, consumed = _decode_utf8_prefix(raw_chunk)
+                    new_offset = offset + consumed
                 except Exception:
                     pass
                     
-            with progress_lock:
-                current_progress = dynamic_progress.copy()
-                state_snapshot = dict(update_state)
+            with update_lock:
+                thread_alive = bool(update_thread is not None and update_thread.is_alive())
+                with progress_lock:
+                    if update_state["status"] == "running" and not thread_alive:
+                        update_state["status"] = "error"
+                        update_state["stage"] = "error"
+                        if not update_state["error_code"]:
+                            update_state["error_code"] = "worker_crashed"
+                    current_progress = dynamic_progress.copy()
+                    state_snapshot = dict(update_state)
 
             if state_snapshot["status"] == "running":
                 is_done = False
@@ -689,7 +885,14 @@ class PollingHandler(BaseHTTPRequestHandler):
                 is_done = False
                 is_error = True
             else:
-                # 守护进程重启后从持久化日志文件兜底还原终态
+                # 守护进程重启后才按需从持久化日志文件兜底还原终态，避免 running 期间高频全量重读
+                full_log = ""
+                if os.path.exists(LOG_FILE):
+                    try:
+                        with open(LOG_FILE, 'r', encoding='utf-8', errors='ignore') as f:
+                            full_log = f.read()
+                    except Exception:
+                        pass
                 is_done = "[DONE]" in full_log
                 is_error = (not is_done) and ("[ERROR]" in full_log)
 
@@ -704,22 +907,13 @@ class PollingHandler(BaseHTTPRequestHandler):
                 "error": is_error,
             }
             
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self._send_cors_headers()
-            self.end_headers()
-            self.wfile.write(json.dumps(resp_data, ensure_ascii=False).encode('utf-8'))
+            self._send_json(200, resp_data)
             return
 
         # 2. 全量日志纯文本回退兼容模式
-        self.send_response(200)
-        self.send_header("Content-Type", "text/plain; charset=utf-8")
-        self._send_cors_headers()
-        self.end_headers()
-        
         content = ""
         if os.path.exists(LOG_FILE):
-            with open(LOG_FILE, 'r', encoding='utf-8') as f:
+            with open(LOG_FILE, 'r', encoding='utf-8', errors='ignore') as f:
                 content = f.read()
         else:
             content = "Waiting for logs...\n"
@@ -729,7 +923,7 @@ class PollingHandler(BaseHTTPRequestHandler):
         for layer, prog in progress_items:
             content += f"🔄 {layer}: {prog}\n"
             
-        self.wfile.write(content.encode('utf-8'))
+        self._send_bytes(200, content.encode('utf-8'), "text/plain; charset=utf-8")
 
     def handle_auth_status(self):
         enabled = False
@@ -758,11 +952,7 @@ class PollingHandler(BaseHTTPRequestHandler):
         if content:
             enabled = check_nginx_auth_status(content)
 
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self._send_cors_headers()
-        self.end_headers()
-        self.wfile.write(json.dumps({"status": "ok", "enabled": enabled}).encode('utf-8'))
+        self._send_json(200, {"status": "ok", "enabled": enabled})
 
     def handle_toggle_auth(self, parsed_url, body_data=None):
         token = self._extract_token(parsed_url, body_data)
@@ -782,16 +972,13 @@ class PollingHandler(BaseHTTPRequestHandler):
             username = query_params.get("username", [None])[0]
             password = query_params.get("password", [None])[0]
         
-        if not self._authorize_token(token):
-            self.send_response(403)
-            self.send_header("Content-Type", "application/json")
-            self._send_cors_headers()
-            self.end_headers()
-            self.wfile.write(b'{"status": "error", "message": "Invalid token"}')
-            return
+        with control_token_lock:
+            if not self._authorize_token(token):
+                self._send_json(403, {"status": "error", "message": "Invalid token"})
+                return
 
-        if not self._consume_control_token():
-            return
+            if not self._consume_control_token():
+                return
 
         with config_lock:
             base_dir = get_base_dir()
@@ -973,12 +1160,29 @@ class PollingHandler(BaseHTTPRequestHandler):
         return False
 
     def _create_pre_pull_snapshots(self, registry: str, tag: str):
-        """在拉取新镜像前对当前本地运行版本打上 backup-stable 回滚快照。"""
+        """在拉取新镜像前对当前实际运行的容器版本打上 backup-stable 回滚快照（切源后仍准确捕获运行态镜像）。"""
         self.log_append("[INFO] 🐳 正在为当前运行版本创建稳定备份快照...")
-        for svc in SNAPSHOT_SERVICES:
-            img = f"{registry}/{svc}:{tag}"
-            if self._run_quiet(["docker", "image", "inspect", img], timeout=5) == 0:
-                self._run_quiet(["docker", "tag", img, f"{svc}:backup-stable"], timeout=5)
+        for svc, container_name in SNAPSHOT_CONTAINER_MAP:
+            source_image = ""
+            try:
+                res = subprocess.run(
+                    ["docker", "inspect", "--format", "{{.Image}}", container_name],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    universal_newlines=True,
+                    timeout=5,
+                )
+                if res.returncode == 0 and res.stdout.strip():
+                    source_image = res.stdout.strip()
+            except Exception:
+                pass
+
+            if not source_image:
+                fallback_img = f"{registry}/{svc}:{tag}"
+                if self._run_quiet(["docker", "image", "inspect", fallback_img], timeout=5) == 0:
+                    source_image = fallback_img
+
+            if source_image and self._run_quiet(["docker", "tag", source_image, f"{svc}:backup-stable"], timeout=5) == 0:
                 self.log_append(f"  📦 已为 {svc} 创建稳定快照 ({svc}:backup-stable)")
 
     def _pull_with_resilience(self, cmd, label: str, extra_env=None, max_retries: int = 3):
@@ -1021,6 +1225,16 @@ class PollingHandler(BaseHTTPRequestHandler):
         return False, "pull_failed"
 
     def run_update_task(self):
+        try:
+            self._execute_update_task()
+        except Exception as exc:
+            try:
+                self.log_append(f"[ERROR] ❌ 更新任务执行过程中发生未预期异常: {exc}")
+            except Exception:
+                pass
+            set_update_state(status="error", stage="error", error_code="unexpected_error")
+
+    def _execute_update_task(self):
         self.log_append("[INFO] ✅ Token 验证成功，后台任务已启动...")
 
         if not self.ensure_docker_daemon():
@@ -1031,7 +1245,10 @@ class PollingHandler(BaseHTTPRequestHandler):
         base_dir = get_base_dir()
         script_name = "start-prod.sh"
         script_path = os.path.abspath(os.path.join(base_dir, script_name))
-        source_info = get_registry_source_status(base_dir)
+        with config_lock:
+            source_info = _read_registry_source_info(base_dir, True)
+            env_file_path = os.path.join(base_dir, ".env")
+            env_data = load_env_file(env_file_path)
         image_registry = source_info["image_registry"]
         image_tag = source_info["image_tag"]
         image_name = f"{image_registry}/arl-web:{image_tag}"
@@ -1040,7 +1257,7 @@ class PollingHandler(BaseHTTPRequestHandler):
             f"[INFO] 🌐 当前镜像源: {source_info['registry_source']} ({image_registry}, 标签: {image_tag})"
         )
 
-        # 拉取新镜像前先对当前本机版本打稳定回滚快照（避免拉取新镜像后覆盖回滚基准）
+        # 阶段 1：拉取新镜像前先对当前运行容器打稳定回滚快照（避免拉取新镜像后覆盖回滚基准）
         set_update_state(stage="snapshot")
         self._create_pre_pull_snapshots(image_registry, image_tag)
 
@@ -1053,11 +1270,11 @@ class PollingHandler(BaseHTTPRequestHandler):
             time.sleep(2)
             return
 
-        # 阶段 2：暂存提取新 docker-compose.prod.yml 并拉取全量服务镜像
-        # 关键防撕裂设计：在全部目标镜像落盘前绝不覆盖宿主机任何正式编排或配置文件
+        # 阶段 2：在部署目录内暂存提取新 docker-compose.prod.yml 并拉取全量服务镜像
+        # 放到 base_dir 下规避 Snap Docker / 私有 /tmp 挂载隔离，且在全部镜像落盘前绝不改动正式文件
         set_update_state(stage="pull_images")
         self.log_append(f"[INFO] 🐳 [阶段 2/3] 正在预拉取全量微服务镜像 (源: {image_registry}, 标签: {image_tag})...")
-        with tempfile.TemporaryDirectory(prefix="arl_staging_") as staging_dir:
+        with tempfile.TemporaryDirectory(prefix=".arl_staging_", dir=base_dir) as staging_dir:
             staged_compose = os.path.join(staging_dir, "docker-compose.prod.yml")
             extract_compose_cmd = [
                 "docker", "run", "--rm",
@@ -1073,7 +1290,6 @@ class PollingHandler(BaseHTTPRequestHandler):
                 return
 
             compose_pull_cmd = ["docker", "compose"]
-            env_file_path = os.path.join(base_dir, ".env")
             if os.path.isfile(env_file_path):
                 compose_pull_cmd.extend(["--env-file", env_file_path])
             compose_pull_cmd.extend(["-f", staged_compose, "pull"])
@@ -1081,7 +1297,9 @@ class PollingHandler(BaseHTTPRequestHandler):
             pull_env = {}
             preset = REGISTRY_PRESETS.get(source_info["registry_source"])
             if preset:
-                pull_env.update(preset)
+                for k, v in preset.items():
+                    if not env_data.get(k):
+                        pull_env[k] = v
             pull_env["ARL_IMAGE_REGISTRY"] = image_registry
             pull_env["ARL_IMAGE_TAG"] = image_tag
 
@@ -1098,11 +1316,13 @@ class PollingHandler(BaseHTTPRequestHandler):
 
         self.log_append("[INFO] ✅ 所有微服务镜像拉取完成！")
 
-        # 阶段 3：原子提取宿主机架构文件（校验返回值 + 备份轮转 + 无损保留 Basic Auth 开关）
+        # 阶段 2：原子提取宿主机架构文件（校验返回值 + 备份轮转 + 新 updater 预检防自毁 + 无损保留 Basic Auth）
         set_update_state(stage="extract_files")
         self.log_append("[INFO] 📦 核心镜像拉取完成，正在提取并更新宿主机基础架构文件...")
 
         conf_prod = os.path.join(base_dir, "frontend", "default.conf.prod")
+        updater_host_path = os.path.join(base_dir, "updater", "updater.py")
+        updater_candidate_path = os.path.join(base_dir, "updater", ".updater.py.candidate")
         prev_auth_enabled = False
         if os.path.isfile(conf_prod):
             try:
@@ -1121,20 +1341,54 @@ class PollingHandler(BaseHTTPRequestHandler):
                 cp /host/docker-compose.prod.yml "/host/docker-compose.prod.yml.bak_$(date +%Y%m%d%H%M%S)"
             fi
             cp /code/start-prod.sh /host/start-prod.sh
-            mkdir -p /host/updater && cp /code/updater/updater.py /host/updater/updater.py
+            mkdir -p /host/updater && cp /code/updater/updater.py /host/updater/.updater.py.candidate
             mkdir -p /host/tools && cp -r /code/tools/. /host/tools/
             cp /code/docker-compose.prod.yml /host/docker-compose.prod.yml
             cp /code/version.txt /host/version.txt
             cp /code/CHANGELOG.md /host/CHANGELOG.md
             cp /code/CHANGELOG_en.md /host/CHANGELOG_en.md
-            mkdir -p /host/frontend && cp /code/frontend/default.conf.prod /host/frontend/default.conf.prod
+            mkdir -p /host/frontend
+            if [ -e /host/frontend/default.conf.prod ]; then
+                cat /code/frontend/default.conf.prod > /host/frontend/default.conf.prod
+            else
+                cp /code/frontend/default.conf.prod /host/frontend/default.conf.prod
+            fi
             """
         ]
         if not self.run_command(copy_cmd, log_failure_as_error=False):
+            if os.path.exists(updater_candidate_path):
+                try:
+                    os.unlink(updater_candidate_path)
+                except OSError:
+                    pass
             self.log_append("[ERROR] ❌ 基础架构文件提取失败，已中止更新以避免半升级状态！")
             set_update_state(status="error", stage="error", error_code="copy_failed")
             time.sleep(2)
             return
+
+        # 宿主机 Python 解释器预检新版 updater.py：防止不兼容脚本覆盖自身引发自杀式升级
+        updater_upgraded = True
+        if os.path.isfile(updater_candidate_path):
+            ok_preflight, preflight_err = validate_updater_script(updater_candidate_path)
+            if ok_preflight:
+                try:
+                    os.replace(updater_candidate_path, updater_host_path)
+                    self.log_append("[INFO] ✅ 新版更新服务脚本 (updater.py) 已通过宿主机 Python 预检并原子生效。")
+                except OSError as exc:
+                    updater_upgraded = False
+                    self.log_append(f"[WARN] ⚠️ 替换宿主机 updater.py 失败 ({exc})，已保留既有版本继续部署。")
+            else:
+                updater_upgraded = False
+                py_ver = ".".join(str(x) for x in sys.version_info[:3])
+                self.log_append(
+                    f"[WARN] ⚠️ 新版 updater.py 在当前宿主机 Python {py_ver} 下预检失败 ({preflight_err})，"
+                    "已保留既有可运行的 updater.py 不覆盖，继续完成业务容器升级。"
+                )
+            if os.path.exists(updater_candidate_path):
+                try:
+                    os.unlink(updater_candidate_path)
+                except OSError:
+                    pass
 
         prune_old_compose_backups(base_dir, keep=3)
 
@@ -1153,7 +1407,7 @@ class PollingHandler(BaseHTTPRequestHandler):
 
         subprocess.run(["chmod", "+x", script_path])
 
-        # 阶段 4：执行部署脚本（透传 ARL_SKIP_PULL=1 避免重复消耗 Docker Hub 配额）
+        # 阶段 3：执行部署脚本（透传 ARL_SKIP_PULL=1 避免重复消耗 Docker Hub 配额）
         set_update_state(stage="deploy")
         self.log_append("[INFO] 📦 基础架构同步完毕，开始执行全量多服务部署...")
         self.log_append(f"[INFO] 🚀 开始执行 {script_name}，这可能需要几分钟...")
@@ -1166,16 +1420,12 @@ class PollingHandler(BaseHTTPRequestHandler):
         if success:
             set_update_state(status="done", stage="done", error_code="")
             self.log_append("[DONE] 🎉 系统更新与部署已全部完成！请刷新页面体验新版本。")
+            if not updater_upgraded:
+                # 既有 updater.py 未被替换，保持当前进程平稳服务，无需触发重启
+                return
             time.sleep(5)
 
-            is_systemd = False
-            try:
-                if os.environ.get("INVOCATION_ID") or os.path.exists("/run/systemd/system"):
-                    is_systemd = True
-            except Exception:
-                pass
-
-            if is_systemd:
+            if _is_managed_by_systemd():
                 os._exit(0)
             else:
                 try:
@@ -1221,13 +1471,15 @@ class PollingHandler(BaseHTTPRequestHandler):
             os.close(slave)
             
             buffer = ""
+            utf8_decoder = codecs.getincrementaldecoder("utf-8")("ignore")
             while True:
                 try:
-                    data = os.read(master, 1024).decode('utf-8', errors='ignore')
-                    if not data:
+                    raw_data = os.read(master, 1024)
+                    if not raw_data:
+                        buffer += utf8_decoder.decode(b"", final=True)
                         break
                     
-                    data = ansi_escape.sub('', data)
+                    data = ansi_escape.sub('', utf8_decoder.decode(raw_data, final=False))
                     buffer += data
                     buffer = buffer.replace('\r\n', '\n').replace('\r', '\n')
                     
@@ -1278,7 +1530,16 @@ class PollingHandler(BaseHTTPRequestHandler):
 
                         self.log_append(line)
                 except OSError:
+                    buffer += utf8_decoder.decode(b"", final=True)
                     break
+
+            trailing = buffer.strip()
+            if trailing:
+                if capture_tail is not None:
+                    capture_tail.append(trailing)
+                    if len(capture_tail) > 80:
+                        del capture_tail[:-80]
+                self.log_append(trailing)
                     
             if process:
                 process.wait()
@@ -1316,10 +1577,28 @@ class PollingHandler(BaseHTTPRequestHandler):
             result = subprocess.run(["docker", "exec", get_web_container(), "cat", path], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, timeout=5)
             if result.returncode == 0:
                 record = json.loads(result.stdout)
-                valid_token = record.get('token', '')
-                return (record.get('purpose') == purpose and time.time() < float(record['expires_at'])
-                        and len(valid_token) >= 32
-                        and hmac.compare_digest(provided_token.encode(), valid_token.encode()))
+                if not isinstance(record, dict) or record.get('purpose') != purpose:
+                    return False
+                now_ts = time.time()
+                provided_bytes = provided_token.encode('utf-8')
+                candidates = []
+                if purpose == 'status' and isinstance(record.get('tokens'), list):
+                    for item in record.get('tokens'):
+                        if isinstance(item, dict):
+                            candidates.append((item.get('token', ''), item.get('expires_at')))
+                if record.get('token') and record.get('expires_at') is not None:
+                    candidates.append((record.get('token', ''), record.get('expires_at')))
+                for valid_token, exp_raw in candidates:
+                    if not isinstance(valid_token, str) or len(valid_token) < 32:
+                        continue
+                    try:
+                        if now_ts >= float(exp_raw):
+                            continue
+                    except (TypeError, ValueError):
+                        continue
+                    if hmac.compare_digest(provided_bytes, valid_token.encode('utf-8')):
+                        return True
+                return False
             else:
                 print(f"[WARN] Failed to read token file: {result.stderr.strip()}", file=sys.stderr)
         except Exception as e:

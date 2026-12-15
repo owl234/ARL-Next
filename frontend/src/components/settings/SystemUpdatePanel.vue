@@ -25,8 +25,8 @@
         </a-descriptions-item>
         <a-descriptions-item :label="pageText('pages.imageRegistryAndUpdater')">
           <div class="registry-status-row">
-            <a-tag :color="updaterOnline ? 'green' : 'default'">
-              {{ updaterOnline ? pageText('pages.updaterOnlineStatus') : pageText('pages.updaterOfflineStatus') }}
+            <a-tag :color="updaterOnline ? 'green' : (updaterLegacy ? 'blue' : 'default')">
+              {{ updaterOnline ? pageText('pages.updaterOnlineStatus') : (updaterLegacy ? pageText('pages.updaterLegacyOnlineStatus') : pageText('pages.updaterOfflineStatus')) }}
             </a-tag>
             <template v-if="updaterOnline">
               <a-tag :color="registrySourceTagColor">{{ registrySourceLabel }}</a-tag>
@@ -48,6 +48,20 @@
             {{ pageText('pages.customRegistryReadonlyHint', { registry: imageRegistry }) }}
           </div>
           <a-alert
+            v-if="updaterLegacy"
+            type="info"
+            show-icon
+            style="margin-top: 8px;"
+            :message="pageText('pages.updaterLegacyOnlineHint')"
+          />
+          <a-alert
+            v-else-if="!updaterOnline && updaterOfflineReason"
+            type="warning"
+            show-icon
+            style="margin-top: 8px;"
+            :message="pageText('pages.updaterOfflineTroubleshootHint', { reason: updaterOfflineReason })"
+          />
+          <a-alert
             v-if="updaterOnline && isPinnedTag"
             type="warning"
             show-icon
@@ -60,7 +74,13 @@
             show-icon
             style="margin-top: 8px;"
             :message="pageText('pages.updateAlreadyInProgressHint')"
-          />
+          >
+            <template v-if="hasStoredLogToken" #action>
+              <a-button size="small" type="primary" @click="handleReattachUpdateLogs">
+                {{ pageText('pages.viewLiveUpdateLogs') }}
+              </a-button>
+            </template>
+          </a-alert>
         </a-descriptions-item>
         <a-descriptions-item :label="pageText('pages.releaseNotes')">
           <div v-if="checkingVersion && !renderedReleaseNotes" class="release-notes-placeholder">
@@ -111,10 +131,11 @@
     <!-- 系统更新日志 Modal -->
     <a-modal
       v-model:open="updateModalVisible"
-      :closable="updateFinished"
+      :closable="updateFinished || pollDisconnectStalled"
       :maskClosable="false"
       :footer="null"
       width="840px"
+      @cancel="handleModalCancel"
     >
       <template #title>
         <div style="display: flex; align-items: center; justify-content: space-between; padding-right: 24px;">
@@ -162,9 +183,17 @@
         <pre style="margin: 0; white-space: pre-wrap; font-family: inherit; color: inherit; background: transparent; border: none; padding: 0; font-size: 12px; line-height: 1.6;">{{ updateLogs }}</pre>
       </div>
 
-      <div v-if="updateFinished" style="margin-top: 16px; text-align: center;">
-        <a-button v-if="!updateHasError" type="primary" size="large" @click="reloadPage" class="page-primary-action">{{ pageText('pages.updateCompletedReloadThePage') }}</a-button>
-        <a-button v-else type="default" size="large" @click="updateModalVisible = false" class="page-rounded">{{ pageText('pages.closeWindow') }}</a-button>
+      <a-alert
+        v-if="pollDisconnectStalled && !updateFinished"
+        type="warning"
+        show-icon
+        style="margin-top: 12px;"
+        :message="pageText('pages.updatePollStalledWarning')"
+      />
+
+      <div v-if="updateFinished || pollDisconnectStalled" style="margin-top: 16px; text-align: center;">
+        <a-button v-if="updateFinished && !updateHasError" type="primary" size="large" @click="reloadPage" class="page-primary-action">{{ pageText('pages.updateCompletedReloadThePage') }}</a-button>
+        <a-button v-else type="default" size="large" @click="handleModalCancel" class="page-rounded">{{ pageText('pages.closeWindow') }}</a-button>
       </div>
     </a-modal>
   </div>
@@ -198,7 +227,11 @@ const checkingVersion = ref(false);
 const checkVersionSeq = ref(0);
 const forceUpdateMode = ref(false);
 
+const POLL_STALL_THRESHOLD = 25;
+
 const updaterOnline = ref(false);
+const updaterLegacy = ref(false);
+const updaterOfflineReason = ref('');
 const sourceStatusLoading = ref(false);
 const switchingSource = ref(false);
 const registrySource = ref('aliyun');
@@ -206,6 +239,9 @@ const imageRegistry = ref('');
 const imageTag = ref('latest');
 const isPinnedTag = ref(false);
 const updateInProgress = ref(false);
+const hasStoredLogToken = ref(false);
+const consecutivePollFailures = ref(0);
+const pollDisconnectStalled = ref(false);
 
 const registrySourceTagColor = computed(() => {
   if (registrySource.value === 'dockerhub') return 'geekblue';
@@ -354,6 +390,8 @@ const fetchRegistrySourceStatus = async () => {
     const tokenRes = await request.post('/api/system_config/request_update_token', { purpose: 'status' });
     if (tokenRes.code !== 200 || !tokenRes.data?.token) {
       updaterOnline.value = false;
+      if (typeof updaterLegacy !== 'undefined') updaterLegacy.value = false;
+      if (typeof updaterOfflineReason !== 'undefined') updaterOfflineReason.value = 'token';
       return;
     }
     const resp = await fetch('/update_stream/source_status', {
@@ -361,21 +399,44 @@ const fetchRegistrySourceStatus = async () => {
     });
     if (!resp.ok) {
       updaterOnline.value = false;
+      if (resp.status === 404) {
+        if (typeof updaterLegacy !== 'undefined') updaterLegacy.value = true;
+        if (typeof updaterOfflineReason !== 'undefined') updaterOfflineReason.value = '';
+      } else {
+        if (typeof updaterLegacy !== 'undefined') updaterLegacy.value = false;
+        if (typeof updaterOfflineReason !== 'undefined') updaterOfflineReason.value = `HTTP ${resp.status || 'error'}`;
+      }
       return;
     }
     const data = await resp.json();
     if (data && data.status === 'ok') {
       updaterOnline.value = Boolean(data.updater_online ?? true);
+      if (typeof updaterLegacy !== 'undefined') updaterLegacy.value = false;
+      if (typeof updaterOfflineReason !== 'undefined') updaterOfflineReason.value = '';
       registrySource.value = data.registry_source || 'aliyun';
       imageRegistry.value = data.image_registry || '';
       imageTag.value = data.image_tag || 'latest';
       isPinnedTag.value = Boolean(data.is_pinned_tag);
       updateInProgress.value = Boolean(data.update_in_progress);
+      if (typeof sessionStorage !== 'undefined') {
+        try {
+          if (!updateInProgress.value) {
+            sessionStorage.removeItem('arl_update_log_token');
+            if (typeof hasStoredLogToken !== 'undefined') hasStoredLogToken.value = false;
+          } else if (typeof hasStoredLogToken !== 'undefined') {
+            hasStoredLogToken.value = Boolean(sessionStorage.getItem('arl_update_log_token'));
+          }
+        } catch (_) {}
+      }
     } else {
       updaterOnline.value = false;
+      if (typeof updaterLegacy !== 'undefined') updaterLegacy.value = false;
+      if (typeof updaterOfflineReason !== 'undefined') updaterOfflineReason.value = 'invalid response';
     }
   } catch (_) {
     updaterOnline.value = false;
+    if (typeof updaterLegacy !== 'undefined') updaterLegacy.value = false;
+    if (typeof updaterOfflineReason !== 'undefined') updaterOfflineReason.value = 'network';
   } finally {
     sourceStatusLoading.value = false;
   }
@@ -427,10 +488,10 @@ const handleRefreshAll = () => {
 
 const applyUpdateStageFromPayload = (data, logsText) => {
   const stageMap = {
-    snapshot: { key: 'pages.stage23CreatingAStableSnapshotOfThe', progress: 20 },
+    snapshot: { key: 'pages.stage13CreatingAStableSnapshotOfThe', progress: 15 },
     pull_core: { key: 'pages.stage13PullingTheCoreImageToExtract', progress: 30 },
     pull_images: { key: 'pages.stage23PullingTheLatestImagesFromThe', progress: 55 },
-    extract_files: { key: 'pages.stage13InfrastructureExtractedPreparingServiceDeployment', progress: 70 },
+    extract_files: { key: 'pages.stage23SyncingHostInfrastructureFiles', progress: 70 },
     deploy: { key: 'pages.stage33StartingServiceContainersAndCheckingTheir', progress: 80 }
   };
 
@@ -441,29 +502,31 @@ const applyUpdateStageFromPayload = (data, logsText) => {
   }
 
   const text = logsText || '';
-  if (text.includes('正在拉取核心镜像')) {
-    if (!structuredStage) currentStageKey.value = 'pages.stage13PullingTheCoreImageToExtract';
-    updateProgress.value = Math.max(updateProgress.value, 20);
-  }
-  if (text.includes('核心镜像拉取完成') || text.includes('基础架构同步完毕')) {
-    if (!structuredStage) currentStageKey.value = 'pages.stage13InfrastructureExtractedPreparingServiceDeployment';
-    updateProgress.value = Math.max(updateProgress.value, 35);
-  }
-  if (text.includes('正在为当前运行版本创建稳定备份快照')) {
-    if (!structuredStage) currentStageKey.value = 'pages.stage23CreatingAStableSnapshotOfThe';
-    updateProgress.value = Math.max(updateProgress.value, 45);
-  }
-  if (
-    text.includes('正在预拉取全量微服务镜像') ||
-    text.includes('正在拉取最新微服务镜像') ||
-    text.includes('正在从阿里云镜像库极速拉取最新构建')
-  ) {
-    if (!structuredStage) currentStageKey.value = 'pages.stage23PullingTheLatestImagesFromThe';
-    updateProgress.value = Math.max(updateProgress.value, 60);
-  }
-  if (text.includes('所有微服务镜像拉取完成') || text.includes('正在启动生产多服务容器组')) {
-    if (!structuredStage) currentStageKey.value = 'pages.stage33StartingServiceContainersAndCheckingTheir';
-    updateProgress.value = Math.max(updateProgress.value, 80);
+  if (!structuredStage) {
+    if (text.includes('正在为当前运行版本创建稳定备份快照')) {
+      currentStageKey.value = 'pages.stage13CreatingAStableSnapshotOfThe';
+      updateProgress.value = Math.max(updateProgress.value, 15);
+    }
+    if (text.includes('正在拉取核心镜像')) {
+      currentStageKey.value = 'pages.stage13PullingTheCoreImageToExtract';
+      updateProgress.value = Math.max(updateProgress.value, 30);
+    }
+    if (
+      text.includes('正在预拉取全量微服务镜像') ||
+      text.includes('正在拉取最新微服务镜像') ||
+      text.includes('正在从阿里云镜像库极速拉取最新构建')
+    ) {
+      currentStageKey.value = 'pages.stage23PullingTheLatestImagesFromThe';
+      updateProgress.value = Math.max(updateProgress.value, 60);
+    }
+    if (text.includes('核心镜像拉取完成') || text.includes('基础架构同步完毕')) {
+      currentStageKey.value = 'pages.stage23SyncingHostInfrastructureFiles';
+      updateProgress.value = Math.max(updateProgress.value, 70);
+    }
+    if (text.includes('所有微服务镜像拉取完成') || text.includes('正在启动生产多服务容器组')) {
+      currentStageKey.value = 'pages.stage33StartingServiceContainersAndCheckingTheir';
+      updateProgress.value = Math.max(updateProgress.value, 80);
+    }
   }
   if (text.includes('后端服务已完全就绪')) {
     currentStageKey.value = 'pages.stage33BackendServicesAndDatabaseAreReady';
@@ -513,6 +576,24 @@ const finishUpdate = (stageKey, { progress = null, hasError = false } = {}) => {
   updateFinished.value = true;
   updateHasError.value = hasError;
   updateOfflineNotices.value = '';
+  if (typeof consecutivePollFailures !== 'undefined') consecutivePollFailures.value = 0;
+  if (typeof pollDisconnectStalled !== 'undefined') pollDisconnectStalled.value = false;
+  if (typeof sessionStorage !== 'undefined') {
+    try {
+      sessionStorage.removeItem('arl_update_log_token');
+    } catch (_) {}
+  }
+  if (typeof hasStoredLogToken !== 'undefined') hasStoredLogToken.value = false;
+};
+
+const handleModalCancel = () => {
+  updateModalVisible.value = false;
+  stopUpdateTimers();
+  if (typeof pollDisconnectStalled !== 'undefined') pollDisconnectStalled.value = false;
+  if (typeof consecutivePollFailures !== 'undefined') consecutivePollFailures.value = 0;
+  if (typeof fetchRegistrySourceStatus === 'function') {
+    fetchRegistrySourceStatus();
+  }
 };
 
 const scrollToBottom = () => {
@@ -523,22 +604,30 @@ const scrollToBottom = () => {
   });
 };
 
-const startUpdate = async () => {
-  if (updateButtonLoading.value) return;
-  updateButtonLoading.value = true;
+const startUpdate = async (reattachLogToken = '') => {
+  const isReattach = typeof reattachLogToken === 'string' && Boolean(reattachLogToken);
+  if (!isReattach && updateButtonLoading.value) return;
+  if (!isReattach) updateButtonLoading.value = true;
   try {
-    const res = await request.post('/api/system_config/request_update_token');
-    if (res.code !== 200) {
-      message.error(res.message || pageText('pages.failedToObtainUpdateToken'));
-      updateButtonLoading.value = false;
-      return;
+    let token = '';
+    if (!isReattach) {
+      const res = await request.post('/api/system_config/request_update_token');
+      if (res.code !== 200) {
+        message.error(res.message || pageText('pages.failedToObtainUpdateToken'));
+        updateButtonLoading.value = false;
+        return;
+      }
+      token = res.data.token;
     }
-    const token = res.data.token;
 
     updateModalVisible.value = true;
     updateHasError.value = false;
     updateOfflineNotices.value = '';
-    updateLogs.value = pageText('pages.startingTheUpdateService');
+    if (typeof consecutivePollFailures !== 'undefined') consecutivePollFailures.value = 0;
+    if (typeof pollDisconnectStalled !== 'undefined') pollDisconnectStalled.value = false;
+    updateLogs.value = isReattach
+      ? pageText('pages.reattachingUpdateLogs')
+      : pageText('pages.startingTheUpdateService');
     updateProgress.value = 10;
     updateFinished.value = false;
     updateButtonLoading.value = false;
@@ -552,41 +641,60 @@ const startUpdate = async () => {
       updateElapsedSeconds.value++;
     }, 1000);
 
-    const triggerUrl = '/update_stream/trigger';
-    let logToken = '';
-    try {
-      const triggerRes = await fetch(triggerUrl, { method: 'POST', headers: { 'X-Update-Token': token } });
-      const triggerData = await triggerRes.json().catch(() => ({}));
-      if (!triggerRes.ok) {
-        if (triggerRes.status === 409 && triggerData.error_code === 'pinned_tag') {
-          isPinnedTag.value = true;
-          const pinnedHint = pageText('pages.pinnedTagBlocksOnlineUpdate', { tag: triggerData.image_tag || imageTag.value });
-          updateLogs.value += `[ERROR] ${pinnedHint}\n`;
+    let logToken = isReattach ? reattachLogToken : '';
+    if (!isReattach) {
+      const triggerUrl = '/update_stream/trigger';
+      try {
+        const triggerRes = await fetch(triggerUrl, { method: 'POST', headers: { 'X-Update-Token': token } });
+        const triggerData = await triggerRes.json().catch(() => ({}));
+        if (!triggerRes.ok) {
+          if (triggerRes.status === 409 && triggerData.error_code === 'pinned_tag') {
+            if (typeof isPinnedTag !== 'undefined') isPinnedTag.value = true;
+            const pinnedHint = pageText('pages.pinnedTagBlocksOnlineUpdate', { tag: triggerData.image_tag || (typeof imageTag !== 'undefined' ? imageTag.value : 'latest') });
+            updateLogs.value += `[ERROR] ${pinnedHint}\n`;
+            finishUpdate('pages.failedToStartUpdate', { hasError: true });
+            return;
+          }
+          if (triggerRes.status === 409 && triggerData.error_code === 'update_in_progress') {
+            if (typeof updateInProgress !== 'undefined') updateInProgress.value = true;
+            updateLogs.value += `[ERROR] ${pageText('pages.updateAlreadyInProgressHint')}\n`;
+            finishUpdate('pages.failedToStartUpdate', { hasError: true });
+            return;
+          }
+          if (triggerRes.status === 409 && triggerData.error_code === 'deploy_in_progress') {
+            updateLogs.value += `[ERROR] ${pageText('pages.deployInProgressBlocksOnlineUpdate')}\n`;
+            finishUpdate('pages.failedToStartUpdate', { hasError: true });
+            return;
+          }
+          if (triggerRes.status) {
+            const detail = triggerData.message || (triggerRes.status === 502 ? 'Bad Gateway (arl-updater.service offline)' : 'Unexpected response');
+            updateLogs.value += pageText('pages.errorUpdateRequestFailedWithDetail', { status: triggerRes.status, detail });
+          } else {
+            updateLogs.value += pageText('pages.errorUpdateRequestFailedTheServiceReturnedAnUnexpected');
+          }
           finishUpdate('pages.failedToStartUpdate', { hasError: true });
           return;
         }
-        if (triggerRes.status === 409 && triggerData.error_code === 'update_in_progress') {
-          updateInProgress.value = true;
-          updateLogs.value += `[ERROR] ${pageText('pages.updateAlreadyInProgressHint')}\n`;
-          finishUpdate('pages.failedToStartUpdate', { hasError: true });
-          return;
+        logToken = triggerData.log_token;
+        if (!logToken) throw new Error('Missing updater log token');
+        if (typeof sessionStorage !== 'undefined') {
+          try {
+            sessionStorage.setItem('arl_update_log_token', logToken);
+          } catch (_) {}
         }
-        updateLogs.value += pageText('pages.errorUpdateRequestFailedTheServiceReturnedAnUnexpected');
-        finishUpdate('pages.failedToStartUpdate', { hasError: true });
+        if (typeof hasStoredLogToken !== 'undefined') hasStoredLogToken.value = true;
+      } catch (e) {
+        updateLogs.value += pageText('pages.errorCannotConnectToTheUpdateServiceCheckThe');
+        finishUpdate('pages.cannotConnectToUpdateService', { hasError: true });
         return;
       }
-      logToken = triggerData.log_token;
-      if (!logToken) throw new Error('Missing updater log token');
-    } catch (e) {
-      updateLogs.value += pageText('pages.errorCannotConnectToTheUpdateServiceCheckThe');
-      finishUpdate('pages.cannotConnectToUpdateService', { hasError: true });
-      return;
     }
 
     if (updatePollInterval.value) {
       clearInterval(updatePollInterval.value);
     }
 
+    const stallThreshold = typeof POLL_STALL_THRESHOLD !== 'undefined' ? POLL_STALL_THRESHOLD : 25;
     let pollInFlight = false;
     const pollOnce = async () => {
       if (pollInFlight || updateFinished.value) return;
@@ -610,6 +718,12 @@ const startUpdate = async () => {
             message.success(pageText('pages.systemUpdatedRefreshThePage'), 8);
             return;
           }
+          if (typeof consecutivePollFailures !== 'undefined') {
+            consecutivePollFailures.value += 1;
+            if (consecutivePollFailures.value >= stallThreshold && typeof pollDisconnectStalled !== 'undefined') {
+              pollDisconnectStalled.value = true;
+            }
+          }
           if (updateOfflineNotices.value !== 'network') {
             updateOfflineNotices.value = 'network';
             updateLogs.value += pageText('pages.gatewayRestartingOrServiceTemporarilyUnavailableWaitingForThe');
@@ -617,6 +731,10 @@ const startUpdate = async () => {
           }
           return;
         }
+
+        if (typeof consecutivePollFailures !== 'undefined') consecutivePollFailures.value = 0;
+        if (typeof pollDisconnectStalled !== 'undefined') pollDisconnectStalled.value = false;
+        updateOfflineNotices.value = '';
 
         const contentType = logRes.headers.get("content-type") || "";
         if (contentType.includes("application/json")) {
@@ -667,6 +785,12 @@ const startUpdate = async () => {
           }
         }
       } catch (err) {
+        if (typeof consecutivePollFailures !== 'undefined') {
+          consecutivePollFailures.value += 1;
+          if (consecutivePollFailures.value >= stallThreshold && typeof pollDisconnectStalled !== 'undefined') {
+            pollDisconnectStalled.value = true;
+          }
+        }
         if (updateOfflineNotices.value !== 'container') {
           updateOfflineNotices.value = 'container';
           updateLogs.value += pageText('pages.networkDisconnectedWaitingForContainersToRecover');
@@ -679,6 +803,9 @@ const startUpdate = async () => {
     };
 
     updatePollInterval.value = setInterval(pollOnce, 1200);
+    if (isReattach) {
+      pollOnce();
+    }
 
   } catch (e) {
     message.error(pageText('pages.failedToStartUpdateLabel2'));
@@ -686,6 +813,21 @@ const startUpdate = async () => {
     updateButtonLoading.value = false;
     stopUpdateTimers();
   }
+};
+
+const handleReattachUpdateLogs = () => {
+  if (typeof sessionStorage === 'undefined') return;
+  let saved = '';
+  try {
+    saved = sessionStorage.getItem('arl_update_log_token') || '';
+  } catch (_) {
+    saved = '';
+  }
+  if (!saved) {
+    hasStoredLogToken.value = false;
+    return;
+  }
+  startUpdate(saved);
 };
 
 const closeModals = () => {
