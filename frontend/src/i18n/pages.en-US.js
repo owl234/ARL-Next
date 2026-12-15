@@ -1964,5 +1964,7 @@ export default {
   "nucleiSummaryCustomAllOnly": "Custom only (all enabled)",
   "nucleiSummaryCustomSelectedOnly": "Custom only ({count} selected)",
   "nucleiSummaryCustomTagsOnly": "Custom only ({count} tags)",
-  "templateDisabledTag": "Disabled"
+  "templateDisabledTag": "Disabled",
+  "mcpPlaygroundScopeIdsLabel": "Asset Group IDs (scope_ids)",
+  "mcpPlaygroundGroupIdLabel": "Organization ID (group_id)"
 };

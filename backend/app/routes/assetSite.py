@@ -3,6 +3,7 @@ from flask_restx import fields, Namespace, reqparse
 from app.utils import get_logger, auth
 from . import base_query_fields, ARLResource, get_arl_parser
 from .http_status import HttpStatusCodes, HttpStatusResource
+from app.helpers.asset_scope_filter import ASSET_SCOPE_EXTRA_SEARCH_FIELDS, ScopeFilterError
 from app.modules import ErrorMsg, TaskTag
 from app import utils, services
 from app.helpers import (
@@ -36,6 +37,7 @@ base_search_fields = {
     "update_date__dlt": fields.String(description="更新时间小于等于"),
     'tag': fields.String(description="标签列表")
 }
+base_search_fields.update(ASSET_SCOPE_EXTRA_SEARCH_FIELDS)
 
 site_search_fields = base_search_fields.copy()
 
@@ -50,6 +52,7 @@ add_site_fields = ns.model('addAssetSite',  {
 
 @ns.route('/')
 class ARLAssetSite(HttpStatusResource):
+    asset_scope_filter_enabled = True
     parser = get_arl_parser(base_search_fields, location='args')
 
     @auth
@@ -116,6 +119,7 @@ class ARLAssetSite(HttpStatusResource):
 
 @ns.route('/export/')
 class ARLSiteExport(HttpStatusResource):
+    asset_scope_filter_enabled = True
     parser = get_arl_parser(base_search_fields, location='args')
 
     @auth
@@ -185,6 +189,7 @@ save_asset_site_result_set_fields = ns.model('SaveAssetSiteResultSetFields', {
 
 @ns.route('/save_result_set/')
 class ARLSaveResultSet(HttpStatusResource):
+    asset_scope_filter_enabled = True
     parser = get_arl_parser(site_search_fields, location='args')
     MAX_SELECTED_IDS = 500
 
@@ -215,7 +220,10 @@ class ARLSaveResultSet(HttpStatusResource):
         按筛选条件保存资产站点到结果集
         """
         args = self.parser.parse_args()
-        query = self.build_db_query(args)
+        try:
+            query = self.build_db_query(args)
+        except ScopeFilterError as e:
+            return {"code": 400, "message": str(e)}, 400
         items = utils.conn_db('asset_site').distinct("site", query)
         return self._persist_asset_site_result_set(items)
 

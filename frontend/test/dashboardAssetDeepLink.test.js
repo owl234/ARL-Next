@@ -11,6 +11,10 @@ import {
   extractTableSortState,
   formatAssetFilterOperator,
   parseAssetSearchDeepLink,
+  buildAssetSearchScopeParams,
+  buildAssetSearchRouteQuery,
+  normalizeAssetScopeIds,
+  MAX_ASSET_SEARCH_SCOPE_IDS,
 } from '../src/utils/assetFilters.js';
 import { createTabStateCache } from '../src/utils/useTabStateCache.js';
 
@@ -95,8 +99,13 @@ function loadAssetSearchHarness({ initialRoute = { path: '/asset-search', fullPa
     extractTableSortState,
     formatAssetFilterOperator,
     parseAssetSearchDeepLink,
+    buildAssetSearchScopeParams,
+    buildAssetSearchRouteQuery,
+    normalizeAssetScopeIds,
+    MAX_ASSET_SEARCH_SCOPE_IDS,
     createTabStateCache,
     assetMutationVersion,
+    deletedScopeIdSet: reactive(new Set()),
     notifyAssetMutated: () => { assetMutationVersion.value += 1; },
     createSelectionLabelTracker: () => ({
       rememberRows() {},
@@ -407,9 +416,10 @@ test('Dashboard 漏洞分布环形图支持点击扇区与右侧图例直接跳�
     }
   }
 
-  // 模板校验：两处站点卡片入口显式携带 tab: 'site'
+  // 模板校验：站点卡片与 Top 指纹入口显式携带 scope_mode: 'managed' 与 tab: 'site'
   assert.doesNotMatch(descriptor.template.content, /router\.push\(['"]\/asset-search['"]\)/);
-  assert.match(descriptor.template.content, /path:\s*'\/asset-search',\s*query:\s*\{\s*tab:\s*'site'\s*\}/);
+  assert.match(descriptor.template.content, /path:\s*'\/asset-search',\s*query:\s*\{\s*scope_mode:\s*'managed',\s*tab:\s*'site'\s*\}/);
+  assert.match(descriptor.template.content, /path:\s*'\/asset-search',\s*query:\s*\{\s*scope_mode:\s*'managed',\s*tab:\s*'site',\s*finger:\s*item\.name\s*\}/);
 
   const handlers = {};
   const pushed = [];

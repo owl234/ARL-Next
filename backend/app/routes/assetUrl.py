@@ -2,6 +2,7 @@ from flask_restx import fields, Namespace
 from app.utils import get_logger, auth
 from . import base_query_fields, ARLResource, get_arl_parser
 from .http_status import HttpStatusCodes, HttpStatusResource
+from app.helpers.asset_scope_filter import ASSET_SCOPE_EXTRA_SEARCH_FIELDS
 from app.modules import ErrorMsg
 from app import utils
 
@@ -14,6 +15,8 @@ base_search_fields = {
     'site': fields.String(description="域名"),
     'url': fields.String(required=False, description="URL"),
     'content_length': fields.Integer(description="body 长度"),
+    'content_length__gt': fields.Integer(description="body 长度大于"),
+    'content_length__lt': fields.Integer(description="body 长度小于"),
     'status_code': fields.Integer(description="状态码"),
     'status_code__in': HttpStatusCodes(description="状态码多选，逗号分隔，例如 200,301,403"),
     'title': fields.String(description="标题"),
@@ -26,12 +29,14 @@ base_search_fields = {
     "insert_time__dlt": fields.String(description="插入时间小于"),
     "scope_id": fields.String(description="资产范围ID")
 }
+base_search_fields.update(ASSET_SCOPE_EXTRA_SEARCH_FIELDS)
 
 base_search_fields.update(base_query_fields)
 
 
 @ns.route('/')
 class ARLAssetUrl(HttpStatusResource):
+    asset_scope_filter_enabled = True
     parser = get_arl_parser(base_search_fields, location='args')
 
     @auth
@@ -47,6 +52,7 @@ class ARLAssetUrl(HttpStatusResource):
 
 @ns.route('/export/')
 class ARLAssetUrlExport(HttpStatusResource):
+    asset_scope_filter_enabled = True
     parser = get_arl_parser(base_search_fields, location='args')
 
     @auth

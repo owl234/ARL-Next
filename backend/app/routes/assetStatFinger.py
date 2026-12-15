@@ -1,6 +1,7 @@
 from flask_restx import fields, Namespace
 from app.utils import get_logger, auth
 from . import base_query_fields, ARLResource, get_arl_parser
+from app.helpers.asset_scope_filter import ASSET_SCOPE_EXTRA_SEARCH_FIELDS, ScopeFilterError
 from app.modules import ErrorMsg
 from app import utils
 
@@ -20,12 +21,14 @@ base_search_fields = {
     "insert_time__dlt": fields.String(description="插入时间小于"),
     "scope_id": fields.String(description="资产范围ID")
 }
+base_search_fields.update(ASSET_SCOPE_EXTRA_SEARCH_FIELDS)
 
 base_search_fields.update(base_query_fields)
 
 
 @ns.route('/')
 class ARLAssetStatFinger(ARLResource):
+    asset_scope_filter_enabled = True
     parser = get_arl_parser(base_search_fields, location='args')
 
     @auth
@@ -41,7 +44,10 @@ class ARLAssetStatFinger(ARLResource):
         size = default_field.get("size", 10)
         orderby_list = default_field.get("order", [("_id", -1)])
 
-        query = self.build_db_query(args_dict)
+        try:
+            query = self.build_db_query(args_dict)
+        except ScopeFilterError as e:
+            return {"code": 400, "message": str(e)}, 400
         post_save_date_filter = query.pop("save_date", None)
         post_update_date_filter = query.pop("update_date", None)
 
@@ -115,6 +121,7 @@ class ARLAssetStatFinger(ARLResource):
 
 @ns.route('/export/')
 class ARLAssetStatFingerExport(ARLResource):
+    asset_scope_filter_enabled = True
     parser = get_arl_parser(base_search_fields, location='args')
 
     @auth

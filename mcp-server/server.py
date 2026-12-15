@@ -97,7 +97,7 @@ TOOL_GET_ENTERPRISE_PROFILE = {
 
 TOOL_SEARCH_ASSETS = {
     "name": "search_assets",
-    "description": "按关键字、结构化条件、任务 ID 或资产组 ID 分页检索 ARL 10 类资产与情报记录（site/domain/ip/vuln[含Nuclei]/service/fileleak/wih/url/cert/npoc_service），返回精简条目、本页条数（total/returned）与精确匹配总数（total_matched）。",
+    "description": "按关键字、结构化条件、任务 ID、资产组 ID（单个或多个）或集团 ID 分页检索 ARL 10 类资产与情报记录（site/domain/ip/vuln[含Nuclei]/service/fileleak/wih/url/cert/npoc_service），返回精简条目、本页条数（total/returned）与精确匹配总数（total_matched）。",
     "inputSchema": {
         "type": "object",
         "properties": {
@@ -113,11 +113,19 @@ TOOL_SEARCH_ASSETS = {
             },
             "task_id": {
                 "type": "string",
-                "description": "可选。24 位扫描任务 ID；传入时限定检索该任务产出的对应集合（与 scope_id 互斥）"
+                "description": "可选。24 位扫描任务 ID；传入时限定检索该任务产出的对应集合（与 scope_id / scope_ids / group_id 互斥）"
             },
             "scope_id": {
                 "type": "string",
-                "description": "可选。24 位资产组 ID；传入时自动切换检索对应资产组集合 asset_*（与 task_id 互斥）"
+                "description": "可选。单个 24 位资产组 ID；传入时自动切换检索对应资产组集合 asset_*（与 task_id / scope_ids / group_id 互斥）"
+            },
+            "scope_ids": {
+                "type": "string",
+                "description": "可选。多个 24 位资产组 ID，逗号分隔（最多 100 个）；传入时联合检索所选资产组的 asset_* 集合（与 task_id / scope_id / group_id 互斥）"
+            },
+            "group_id": {
+                "type": "string",
+                "description": "可选。24 位集团 ID（或 'unassigned' 表示未归属集团）；传入时展开该集团下属资产组并检索对应 asset_* 集合（与 task_id / scope_id / scope_ids 互斥）"
             },
             "finger": {
                 "type": "string",
@@ -272,17 +280,25 @@ TOOL_LIST_POLICIES = {
 
 TOOL_GET_ATTACK_SURFACE_SUMMARY = {
     "name": "get_attack_surface_summary",
-    "description": "一跳获取指定资产组（scope_id）或扫描任务（task_id）的攻击面全局鸟瞰：全维度资产计数、Top Web 指纹分布（stat_finger）、Top 非标端口与网络服务分布、JS 情报（WIH）敏感类别计数、Top C 段（cip）、弱口令服务协议分布及漏洞摘要。",
+    "description": "一跳获取指定资产组（scope_id / scope_ids）、集团（group_id）或扫描任务（task_id）的攻击面全局鸟瞰：全维度资产计数、Top Web 指纹分布（stat_finger）、Top 非标端口与网络服务分布、JS 情报（WIH）敏感类别计数、Top C 段（cip）、弱口令服务协议分布及漏洞摘要。",
     "inputSchema": {
         "type": "object",
         "properties": {
             "scope_id": {
                 "type": "string",
-                "description": "可选。24 位资产组 ID（与 task_id 二选一且互斥）"
+                "description": "可选。单个 24 位资产组 ID（与 scope_ids / group_id / task_id 互斥）"
+            },
+            "scope_ids": {
+                "type": "string",
+                "description": "可选。多个 24 位资产组 ID，逗号分隔（最多 100 个；与 scope_id / group_id / task_id 互斥）"
+            },
+            "group_id": {
+                "type": "string",
+                "description": "可选。24 位集团 ID（或 'unassigned' 表示未归属集团；与 scope_id / scope_ids / task_id 互斥）"
             },
             "task_id": {
                 "type": "string",
-                "description": "可选。24 位扫描任务 ID（与 scope_id 二选一且互斥）"
+                "description": "可选。24 位扫描任务 ID（与 scope_id / scope_ids / group_id 互斥）"
             },
             "top_n": {
                 "type": "integer",
@@ -1247,6 +1263,12 @@ def handle_request(req: dict) -> dict:
             query = _opt_str(args, "query")
             task_id = _opt_str(args, "task_id")
             scope_id = _opt_str(args, "scope_id")
+            raw_scope_ids = args.get("scope_ids")
+            if isinstance(raw_scope_ids, list):
+                scope_ids = ",".join(str(x).strip() for x in raw_scope_ids if str(x).strip())
+            else:
+                scope_ids = _opt_str(args, "scope_ids")
+            group_id = _opt_str(args, "group_id")
             finger = _opt_str(args, "finger")
             service_name = _opt_str(args, "service_name")
             record_type = _opt_str(args, "record_type")
@@ -1259,14 +1281,17 @@ def handle_request(req: dict) -> dict:
                     {"status": "error", "message": f"Unsupported asset_type '{asset_type}'. Allowed: {list(MCP_SEARCH_ASSET_TYPES)}"},
                     True,
                 )
-            if not any((query, task_id, scope_id, finger, status_code not in (None, ""), port not in (None, ""), service_name, record_type)):
+            if not any((query, task_id, scope_id, scope_ids, group_id, finger, status_code not in (None, ""), port not in (None, ""), service_name, record_type)):
                 return _tool_response(
                     req_id,
-                    {"status": "error", "message": "At least one filter (query, task_id, scope_id, finger, status_code, port, service_name, or record_type) is required"},
+                    {"status": "error", "message": "At least one filter (query, task_id, scope_id, scope_ids, group_id, finger, status_code, port, service_name, or record_type) is required"},
                     True,
                 )
-            if task_id and scope_id:
-                return _tool_response(req_id, {"status": "error", "message": "task_id and scope_id cannot be specified together"}, True)
+            scope_param_count = sum(1 for v in (scope_id, scope_ids, group_id) if v)
+            if scope_param_count > 1:
+                return _tool_response(req_id, {"status": "error", "message": "scope_id, scope_ids, and group_id cannot be specified together"}, True)
+            if task_id and scope_param_count > 0:
+                return _tool_response(req_id, {"status": "error", "message": "task_id cannot be specified together with scope_id, scope_ids, or group_id"}, True)
             limit = 10 if args.get("limit") is None else args.get("limit")
             payload = {
                 "asset_type": asset_type,
@@ -1280,6 +1305,10 @@ def handle_request(req: dict) -> dict:
                 payload["task_id"] = task_id
             if scope_id:
                 payload["scope_id"] = scope_id
+            if scope_ids:
+                payload["scope_ids"] = scope_ids
+            if group_id:
+                payload["group_id"] = group_id
             if finger:
                 payload["finger"] = finger
             if status_code not in (None, ""):
@@ -1344,14 +1373,25 @@ def handle_request(req: dict) -> dict:
 
         elif tool_name == "get_attack_surface_summary":
             scope_id = _opt_str(args, "scope_id")
+            raw_scope_ids = args.get("scope_ids")
+            if isinstance(raw_scope_ids, list):
+                scope_ids = ",".join(str(x).strip() for x in raw_scope_ids if str(x).strip())
+            else:
+                scope_ids = _opt_str(args, "scope_ids")
+            group_id = _opt_str(args, "group_id")
             task_id = _opt_str(args, "task_id")
-            if not scope_id and not task_id:
-                return _tool_response(req_id, {"status": "error", "message": "Either scope_id or task_id is required"}, True)
-            if scope_id and task_id:
-                return _tool_response(req_id, {"status": "error", "message": "scope_id and task_id cannot be specified together"}, True)
+            target_count = sum(1 for v in (scope_id, scope_ids, group_id, task_id) if v)
+            if target_count == 0:
+                return _tool_response(req_id, {"status": "error", "message": "One of scope_id, scope_ids, group_id, or task_id is required"}, True)
+            if target_count > 1:
+                return _tool_response(req_id, {"status": "error", "message": "scope_id, scope_ids, group_id, and task_id cannot be specified together"}, True)
             payload = {}
             if scope_id:
                 payload["scope_id"] = scope_id
+            if scope_ids:
+                payload["scope_ids"] = scope_ids
+            if group_id:
+                payload["group_id"] = group_id
             if task_id:
                 payload["task_id"] = task_id
             if args.get("top_n") is not None:

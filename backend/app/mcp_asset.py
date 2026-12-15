@@ -17,6 +17,12 @@ from urllib.parse import urlparse
 
 from app import utils
 from app.utils import get_logger
+from app.helpers.asset_scope_filter import (
+    ScopeFilterError,
+    UNASSIGNED_GROUP_ID,
+    enrich_items_with_scope_meta,
+    resolve_asset_scope_filter,
+)
 
 logger = get_logger()
 
@@ -1031,7 +1037,7 @@ MCP_SEARCH_ASSET_TYPES = (
 
 TOOL_SEARCH_ASSETS = {
     "name": "search_assets",
-    "description": "按关键字、结构化条件、任务 ID 或资产组 ID 分页检索 ARL 10 类资产与情报记录（site/domain/ip/vuln[含Nuclei]/service/fileleak/wih/url/cert/npoc_service），返回精简条目、本页条数（total/returned）与精确匹配总数（total_matched）。",
+    "description": "按关键字、结构化条件、任务 ID、资产组 ID（单个或多个）或集团 ID 分页检索 ARL 10 类资产与情报记录（site/domain/ip/vuln[含Nuclei]/service/fileleak/wih/url/cert/npoc_service），返回精简条目、本页条数（total/returned）与精确匹配总数（total_matched）。",
     "inputSchema": {
         "type": "object",
         "properties": {
@@ -1047,11 +1053,19 @@ TOOL_SEARCH_ASSETS = {
             },
             "task_id": {
                 "type": "string",
-                "description": "可选。24 位扫描任务 ID；传入时限定检索该任务产出的对应集合（与 scope_id 互斥）"
+                "description": "可选。24 位扫描任务 ID；传入时限定检索该任务产出的对应集合（与 scope_id / scope_ids / group_id 互斥）"
             },
             "scope_id": {
                 "type": "string",
-                "description": "可选。24 位资产组 ID；传入时自动切换检索对应资产组集合 asset_*（与 task_id 互斥）"
+                "description": "可选。单个 24 位资产组 ID；传入时自动切换检索对应资产组集合 asset_*（与 task_id / scope_ids / group_id 互斥）"
+            },
+            "scope_ids": {
+                "type": "string",
+                "description": "可选。多个 24 位资产组 ID，逗号分隔（最多 100 个）；传入时联合检索所选资产组的 asset_* 集合（与 task_id / scope_id / group_id 互斥）"
+            },
+            "group_id": {
+                "type": "string",
+                "description": "可选。24 位集团 ID（或 'unassigned' 表示未归属集团）；传入时展开该集团下属资产组并检索对应 asset_* 集合（与 task_id / scope_id / scope_ids 互斥）"
             },
             "finger": {
                 "type": "string",
@@ -1206,17 +1220,25 @@ TOOL_LIST_POLICIES = {
 
 TOOL_GET_ATTACK_SURFACE_SUMMARY = {
     "name": "get_attack_surface_summary",
-    "description": "一跳获取指定资产组（scope_id）或扫描任务（task_id）的攻击面全局鸟瞰：全维度资产计数、Top Web 指纹分布（stat_finger）、Top 非标端口与网络服务分布、JS 情报（WIH）敏感类别计数、Top C 段（cip）、弱口令服务协议分布及漏洞摘要。",
+    "description": "一跳获取指定资产组（scope_id / scope_ids）、集团（group_id）或扫描任务（task_id）的攻击面全局鸟瞰：全维度资产计数、Top Web 指纹分布（stat_finger）、Top 非标端口与网络服务分布、JS 情报（WIH）敏感类别计数、Top C 段（cip）、弱口令服务协议分布及漏洞摘要。",
     "inputSchema": {
         "type": "object",
         "properties": {
             "scope_id": {
                 "type": "string",
-                "description": "可选。24 位资产组 ID（与 task_id 二选一且互斥）"
+                "description": "可选。单个 24 位资产组 ID（与 scope_ids / group_id / task_id 互斥）"
+            },
+            "scope_ids": {
+                "type": "string",
+                "description": "可选。多个 24 位资产组 ID，逗号分隔（最多 100 个；与 scope_id / group_id / task_id 互斥）"
+            },
+            "group_id": {
+                "type": "string",
+                "description": "可选。24 位集团 ID（或 'unassigned' 表示未归属集团；与 scope_id / scope_ids / task_id 互斥）"
             },
             "task_id": {
                 "type": "string",
-                "description": "可选。24 位扫描任务 ID（与 scope_id 二选一且互斥）"
+                "description": "可选。24 位扫描任务 ID（与 scope_id / scope_ids / group_id 互斥）"
             },
             "top_n": {
                 "type": "integer",
@@ -1749,11 +1771,14 @@ def search_mcp_assets(
     port=None,
     service_name: str = "",
     record_type: str = "",
+    scope_ids=None,
+    group_id: str = "",
 ):
-    """按关键词、结构化条件、任务 ID 或资产组 ID 跨 10 类资产集合受限分页检索，供 Streamable HTTP / SSE / REST 通道共用"""
+    """按关键词、结构化条件、任务 ID、资产组 ID（单/多选）或集团 ID 跨 10 类资产集合受限分页检索，供 Streamable HTTP / SSE / REST 通道共用"""
     raw_query = str(query or "").strip()
     tid = str(task_id or "").strip()
     sid = str(scope_id or "").strip()
+    gid = str(group_id or "").strip()
     finger_kw = str(finger or "").strip()
     service_kw = str(service_name or "").strip()
     record_type_kw = str(record_type or "").strip()
@@ -1772,17 +1797,27 @@ def search_mcp_assets(
     if port_err:
         return {"status": "error", "message": port_err}, True
 
-    if not any((raw_query, tid, sid, finger_kw, parsed_status_code is not None, parsed_port is not None, service_kw, record_type_kw)):
+    try:
+        resolved_scope = resolve_asset_scope_filter(
+            scope_id=sid,
+            scope_ids=scope_ids,
+            group_id=gid,
+            task_id=tid,
+            strict_single_scope_id=True,
+            allow_task_id=False,
+            db_getter=utils.conn_db,
+        )
+    except ScopeFilterError as e:
+        return {"status": "error", "message": str(e)}, True
+
+    has_scope_filter = resolved_scope["has_scope_filter"]
+    if not any((raw_query, tid, has_scope_filter, finger_kw, parsed_status_code is not None, parsed_port is not None, service_kw, record_type_kw)):
         return {
             "status": "error",
-            "message": "At least one filter (query, task_id, scope_id, finger, status_code, port, service_name, or record_type) is required",
+            "message": "At least one filter (query, task_id, scope_id, scope_ids, group_id, finger, status_code, port, service_name, or record_type) is required",
         }, True
-    if tid and sid:
-        return {"status": "error", "message": "task_id and scope_id cannot be specified together"}, True
     if tid and (len(tid) != 24 or not ObjectId.is_valid(tid)):
         return {"status": "error", "message": "Invalid 24-character task_id"}, True
-    if sid and (len(sid) != 24 or not ObjectId.is_valid(sid)):
-        return {"status": "error", "message": "Invalid 24-character scope_id"}, True
 
     if isinstance(limit, bool):
         return {"status": "error", "message": "Invalid integer parameter: limit"}, True
@@ -1807,11 +1842,33 @@ def search_mcp_assets(
     bounded_page = min(max_page, max(1, parsed_page))
     skip = (bounded_page - 1) * bounded_limit
 
+    use_asset_coll = has_scope_filter
+    is_multi_scope = resolved_scope["filter_kind"] in ("scope_ids", "group_id")
+
+    if resolved_scope["is_empty"]:
+        db_coll_label = "asset_vuln+asset_nuclei_result" if coll_name == "vuln" else f"asset_{coll_name}"
+        empty_payload = {
+            "items": [],
+            "total": 0,
+            "returned": 0,
+            "total_matched": 0,
+            "type": coll_name,
+            "page": bounded_page,
+            "limit": bounded_limit,
+            "max_search_limit": effective_max,
+            "has_more": False,
+            "truncated": False,
+            "collection": db_coll_label,
+            "group_id": resolved_scope["group_id"],
+            "scope_ids": [],
+        }
+        return empty_payload, False
+
     clauses = []
     if tid:
         clauses.append({"task_id": tid})
-    if sid:
-        clauses.append({"scope_id": sid})
+    if use_asset_coll:
+        clauses.append({"scope_id": resolved_scope["mongo_condition"]})
 
     query_port_int = None
     if raw_query.isascii() and raw_query.isdigit():
@@ -1836,9 +1893,9 @@ def search_mcp_assets(
             finger_clause = {"finger.name": {"$regex": re.escape(finger_kw), "$options": "i"}}
             # 优先借助体量极小的 stat_finger / asset_stat_finger 将大小写不敏感指纹名反解为精确键集合，
             # 命中 (scope_id, finger.name, status) 复合多键索引，规避万级站点全表正则扫描。
-            if sid or tid:
-                stat_coll_name = "asset_stat_finger" if sid else "stat_finger"
-                stat_scope = {"scope_id": sid} if sid else {"task_id": tid}
+            if use_asset_coll or tid:
+                stat_coll_name = "asset_stat_finger" if use_asset_coll else "stat_finger"
+                stat_scope = {"scope_id": resolved_scope["mongo_condition"]} if use_asset_coll else {"task_id": tid}
                 try:
                     stat_rows = list(
                         utils.conn_db(stat_coll_name)
@@ -2043,12 +2100,12 @@ def search_mcp_assets(
     else:
         filter_cond = {}
 
-    scoped_flag = bool(tid or sid)
+    scoped_flag = bool(tid or (sid and not is_multi_scope))
     items = []
 
     if coll_name == "vuln":
-        poc_coll_name = "asset_vuln" if sid else "vuln"
-        nuc_coll_name = "asset_nuclei_result" if sid else "nuclei_result"
+        poc_coll_name = "asset_vuln" if use_asset_coll else "vuln"
+        nuc_coll_name = "asset_nuclei_result" if use_asset_coll else "nuclei_result"
         db_coll_label = f"{poc_coll_name}+{nuc_coll_name}"
         poc_coll = utils.conn_db(poc_coll_name)
         nuc_coll = utils.conn_db(nuc_coll_name)
@@ -2098,7 +2155,7 @@ def search_mcp_assets(
                     items.append(cleaned)
             total_matched = len(combined) if not has_more else (skip + len(items) + 1)
     else:
-        db_coll_label = f"asset_{coll_name}" if sid else coll_name
+        db_coll_label = f"asset_{coll_name}" if use_asset_coll else coll_name
         proj = None
         if coll_name == "site":
             proj = {
@@ -2151,6 +2208,9 @@ def search_mcp_assets(
         else:
             total_matched = (skip + len(items)) if not has_more else (skip + len(items) + 1)
 
+    if is_multi_scope and items:
+        enrich_items_with_scope_meta(items, db_getter=utils.conn_db)
+
     raw_has_more = bool(has_more)
     can_advance_page = raw_has_more and bounded_page < max_page
     payload = {
@@ -2168,8 +2228,15 @@ def search_mcp_assets(
     if tid:
         payload["task_id"] = tid
         payload["collection"] = db_coll_label
-    elif sid:
+    elif resolved_scope["filter_kind"] == "scope_id":
         payload["scope_id"] = sid
+        payload["collection"] = db_coll_label
+    elif resolved_scope["filter_kind"] == "scope_ids":
+        payload["scope_ids"] = resolved_scope["scope_ids"]
+        payload["collection"] = db_coll_label
+    elif resolved_scope["filter_kind"] == "group_id":
+        payload["group_id"] = resolved_scope["group_id"]
+        payload["scope_ids"] = resolved_scope["scope_ids"]
         payload["collection"] = db_coll_label
     return payload, False
 
@@ -2366,16 +2433,34 @@ def _safe_aggregate(coll, pipeline: list) -> list:
         return []
 
 
-def get_mcp_attack_surface_summary(scope_id: str = "", task_id: str = "", top_n: int = 15):
-    """一跳获取指定资产组或扫描任务的攻击面全维度鸟瞰，供 Agent 先定位高价值切入面再精准下钻。"""
+def get_mcp_attack_surface_summary(
+    scope_id: str = "",
+    task_id: str = "",
+    top_n: int = 15,
+    scope_ids=None,
+    group_id: str = "",
+):
+    """一跳获取指定资产组（单/多选）、集团或扫描任务的攻击面全维度鸟瞰，供 Agent 先定位高价值切入面再精准下钻。"""
     sid = str(scope_id or "").strip()
     tid = str(task_id or "").strip()
-    if not sid and not tid:
-        return {"status": "error", "message": "Either scope_id or task_id is required"}, True
-    if sid and tid:
-        return {"status": "error", "message": "scope_id and task_id cannot be specified together"}, True
-    if sid and (len(sid) != 24 or not ObjectId.is_valid(sid)):
-        return {"status": "error", "message": "Invalid 24-character scope_id"}, True
+    gid = str(group_id or "").strip()
+
+    try:
+        resolved_scope = resolve_asset_scope_filter(
+            scope_id=sid,
+            scope_ids=scope_ids,
+            group_id=gid,
+            task_id=tid,
+            strict_single_scope_id=True,
+            allow_task_id=False,
+            db_getter=utils.conn_db,
+        )
+    except ScopeFilterError as e:
+        return {"status": "error", "message": str(e)}, True
+
+    has_scope_filter = resolved_scope["has_scope_filter"]
+    if not has_scope_filter and not tid:
+        return {"status": "error", "message": "One of scope_id, scope_ids, group_id, or task_id is required"}, True
     if tid and (len(tid) != 24 or not ObjectId.is_valid(tid)):
         return {"status": "error", "message": "Invalid 24-character task_id"}, True
 
@@ -2384,19 +2469,30 @@ def get_mcp_attack_surface_summary(scope_id: str = "", task_id: str = "", top_n:
         return {"status": "error", "message": top_err}, True
     effective_top_n = parsed_top_n if parsed_top_n is not None else 15
 
-    # 短期内存缓存（按底层集合实例 + 目标 ID + top_n 键控，既兼容多测试隔离，又避免并发 Worker 重复 21 次聚合）
+    filter_kind = resolved_scope["filter_kind"] or "task"
+    is_multi_scope = filter_kind in ("scope_ids", "group_id")
+
+    # 短期内存缓存（按底层集合实例 + 目标 ID + top_n 键控，既兼容多测试隔离，又避免并发 Worker 重复聚合）
     cache_ttl = _get_summary_cache_ttl()
     cache_key = None
     if cache_ttl > 0:
-        anchor_coll = utils.conn_db("asset_scope" if sid else "task")
-        cache_key = (id(anchor_coll), "scope" if sid else "task", sid or tid, effective_top_n)
+        anchor_coll = utils.conn_db("asset_scope" if has_scope_filter else "task")
+        if filter_kind == "scope_id":
+            key_target = sid
+        elif filter_kind == "scope_ids":
+            key_target = tuple(sorted(resolved_scope["scope_ids"]))
+        elif filter_kind == "group_id":
+            key_target = (resolved_scope["group_id"], tuple(sorted(resolved_scope["scope_ids"])))
+        else:
+            key_target = tid
+        cache_key = (id(anchor_coll), filter_kind, key_target, effective_top_n)
         now_mono = time.monotonic()
         with _SUMMARY_CACHE_LOCK:
             cached_entry = _SUMMARY_CACHE.get(cache_key)
             if cached_entry and (now_mono - cached_entry[0]) < cache_ttl:
                 return copy.deepcopy(cached_entry[1]), False
 
-    if sid:
+    if filter_kind == "scope_id":
         scope_doc = utils.conn_db("asset_scope").find_one({"_id": ObjectId(sid)})
         if not scope_doc:
             return {"status": "not_found", "message": f"Asset group {sid} not found"}, False
@@ -2427,6 +2523,61 @@ def get_mcp_attack_surface_summary(scope_id: str = "", task_id: str = "", top_n:
         })
         match_filter = {"scope_id": sid}
         coll_prefix = "asset_"
+    elif filter_kind == "scope_ids":
+        target_sids = resolved_scope["scope_ids"]
+        scope_docs = list(
+            utils.conn_db("asset_scope").find(
+                {"_id": {"$in": [ObjectId(s) for s in target_sids]}},
+                {"name": 1, "group_id": 1, "group_name": 1},
+            )
+        )
+        if not scope_docs:
+            return {"status": "not_found", "message": "None of the specified asset groups were found"}, False
+        target_info = _clean_empty({
+            "mode": "asset_groups",
+            "scope_ids": target_sids,
+            "scope_count": len(scope_docs),
+            "scope_names": [d.get("name", "") for d in scope_docs[:20] if d.get("name")],
+        })
+        match_filter = {"scope_id": resolved_scope["mongo_condition"]}
+        coll_prefix = "asset_"
+    elif filter_kind == "group_id":
+        target_gid = resolved_scope["group_id"]
+        if target_gid == UNASSIGNED_GROUP_ID:
+            group_name = "未分组"
+        else:
+            group_doc = utils.conn_db("asset_group").find_one({"_id": ObjectId(target_gid)}, {"name": 1})
+            if not group_doc:
+                return {"status": "not_found", "message": f"Organization group {target_gid} not found"}, False
+            group_name = group_doc.get("name", "")
+        target_sids = resolved_scope["scope_ids"]
+        target_info = _clean_empty({
+            "mode": "organization_group",
+            "group_id": target_gid,
+            "name": group_name,
+            "scope_count": len(target_sids),
+            "scope_ids": target_sids[:50],
+        })
+        if resolved_scope["is_empty"]:
+            empty_counts = {key: 0 for key, _ in ASSET_GROUP_COUNT_COLLECTIONS}
+            return {
+                "status": "success",
+                "target": target_info,
+                "top_n": effective_top_n,
+                "asset_counts": empty_counts,
+                "top_fingerprints": [],
+                "top_non_web_ports": [],
+                "top_services": [],
+                "wih_breakdown": [],
+                "wih_sensitive": [],
+                "top_c_segments": [],
+                "npoc_service_protocols": [],
+                "site_status_breakdown": [],
+                "fileleak_status_breakdown": [],
+                "vuln_highlights": [],
+            }, False
+        match_filter = {"scope_id": resolved_scope["mongo_condition"]}
+        coll_prefix = "asset_"
     else:
         task_doc = utils.conn_db("task").find_one({"_id": ObjectId(tid)})
         if not task_doc:
@@ -2448,11 +2599,19 @@ def get_mcp_attack_surface_summary(scope_id: str = "", task_id: str = "", top_n:
     def _cname(base: str) -> str:
         return f"{coll_prefix}{base}"
 
+    def _count_dim(key: str) -> int:
+        coll_obj = utils.conn_db(_cname(key))
+        if is_multi_scope and key == "stat_finger":
+            agg = _safe_aggregate(coll_obj, [{"$match": match_filter}, {"$group": {"_id": "$name"}}])
+            if agg:
+                return len(agg)
+        return int(_safe_count(coll_obj, match_filter, 0) or 0)
+
     # 1. 全维度资产精确计数（有界 4 并发执行，收敛 13 次计数串行 RTT）
     asset_counts = {}
     with ThreadPoolExecutor(max_workers=4, thread_name_prefix="mcp-sum-cnt") as pool:
         count_futures = {
-            pool.submit(_safe_count, utils.conn_db(_cname(key)), match_filter, 0): key
+            pool.submit(_count_dim, key): key
             for key, _ in ASSET_GROUP_COUNT_COLLECTIONS
         }
         for fut in as_completed(count_futures):
@@ -2466,16 +2625,32 @@ def get_mcp_attack_surface_summary(scope_id: str = "", task_id: str = "", top_n:
     def _load_top_fingerprints():
         result = []
         if asset_counts["stat_finger"] > 0:
-            sf_rows = list(
-                utils.conn_db(_cname("stat_finger"))
-                .find(match_filter, {"name": 1, "cnt": 1})
-                .sort([("cnt", -1), ("_id", 1)])
-                .limit(effective_top_n)
-            )
-            for doc in sf_rows:
-                name = str(doc.get("name") or "").strip()
-                if name:
-                    result.append({"name": name, "count": int(doc.get("cnt", 0) or 0)})
+            sf_coll = utils.conn_db(_cname("stat_finger"))
+            if is_multi_scope:
+                agg_rows = _safe_aggregate(
+                    sf_coll,
+                    [
+                        {"$match": match_filter},
+                        {"$group": {"_id": "$name", "cnt": {"$sum": "$cnt"}}},
+                        {"$sort": {"cnt": -1, "_id": 1}},
+                        {"$limit": effective_top_n},
+                    ],
+                )
+                for row in agg_rows:
+                    name = str(row.get("_id") or "").strip()
+                    if name:
+                        result.append({"name": name, "count": int(row.get("cnt", 0) or 0)})
+            if not result:
+                sf_rows = list(
+                    sf_coll
+                    .find(match_filter, {"name": 1, "cnt": 1})
+                    .sort([("cnt", -1), ("_id", 1)])
+                    .limit(effective_top_n)
+                )
+                for doc in sf_rows:
+                    name = str(doc.get("name") or "").strip()
+                    if name:
+                        result.append({"name": name, "count": int(doc.get("cnt", 0) or 0)})
         elif asset_counts["site"] > 0:
             sf_agg = _safe_aggregate(
                 utils.conn_db(_cname("site")),
@@ -2604,19 +2779,44 @@ def get_mcp_attack_surface_summary(scope_id: str = "", task_id: str = "", top_n:
 
         c_segs = []
         if asset_counts["cip"] > 0:
-            cip_rows = list(
-                utils.conn_db(_cname("cip"))
-                .find(match_filter, {"cidr_ip": 1, "ip_count": 1, "domain_count": 1})
-                .sort([("ip_count", -1), ("_id", 1)])
-                .limit(effective_top_n)
-            )
-            for doc in cip_rows:
-                if doc.get("cidr_ip"):
-                    c_segs.append({
-                        "cidr_ip": doc.get("cidr_ip"),
-                        "ip_count": int(doc.get("ip_count", 0) or 0),
-                        "domain_count": int(doc.get("domain_count", 0) or 0),
-                    })
+            cip_coll = utils.conn_db(_cname("cip"))
+            if is_multi_scope:
+                cip_agg = _safe_aggregate(
+                    cip_coll,
+                    [
+                        {"$match": match_filter},
+                        {
+                            "$group": {
+                                "_id": "$cidr_ip",
+                                "ip_count": {"$sum": {"$ifNull": ["$ip_count", 0]}},
+                                "domain_count": {"$sum": {"$ifNull": ["$domain_count", 0]}},
+                            }
+                        },
+                        {"$sort": {"ip_count": -1, "_id": 1}},
+                        {"$limit": effective_top_n},
+                    ],
+                )
+                for row in cip_agg:
+                    if row.get("_id"):
+                        c_segs.append({
+                            "cidr_ip": row["_id"],
+                            "ip_count": int(row.get("ip_count", 0) or 0),
+                            "domain_count": int(row.get("domain_count", 0) or 0),
+                        })
+            if not c_segs:
+                cip_rows = list(
+                    cip_coll
+                    .find(match_filter, {"cidr_ip": 1, "ip_count": 1, "domain_count": 1})
+                    .sort([("ip_count", -1), ("_id", 1)])
+                    .limit(effective_top_n)
+                )
+                for doc in cip_rows:
+                    if doc.get("cidr_ip"):
+                        c_segs.append({
+                            "cidr_ip": doc.get("cidr_ip"),
+                            "ip_count": int(doc.get("ip_count", 0) or 0),
+                            "domain_count": int(doc.get("domain_count", 0) or 0),
+                        })
 
         npoc_protos = []
         if asset_counts["npoc_service"] > 0:
@@ -2664,17 +2864,20 @@ def get_mcp_attack_surface_summary(scope_id: str = "", task_id: str = "", top_n:
 
         v_hl = []
         vuln_cap = min(effective_top_n, 20)
+        hl_scoped = not is_multi_scope
         if asset_counts["vuln"] > 0:
             for doc in utils.conn_db(_cname("vuln")).find(match_filter).sort("_id", -1).limit(vuln_cap):
-                item = _compact_search_item("vuln", doc, scoped=True, source_tag="poc")
+                item = _compact_search_item("vuln", doc, scoped=hl_scoped, source_tag="poc")
                 if item:
                     v_hl.append(item)
         if len(v_hl) < vuln_cap and asset_counts["nuclei_result"] > 0:
             rem = vuln_cap - len(v_hl)
             for doc in utils.conn_db(_cname("nuclei_result")).find(match_filter).sort("_id", -1).limit(rem):
-                item = _compact_search_item("vuln", doc, scoped=True, source_tag="nuclei")
+                item = _compact_search_item("vuln", doc, scoped=hl_scoped, source_tag="nuclei")
                 if item:
                     v_hl.append(item)
+        if is_multi_scope and v_hl:
+            enrich_items_with_scope_meta(v_hl, db_getter=utils.conn_db)
         return site_st, fl_st, v_hl
 
     with ThreadPoolExecutor(max_workers=4, thread_name_prefix="mcp-sum-agg") as pool:

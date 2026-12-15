@@ -261,6 +261,8 @@ class MCPServer:
             or cls._opt_str(safe_args, "query")
             or cls._opt_str(safe_args, "task_id")
             or cls._opt_str(safe_args, "scope_id")
+            or cls._opt_str(safe_args, "group_id")
+            or (",".join(str(x).strip() for x in safe_args.get("scope_ids") if str(x).strip()) if isinstance(safe_args.get("scope_ids"), list) else cls._opt_str(safe_args, "scope_ids"))
             or cls._opt_str(safe_args, "keyword")
             or cls._opt_str(safe_args, "finger")
             or cls._opt_str(safe_args, "service_name")
@@ -454,6 +456,8 @@ class MCPServer:
                     args.get("port"),
                     self._opt_str(args, "service_name"),
                     self._opt_str(args, "record_type"),
+                    args.get("scope_ids"),
+                    self._opt_str(args, "group_id"),
                 )
                 return result, is_err
 
@@ -496,6 +500,8 @@ class MCPServer:
                     self._opt_str(args, "scope_id"),
                     self._opt_str(args, "task_id"),
                     args.get("top_n", 15),
+                    args.get("scope_ids"),
+                    self._opt_str(args, "group_id"),
                 )
                 return result, is_err
 

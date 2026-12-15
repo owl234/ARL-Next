@@ -1964,5 +1964,7 @@ export default {
   "nucleiSummaryCustomAllOnly": "仅自建模板 (全部已启用)",
   "nucleiSummaryCustomSelectedOnly": "仅自建模板 (指定 {count} 条)",
   "nucleiSummaryCustomTagsOnly": "仅自建模板 (标签 {count} 个)",
-  "templateDisabledTag": "已禁用"
+  "templateDisabledTag": "已禁用",
+  "mcpPlaygroundScopeIdsLabel": "多资产组 ID (scope_ids)",
+  "mcpPlaygroundGroupIdLabel": "集团 ID (group_id)"
 };

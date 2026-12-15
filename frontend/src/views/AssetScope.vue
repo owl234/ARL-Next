@@ -286,6 +286,16 @@
                 </a-tag>
               </a-popover>
 
+              <!-- 跨资产组快捷检索入口（选中具体集团或未分组时呈现） -->
+              <a-button
+                v-if="activeGroupId !== 'all'"
+                class="header-action-btn"
+                @click="goToGroupAssetSearch"
+              >
+                <SearchOutlined />
+                {{ activeGroupId === 'unassigned' ? assetText('assets.searchAssetsInUngrouped') : assetText('assets.searchAssetsInThisOrgGroup') }}
+              </a-button>
+
               <!-- 集团上下文管理操作下拉 (当选中具体集团时呈现) -->
               <a-dropdown v-if="!['all', 'unassigned'].includes(activeGroupId)" :getPopupContainer="getBodyContainer">
                 <template #overlay>
@@ -2022,6 +2032,17 @@ const fetchGroups = async () => {
       });
     }
   } catch (err) {}
+};
+
+const goToGroupAssetSearch = () => {
+  if (!activeGroupId.value || activeGroupId.value === 'all') return;
+  router.push({
+    path: '/asset-search',
+    query: {
+      scope_mode: 'group',
+      group_id: activeGroupId.value,
+    },
+  });
 };
 
 // handle group switch with confirmation guard

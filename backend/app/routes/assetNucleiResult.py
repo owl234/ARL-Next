@@ -1,6 +1,7 @@
 from flask_restx import fields, Namespace
 from app.utils import get_logger, auth
 from . import base_query_fields, ARLResource, get_arl_parser
+from app.helpers.asset_scope_filter import ASSET_SCOPE_EXTRA_SEARCH_FIELDS
 from app.modules import ErrorMsg
 from app import utils
 
@@ -24,6 +25,7 @@ base_search_fields = {
     "update_date__dlt": fields.String(description="更新时间小于等于"),
     "scope_id": fields.String(description="资产范围ID")
 }
+base_search_fields.update(ASSET_SCOPE_EXTRA_SEARCH_FIELDS)
 
 base_search_fields.update(base_query_fields)
 
@@ -48,6 +50,7 @@ def _apply_template_source_query(resource, args):
 
 @ns.route('/')
 class ARLAssetNucleiResult(ARLResource):
+    asset_scope_filter_enabled = True
     parser = get_arl_parser(base_search_fields, location='args')
 
     def build_db_query(self, args):
@@ -66,6 +69,7 @@ class ARLAssetNucleiResult(ARLResource):
 
 @ns.route('/export/')
 class ARLAssetNucleiResultExport(ARLResource):
+    asset_scope_filter_enabled = True
     parser = get_arl_parser(base_search_fields, location='args')
 
     def build_db_query(self, args):

@@ -9,6 +9,12 @@ import time
 
 from app.utils import conn_db as conn
 from app.utils.wih_export import format_wih_export
+from app.helpers.asset_scope_filter import (
+    ASSET_SCOPE_EXTRA_SEARCH_FIELDS,
+    ScopeFilterError,
+    enrich_items_with_scope_meta,
+    resolve_asset_scope_filter,
+)
 
 # 定义通用的api契约
 base_query_fields = {
@@ -27,6 +33,9 @@ EQUAL_FIELDS = [
 
 
 class ARLResource(Resource):
+    # 资产组 13 张 asset_* 路由开启后，自动支持 scope_ids / group_id 解析与 scope_name 批量补齐
+    asset_scope_filter_enabled = False
+
     # 字段查询映射配置，子类可覆盖以实现特定字段的转换
     query_field_map = {
         "finger": "finger.name",
@@ -133,9 +142,23 @@ class ARLResource(Resource):
         """
         query_args = {} # 准备一个空字典,用来装翻译后的结果
 
+        use_asset_scope_filter = bool(getattr(self, "asset_scope_filter_enabled", False))
+        if use_asset_scope_filter:
+            resolved_scope = resolve_asset_scope_filter(
+                scope_id=args.get("scope_id"),
+                scope_ids=args.get("scope_ids"),
+                group_id=args.get("group_id"),
+                db_getter=conn,
+            )
+            if resolved_scope["has_scope_filter"]:
+                query_args["scope_id"] = resolved_scope["mongo_condition"]
+
         for key in args: # 遍历前端传来的每一个参数名
             # 1.忽略基础分页字段(page,size,order 不需要放进数据库查询条件里)
             if key in base_query_fields:
+                continue
+
+            if use_asset_scope_filter and key in ("scope_id", "scope_ids", "group_id"):
                 continue
 
             # 2. 特殊处理 MongoDB 的主键 _id:必须把字符串转换成专属的 ObjectID 类型
@@ -247,17 +270,19 @@ class ARLResource(Resource):
             # __gt 代表数字大于 (greater than)
             elif key.endswith("__gt") and isinstance(args[key], int):
                 real_key = key.split('__gt')[0]
-                raw_value = {
-                    "$gt": args[key]
-                }
+                raw_value = query_args.get(real_key)
+                if not isinstance(raw_value, dict):
+                    raw_value = {}
+                raw_value["$gt"] = args[key]
                 query_args[real_key] = raw_value
 
             # __lt 代表数字小于 (less than)
             elif key.endswith("__lt") and isinstance(args[key], int):
                 real_key = key.split('__lt')[0]
-                raw_value = {
-                    "$lt": args[key]
-                }
+                raw_value = query_args.get(real_key)
+                if not isinstance(raw_value, dict):
+                    raw_value = {}
+                raw_value["$lt"] = args[key]
                 query_args[real_key] = raw_value
 
             # 5. 特殊语义识别：CDN 状态与厂商智能映射
@@ -353,6 +378,9 @@ class ARLResource(Resource):
             # 把这行处理干净的数据，放进我们准备好的合格列表里
             items.append(item)
 
+        if getattr(self, "asset_scope_filter_enabled", False):
+            enrich_items_with_scope_meta(items, db_getter=conn)
+
         # 把所有合格的数据一次性发走
         return items
 
@@ -372,7 +400,10 @@ class ARLResource(Resource):
         orderby_list = default_field.get('order', [("_id", -1)])    # 按什么排序（默认按 _id 倒序，即最新的排前面）
 
         # 2. 让“翻译官”把剩下的 args 翻译成 MongoDB 查询语句
-        query = self.build_db_query(args)
+        try:
+            query = self.build_db_query(args)
+        except ScopeFilterError as e:
+            return {"code": 400, "message": str(e)}, 400
 
         # 强制拦截过滤: 如果是监控子任务，默认只显示增量 (new/update)
         if collection and collection.startswith("asset_") and "task_id" in query:
@@ -512,7 +543,10 @@ class ARLResource(Resource):
         SSL证书专有导出逻辑: 导出标准结构化 JSON 格式，保留完整证书画像元数据。
         突破原有分页 10 条的截断限制，支持最多 50,000 条安全上限。
         """
-        query = self._build_export_query(args, _type)
+        try:
+            query = self._build_export_query(args, _type)
+        except ScopeFilterError as e:
+            return {"code": 400, "message": str(e)}, 400
 
         # 游标查询，排除 Mongo 内部 _id，避免分页截断与内存暴涨
         cursor = conn(_type).find(query, {"_id": 0}).sort([("_id", -1)]).limit(50000)
@@ -573,7 +607,10 @@ class ARLResource(Resource):
             "asset_npoc_service": "target",
         }
 
-        query = self._build_export_query(args, _type)
+        try:
+            query = self._build_export_query(args, _type)
+        except ScopeFilterError as e:
+            return {"code": 400, "message": str(e)}, 400
         items_set = set()
         filed_name = _type_map_field_name.get(_type, "")
         self._extract_items_to_set(_type, query, filed_name, items_set, export_mode="single")
@@ -589,7 +626,10 @@ class ARLResource(Resource):
         :param field: 要导出的具体字段名，比如 "email", "domain"
         :return: 返回一个可下载的文件流
         """
-        query = self._build_export_query(args, collection)
+        try:
+            query = self._build_export_query(args, collection)
+        except ScopeFilterError as e:
+            return {"code": 400, "message": str(e)}, 400
         items_set = set()
         if field:
             cursor = conn(collection).find(query, {field: 1, "_id": 0})

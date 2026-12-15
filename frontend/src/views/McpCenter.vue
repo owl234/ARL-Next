@@ -615,6 +615,16 @@
                         <a-input v-model:value="playgroundForm.scope_id" allow-clear placeholder="24-hex scope_id" />
                       </a-form-item>
                     </a-col>
+                    <a-col :xs="24" :sm="12">
+                      <a-form-item :label="pageText('pages.mcpPlaygroundScopeIdsLabel')" style="margin-bottom: 10px;">
+                        <a-input v-model:value="playgroundForm.scope_ids" allow-clear placeholder="24-hex,24-hex" />
+                      </a-form-item>
+                    </a-col>
+                    <a-col :xs="24" :sm="12">
+                      <a-form-item :label="pageText('pages.mcpPlaygroundGroupIdLabel')" style="margin-bottom: 10px;">
+                        <a-input v-model:value="playgroundForm.group_id" allow-clear placeholder="24-hex / unassigned" />
+                      </a-form-item>
+                    </a-col>
                     <a-col v-if="playgroundForm.asset_type === 'site'" :xs="12" :sm="6">
                       <a-form-item label="finger" style="margin-bottom: 10px;">
                         <a-input v-model:value="playgroundForm.finger" allow-clear placeholder="Tengine / Spring" />
@@ -655,6 +665,16 @@
                     <a-col :xs="24" :sm="10">
                       <a-form-item :label="pageText('pages.mcpPlaygroundTaskIdLabel')" style="margin-bottom: 10px;">
                         <a-input v-model:value="playgroundForm.task_id" allow-clear placeholder="24-hex task_id" />
+                      </a-form-item>
+                    </a-col>
+                    <a-col :xs="24" :sm="12">
+                      <a-form-item :label="pageText('pages.mcpPlaygroundScopeIdsLabel')" style="margin-bottom: 10px;">
+                        <a-input v-model:value="playgroundForm.scope_ids" allow-clear placeholder="24-hex,24-hex" />
+                      </a-form-item>
+                    </a-col>
+                    <a-col :xs="24" :sm="12">
+                      <a-form-item :label="pageText('pages.mcpPlaygroundGroupIdLabel')" style="margin-bottom: 10px;">
+                        <a-input v-model:value="playgroundForm.group_id" allow-clear placeholder="24-hex / unassigned" />
                       </a-form-item>
                     </a-col>
                   </template>
@@ -1543,6 +1563,8 @@ const playgroundForm = reactive({
   target: '',
   task_id: '',
   scope_id: '',
+  scope_ids: '',
+  group_id: '',
   category: 'all',
   asset_type: 'site',
   task_status: 'all',
@@ -2240,6 +2262,8 @@ const runPlaygroundTest = async () => {
   const targetVal = playgroundForm.target.trim();
   const taskIdVal = playgroundForm.task_id.trim();
   const scopeIdVal = playgroundForm.scope_id.trim();
+  const scopeIdsVal = playgroundForm.scope_ids.trim();
+  const groupIdVal = playgroundForm.group_id.trim();
   const fingerVal = playgroundForm.finger.trim();
   const serviceNameVal = playgroundForm.service_name.trim();
   const recordTypeVal = playgroundForm.record_type.trim();
@@ -2247,9 +2271,9 @@ const runPlaygroundTest = async () => {
   const hasPort = playgroundForm.port !== null && playgroundForm.port !== '' && playgroundForm.port !== undefined;
   const isDiscoveryTool = ['list_tasks', 'list_asset_groups', 'list_policies', 'list_enterprises'].includes(playgroundForm.tool);
   const searchHasFilter = playgroundForm.tool === 'search_assets' && Boolean(
-    targetVal || taskIdVal || scopeIdVal || fingerVal || serviceNameVal || recordTypeVal || hasStatusCode || hasPort
+    targetVal || taskIdVal || scopeIdVal || scopeIdsVal || groupIdVal || fingerVal || serviceNameVal || recordTypeVal || hasStatusCode || hasPort
   );
-  const summaryHasFilter = playgroundForm.tool === 'get_attack_surface_summary' && Boolean(scopeIdVal || taskIdVal || targetVal);
+  const summaryHasFilter = playgroundForm.tool === 'get_attack_surface_summary' && Boolean(scopeIdVal || scopeIdsVal || groupIdVal || taskIdVal || targetVal);
   if (!isDiscoveryTool && !searchHasFilter && !summaryHasFilter && !targetVal && !(playgroundForm.tool === 'get_enterprise_profile' && taskIdVal)) {
     message.warning(playgroundTargetPlaceholder.value);
     return;
@@ -2263,6 +2287,8 @@ const runPlaygroundTest = async () => {
   } else if (playgroundForm.tool === 'get_attack_surface_summary') {
     endpoint = '/api/mcp/attack_surface_summary';
     if (scopeIdVal) query.set('scope_id', scopeIdVal);
+    else if (scopeIdsVal) query.set('scope_ids', scopeIdsVal);
+    else if (groupIdVal) query.set('group_id', groupIdVal);
     else if (taskIdVal) query.set('task_id', taskIdVal);
     else if (targetVal) query.set('scope_id', targetVal);
     query.set('top_n', String(Math.min(50, Math.max(1, Math.trunc(Number(playgroundForm.top_n) || 15)))));
@@ -2284,6 +2310,8 @@ const runPlaygroundTest = async () => {
     if (targetVal) query.set('query', targetVal);
     if (taskIdVal) query.set('task_id', taskIdVal);
     if (scopeIdVal) query.set('scope_id', scopeIdVal);
+    if (scopeIdsVal) query.set('scope_ids', scopeIdsVal);
+    if (groupIdVal) query.set('group_id', groupIdVal);
     if (fingerVal) query.set('finger', fingerVal);
     if (hasStatusCode) query.set('status_code', String(Math.trunc(Number(playgroundForm.status_code))));
     if (hasPort) query.set('port', String(Math.trunc(Number(playgroundForm.port))));

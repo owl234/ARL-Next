@@ -299,6 +299,21 @@ export function extractAuditPivot(record = {}) {
     taskId = summary.match(OBJECT_ID_RE)[1];
   }
 
+  const groupIdFromParams = parsedParams
+    ? (typeof parsedParams.group_id === 'string' && (parsedParams.group_id.trim() === 'unassigned' || isObjectId(parsedParams.group_id)) ? parsedParams.group_id.trim() : '')
+    : (paramsSummary.match(/"group_id"\s*:\s*"(unassigned|[a-fA-F0-9]{24})"/)?.[1] || '');
+
+  const rawScopeIdsFromParams = parsedParams
+    ? (Array.isArray(parsedParams.scope_ids)
+        ? parsedParams.scope_ids.filter(v => isObjectId(v)).map(v => v.trim())
+        : (typeof parsedParams.scope_ids === 'string'
+            ? parsedParams.scope_ids.split(/[\s,]+/).filter(v => isObjectId(v)).map(v => v.trim())
+            : []))
+    : ((paramsSummary.match(/"scope_ids"\s*:\s*"([a-fA-F0-9,\s]+)"/)?.[1] || '')
+        .split(/[\s,]+/)
+        .filter(v => isObjectId(v))
+        .map(v => v.trim()));
+
   let assetQuery = null;
   if (
     scopeIdFromParams
@@ -312,6 +327,18 @@ export function extractAuditPivot(record = {}) {
     ].includes(toolName)
   ) {
     assetQuery = { path: '/groupAssetsManagement/groupAssetsDetail', query: { scope_id: scopeIdFromParams, view: 'asm' } };
+  } else if (groupIdFromParams && ['search_assets', 'get_attack_surface_summary'].includes(toolName)) {
+    const q = { scope_mode: 'group', group_id: groupIdFromParams };
+    if (toolName === 'search_assets' && parsedParams?.asset_type) {
+      q.tab = parsedParams.asset_type === 'npoc_service' ? 'service' : parsedParams.asset_type;
+    }
+    assetQuery = { path: '/asset-search', query: q };
+  } else if (rawScopeIdsFromParams.length > 0 && ['search_assets', 'get_attack_surface_summary'].includes(toolName)) {
+    const q = { scope_mode: 'scope', scope_id: [...new Set(rawScopeIdsFromParams)].join(',') };
+    if (toolName === 'search_assets' && parsedParams?.asset_type) {
+      q.tab = parsedParams.asset_type === 'npoc_service' ? 'service' : parsedParams.asset_type;
+    }
+    assetQuery = { path: '/asset-search', query: q };
   } else if (toolName === 'list_asset_groups' || toolName === 'scopesentry:list_projects_data') {
     assetQuery = { path: '/group', query: target ? { name: target } : {} };
   } else if (toolName === 'list_tasks' || toolName === 'scopesentry:list_tasks') {

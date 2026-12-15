@@ -281,12 +281,22 @@ rules:
 
 未收到任何 HTTP 响应时 `state=error`，`error` 区分 `timeout`、`connection_error`、`tls_error`、`request_error`、`time_budget`，不保存异常原文。未尝试的候选为 `state=skipped`，`reason` 区分 `unsupported_method`、`unresolved_url`、`outside_origin`、`excluded`、`site_quota`、`site_budget`。资产组监控会刷新已有候选的本次采集状态，不因状态变化重复发送新增通知；关闭主动采集后的静态扫描保留先前响应，响应时间以 `checked_at` 为准。新增嵌套字段均为可选，不需迁移或回填历史数据。
 
-### 维度计数接口
+### 维度计数接口与多资产组 / 集团范围检索
 
-`GET /api/asset_overview/count` 一次性返回底层 13 个资产集合的维度计数，用于客户端渲染维度页签的数量徽标，避免为每个维度单独发起计数请求。支持可选查询参数 `scope_id`：
+`GET /api/asset_overview/count` 一次性返回底层 13 个资产集合的维度计数，用于客户端渲染维度页签的数量徽标，避免为每个维度单独发起计数请求。支持可选查询参数 `scope_mode`、`scope_id`、`scope_ids` 与 `group_id`（后三者互斥）：
 
-- **省略 `scope_id`**：统计全局无前缀资产集合（`site`、`domain`、`ip` 等 13 个集合）的聚合总量；
-- **传入 `scope_id=<asset_scope_id>`**：统计指定资产组下 `asset_*` 集合（`asset_site`、`asset_domain` 等 13 个集合）的维度总量，口径与各 `/api/asset_*/` 列表接口的 `total` 严格一致。
+- **默认 / `scope_mode=all`（省略范围参数）**：统计全局无前缀资产集合（`site`、`domain`、`ip` 等 13 个集合，含未纳管独立任务）的聚合总量；
+- **`scope_mode=managed`**：统计全部已纳管资产组（13 张 `asset_*` 台账集合全量）的维度总量；
+- **`scope_id=<asset_scope_id>`**：统计单个资产组下 `asset_*` 集合的维度总量；
+- **`scope_ids=<id1,id2,...>`**：统计最多 100 个指定资产组并集在 `asset_*` 集合中的维度总量；
+- **`group_id=<group_id|unassigned>`**：展开指定集团（或 `unassigned` 未归属集团）下属资产组，统计其在 `asset_*` 集合中的维度总量；空集团直接返回全 `0`，不回退全表。
+
+全部 13 个 `/api/asset_*/` 列表、导出与 `/api/asset_site/save_result_set/` 接口均同步支持 `scope_id`、`scope_ids`（逗号分隔，最多 100 个 24 位 ObjectId）与 `group_id`（24 位集团 ID 或 `unassigned`），互斥传参或非法 ID 返回 HTTP 400：
+
+- **台账行归属补齐**：`/api/asset_*/` 返回单页记录时，后端按当页唯一 `scope_id` 单次批量查询 `asset_scope` 补齐 `scope_name`（及可选 `group_name`）；
+- **跨组统计口径**：除 `asset_stat_finger` 按指纹名跨组汇总计数外，其余 `asset_*` 维度（含 `asset_service`、`asset_cip`）按资产组台账行返回，跨组不合并，与 `/api/asset_overview/count` 的计数口径保持一致；
+- **URL 正文长度筛选对齐**：`GET /api/asset_url/` 与 `GET /api/asset_url/export/` 已同步支持 `content_length__gt` 与 `content_length__lt`；
+- **前端「资产搜索」四档数据范围**：页面顶部支持在「全库（含独立任务）」「全部已纳管资产组」「按集团」「指定资产组」间切换，并与 URL query（`scope_mode`、`group_id`、`scope_id`）双向同步；仪表盘「站点总量 / Top 指纹」卡片下钻默认携带 `scope_mode=managed`，与 `asset_site` 统计口径保持一致。
 
 响应示例：
 
@@ -304,7 +314,7 @@ rules:
 ```
 
 > [!IMPORTANT]
-> - 省略 `scope_id` 返回的是**全局无前缀集合聚合口径**，传入 `scope_id` 返回的是**指定资产组 `asset_*` 集合口径**，二者统计范围不同，不可混用推导；
+> - 省略范围参数（`all`）返回的是**全局无前缀集合聚合口径**，而 `scope_mode=managed` 或传入 `scope_id` / `scope_ids` / `group_id` 返回的是 **`asset_*` 资产组台账口径**（多组并集除 `stat_finger` 外不跨组去重），二者统计范围不同，不可混用推导；
 > - `counts` 返回底层 **13 个资产集合**的计数；前端「资产搜索」「资产组详情」「任务详情」与资产关联画像抽屉统一展示 **12 个资产维度**（含 `nuclei_result`），其中 `service` 已在后端按 `(ip, port_id)` 单端点融合 Nmap 端口服务与 Python 插件服务（`npoc_service` 集合保留用于内部扫描链路与向下兼容），「服务」页签徽标与 `GET /api/service/`（全局按 `(ip, port_id)` 跨任务去重）及 `GET /api/asset_service/` 的 `total` 严格一致；
 > - 各维度计数口径与其对应列表接口保持一致，例如全局 `service` 统计跨任务去重后的 `(ip, port_id)` 端点数、`cip` 统计去重后的 C 段数、`stat_finger` 统计去重后的指纹名数量，而非原始集合文档数；
 > - 单个维度计数失败时该字段返回 `null`，客户端应视为「未知」并避免渲染为 `0`。
@@ -322,7 +332,7 @@ rules:
 
 - **批量上限与参数校验**：单次删除请求最多接受 **500** 项待删标识（`_id` / `name` / CIDR），空列表、非法 ID 或超过上限统一返回业务错误码 `code: 400`。`GET /api/stat_finger/` 与 `GET /api/asset_stat_finger/` 的返回项均包含 `"_id"` 字段（与指纹 `name` 等值），删除时支持传入 `_id` 或 `name`；`POST /api/cip/delete/` 与 `POST /api/asset_cip/delete/` 同时接受 24 位 ObjectId 与 CIDR 字符串。
 - **作用域隔离（`source_type`）**：
-  - **资产组视图（`/api/asset_<dim>/delete/`）**：支持传入 `scope_id`，仅清理该资产组 `asset_*` 台账及显式绑定至该组的任务（`scope_id`、`sync_scope_id`、`synced_scope_id`、`options.scope_id`、`options.related_scope_id`、`options.scheduler_id`）内的对应记录，不影响其他存活资产组或未绑定该组的独立扫描任务。
+  - **资产组视图（`/api/asset_<dim>/delete/`）**：支持传入 `scope_id`，仅清理该资产组 `asset_*` 台账及显式绑定至该组的任务（`scope_id`、`sync_scope_id`、`synced_scope_id`、`options.scope_id`、`options.related_scope_id`、`options.scheduler_id`）内的对应记录，不影响其他存活资产组或未绑定该组的独立扫描任务；当批量删除命中分属多个不同资产组的记录（且未传单 `scope_id`）时，后端按每条记录真实的 `scope_id` 分组逐组隔离执行级联清理，规避跨组误删。
   - **任务与全局视图（`/api/<dim>/delete/`）**：支持可选字段 `task_id` 与 `source_type`（可选 `"task"` 或 `"global"`，缺省为 `"task"`）。`source_type: "task"` 时仅作用于对应任务（若任务已显式绑定资产组，则同步清理所属资产组及关联绑定任务）；仅当显式传入 `source_type: "global"` 时，才执行跨资产组、跨任务的全局级联清理。
 - **层级级联与派生重算**：
   - 根实体删除自动向下清理关联记录（例如删域名级联清理同域站点、URL、文件泄露、漏洞、Nuclei、WIH 与不再被其他存活域名或网段配置引用的孤儿 IP；删 IP 解除 `domain.ips` 关联但保留域名文档；删服务仅精准剥离该记录所含 `(service_name, ip, port_id)` 端点而不误删同服务名下的其他 IP；删指纹统计仅从宿主站点 `finger` 数组中剥离对应指纹标签而保留站点本身）。

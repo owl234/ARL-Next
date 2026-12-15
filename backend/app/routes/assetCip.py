@@ -3,6 +3,7 @@ import re
 from flask_restx import fields, Namespace
 from app.utils import get_logger, auth
 from . import base_query_fields, ARLResource, get_arl_parser
+from app.helpers.asset_scope_filter import ASSET_SCOPE_EXTRA_SEARCH_FIELDS, ScopeFilterError
 from app.modules import ErrorMsg
 from app import utils
 
@@ -22,12 +23,14 @@ base_search_fields = {
     "insert_time__dlt": fields.String(description="插入时间小于"),
     "scope_id": fields.String(description="资产范围ID")
 }
+base_search_fields.update(ASSET_SCOPE_EXTRA_SEARCH_FIELDS)
 
 base_search_fields.update(base_query_fields)
 
 
 @ns.route('/')
 class ARLAssetCip(ARLResource):
+    asset_scope_filter_enabled = True
     parser = get_arl_parser(base_search_fields, location='args')
 
     @auth
@@ -47,7 +50,10 @@ class ARLAssetCip(ARLResource):
         orderby_list = default_field.get("order", [("_id", -1)])
         
         # 2. 翻译查询条件
-        query = self.build_db_query(args_dict)
+        try:
+            query = self.build_db_query(args_dict)
+        except ScopeFilterError as e:
+            return {"code": 400, "message": str(e)}, 400
 
         # 3. 聚合查询，默认按 (ip_count + domain_count) 降序，支持显式 order 排序
         if has_custom_order:
@@ -107,6 +113,7 @@ class ARLAssetCip(ARLResource):
 
 @ns.route('/export/')
 class ARLAssetCipExport(ARLResource):
+    asset_scope_filter_enabled = True
     parser = get_arl_parser(base_search_fields, location='args')
 
     @auth

@@ -73,7 +73,7 @@
           <a-card
             class="easm-card posture-card clickable-card"
             :bordered="false"
-            @click="router.push({ path: '/asset-search', query: { tab: 'site' } })"
+            @click="router.push({ path: '/asset-search', query: { scope_mode: 'managed', tab: 'site' } })"
           >
             <a-skeleton :loading="initialLoading" active :paragraph="{ rows: 2 }" :title="false">
               <div class="card-inner">
@@ -111,7 +111,7 @@
                     <div class="cell-lbl">{{ pageText('pages.newScanningTasks') }}</div>
                   </div>
                   <div class="metric-divider"></div>
-                  <div class="metric-cell clickable-cell" @click="router.push({ path: '/asset-search', query: { tab: 'site' } })">
+                  <div class="metric-cell clickable-cell" @click="router.push({ path: '/asset-search', query: { scope_mode: 'managed', tab: 'site' } })">
                     <div class="cell-val is-brand">{{ stats.today_new_assets || 0 }}</div>
                     <div class="cell-lbl">{{ pageText('pages.newWebsitesDiscovered') }}</div>
                   </div>
@@ -525,7 +525,7 @@
                   v-for="(item, idx) in widgetsData.top_fingerprints"
                   :key="idx"
                   class="finger-rank-row"
-                  @click="router.push({ path: '/asset-search', query: { tab: 'site', finger: item.name } })"
+                  @click="router.push({ path: '/asset-search', query: { scope_mode: 'managed', tab: 'site', finger: item.name } })"
                   :title="pageText('pages.clickToFindWebsitesWithThisFingerprint')"
                 >
                   <div class="finger-row-head">

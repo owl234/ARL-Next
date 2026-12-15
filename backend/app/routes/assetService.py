@@ -2,6 +2,7 @@ from flask_restx import fields, Namespace
 from app.utils import get_logger, auth
 from . import base_query_fields, ARLResource, get_arl_parser
 from .service import ServiceResource
+from app.helpers.asset_scope_filter import ASSET_SCOPE_EXTRA_SEARCH_FIELDS
 from app.modules import ErrorMsg
 from app import utils
 
@@ -33,12 +34,14 @@ base_search_fields = {
     "insert_time__dlt": fields.String(description="插入时间小于"),
     "scope_id": fields.String(description="资产范围ID"),
 }
+base_search_fields.update(ASSET_SCOPE_EXTRA_SEARCH_FIELDS)
 
 base_search_fields.update(base_query_fields)
 
 
 @ns.route('/')
 class ARLAssetService(ServiceResource):
+    asset_scope_filter_enabled = True
     parser = get_arl_parser(base_search_fields, location='args')
 
     @auth
@@ -53,6 +56,7 @@ class ARLAssetService(ServiceResource):
 
 @ns.route('/export/')
 class ARLAssetServiceExport(ServiceResource):
+    asset_scope_filter_enabled = True
     parser = get_arl_parser(base_search_fields, location='args')
 
     @auth

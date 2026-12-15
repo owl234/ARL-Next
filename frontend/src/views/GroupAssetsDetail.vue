@@ -2037,6 +2037,19 @@ const tabConfig = reactive({
       { get label() { return assetText('tasks.target'); }, key: 'target', operator: '=' },
       { get label() { return assetText('tasks.vulnerableUrl'); }, key: 'vuln_url', operator: '=' },
       { get label() { return assetText('tasks.vulnerabilityName'); }, key: 'vuln_name', operator: '=' },
+      {
+        get label() { return assetText('tasks.severity'); },
+        key: 'vuln_severity',
+        operator: '=',
+        type: 'select',
+        options: [
+          { get label() { return assetText('assets.critical'); }, value: 'critical' },
+          { get label() { return assetText('assets.high'); }, value: 'high' },
+          { get label() { return assetText('assets.medium'); }, value: 'medium' },
+          { get label() { return assetText('assets.low'); }, value: 'low' },
+          { get label() { return assetText('assets.informational'); }, value: 'info' }
+        ]
+      },
       { get label() { return assetText('tasks.discoveredAt'); }, key: 'save_date', type: 'dateRange' },
       { get label() { return assetText('assets.updatedAtLabel'); }, key: 'update_date', type: 'dateRange' }
     ],

@@ -2,6 +2,7 @@ import re
 from flask_restx import fields, Namespace
 from app.utils import get_logger, auth, conn_db as conn
 from . import base_query_fields, ARLResource, get_arl_parser
+from app.helpers.asset_scope_filter import ScopeFilterError
 from app.modules import ErrorMsg
 from app import utils
 from app.services.service_fusion import (
@@ -89,7 +90,10 @@ class ServiceResource(ARLResource):
         size = default_field.get("size", 10)
         orderby_list = default_field.get('order', [("_id", -1)])
 
-        query = self.build_db_query(args)
+        try:
+            query = self.build_db_query(args)
+        except ScopeFilterError as e:
+            return {"code": 400, "message": str(e)}, 400
 
         # 全局「资产搜索」模式（无 task_id 且查询无前缀 service 表）：按 (ip, port_id) 跨任务去重归并
         if collection == 'service' and "task_id" not in query:

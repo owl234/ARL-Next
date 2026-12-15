@@ -1964,5 +1964,7 @@ export default {
   "nucleiSummaryCustomAllOnly": "Только свои (все включённые)",
   "nucleiSummaryCustomSelectedOnly": "Только свои (выбрано: {count})",
   "nucleiSummaryCustomTagsOnly": "Только свои (тегов: {count})",
-  "templateDisabledTag": "Отключён"
+  "templateDisabledTag": "Отключён",
+  "mcpPlaygroundScopeIdsLabel": "ID групп активов (scope_ids)",
+  "mcpPlaygroundGroupIdLabel": "ID организации (group_id)"
 };

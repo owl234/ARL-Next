@@ -2,9 +2,86 @@
   <div :class="['asset-search-page', 'arl-page-container', { 'is-virtual-mode': pagination.pageSize >= 100 }]">
 
     <div ref="actionBarRef" class="arl-hero-card">
+      <div class="scope-control-bar">
+        <div class="scope-control-left">
+          <span class="scope-control-label">{{ assetText('assets.dataScopeLabel') }}</span>
+          <a-radio-group
+            :value="scopeMode"
+            size="small"
+            button-style="solid"
+            class="scope-mode-group"
+            @change="e => handleScopeModeChange(e.target.value)"
+          >
+            <a-radio-button value="all">{{ assetText('assets.scopeModeAll') }}</a-radio-button>
+            <a-radio-button value="managed">{{ assetText('assets.scopeModeManaged') }}</a-radio-button>
+            <a-radio-button value="group">{{ assetText('assets.scopeModeGroup') }}</a-radio-button>
+            <a-radio-button value="scope">{{ assetText('assets.scopeModeScope') }}</a-radio-button>
+          </a-radio-group>
+
+          <a-select
+            v-if="scopeMode === 'group'"
+            v-model:value="selectedGroupId"
+            size="small"
+            show-search
+            allow-clear
+            option-filter-prop="label"
+            :loading="orgGroupLoading"
+            :placeholder="assetText('assets.selectOrganizationGroupPlaceholder')"
+            class="scope-picker-select"
+            @dropdownVisibleChange="open => { if (open) fetchOrgGroups(); }"
+            @change="handleOrgGroupChange"
+          >
+            <a-select-option value="unassigned" :label="assetText('assets.ungrouped')">
+              {{ assetText('assets.ungrouped') }}
+            </a-select-option>
+            <a-select-option
+              v-for="g in orgGroupOptions"
+              :key="g._id"
+              :value="g._id"
+              :label="g.name"
+            >
+              <span>{{ g.name }}</span>
+              <span v-if="g.scope_count != null" class="scope-opt-count">({{ g.scope_count }})</span>
+            </a-select-option>
+          </a-select>
+
+          <AssetScopeSelect
+            v-else-if="scopeMode === 'scope'"
+            v-model:value="selectedScopeIds"
+            mode="multiple"
+            size="small"
+            max-tag-count="responsive"
+            :placeholder="assetText('assets.selectAssetGroupsPlaceholder')"
+            class="scope-picker-multi"
+            @change="handleScopeIdsChange"
+          />
+        </div>
+
+        <div class="scope-control-right">
+          <a-button
+            v-if="scopeResolution.singleScopeId"
+            type="link"
+            size="small"
+            class="scope-shortcut-btn"
+            @click="goToAssetGroupDetail(scopeResolution.singleScopeId)"
+          >
+            {{ assetText('assets.openAssetGroupDetail') }}
+            <right-outlined />
+          </a-button>
+          <a-button
+            v-if="scopeMode !== 'all'"
+            size="small"
+            @click="resetToAllScope"
+          >
+            <template #icon><undo-outlined /></template>
+            {{ assetText('assets.backToAllAssets') }}
+          </a-button>
+        </div>
+      </div>
+
       <div class="scope-hint-line">
-        <span class="scope-hint-tag">{{ assetText('assets.allAssets') }}</span>
-        <span>{{ assetText('assets.statisticsAndSearchesCoverAllAssetsAcrossAll') }}</span>
+        <span class="scope-hint-tag" :class="{ 'is-scoped': isScopedMode }">{{ scopeHintInfo.tag }}</span>
+        <span>{{ scopeHintInfo.desc }}</span>
       </div>
       <a-tabs v-model:activeKey="activeTab" type="card" size="small" class="arl-detail-tabs asm-tabs-nav">
         <a-tab-pane v-for="t in assetTabList" :key="t.key">
@@ -32,34 +109,38 @@
           </div>
 
           <div class="toolbar-right">
-            <a-button
+            <a-tooltip
               v-if="tabConfig[effectiveTab]?.deleteUrl"
-              danger
-              size="small"
-              :disabled="!hasSelected"
-              @click="handleBatchDelete"
+              :title="isMultiScopeStatFinger ? assetText('assets.multiScopeStatFingerDeleteDisabled') : ''"
             >
-              <template #icon><delete-outlined /></template>
-              {{ hasSelected ? assetText('assets.batchDeleteCount', { count: selectedRowKeys.length }) : assetText('tasks.deleteSelected') }}
-            </a-button>
+              <a-button
+                danger
+                size="small"
+                :disabled="!hasSelected || isMultiScopeStatFinger || !scopeResolution.ready"
+                @click="handleBatchDelete"
+              >
+                <template #icon><delete-outlined /></template>
+                {{ hasSelected ? assetText('assets.batchDeleteCount', { count: selectedRowKeys.length }) : assetText('tasks.deleteSelected') }}
+              </a-button>
+            </a-tooltip>
 
             <a-button v-if="hasSelected" size="small" @click="clearSelection">
               {{ assetText('tasks.clearSelection') }}
             </a-button>
 
-            <a-button v-if="tabConfig[effectiveTab]?.exportName" size="small" @click="handleExport">
+            <a-button v-if="tabConfig[effectiveTab]?.exportName" size="small" :disabled="!scopeResolution.ready" @click="handleExport">
               <template #icon><download-outlined /></template>
               {{ assetText('tasks.exportAssetType', { type: tabConfig[effectiveTab].exportName }) }}
             </a-button>
 
-            <a-button v-if="activeTab === 'site'" type="primary" size="small" @click="openRiskModal">
+            <a-button v-if="activeTab === 'site'" type="primary" size="small" :disabled="!scopeResolution.ready" @click="openRiskModal">
               <template #icon><thunderbolt-outlined /></template>
               {{ assetText('tasks.createRiskScanningTask') }}
             </a-button>
 
             <!-- 高级筛选折叠展开切换按钮 -->
             <a-button
-              v-if="tabConfig[effectiveTab]?.searchFields?.length"
+              v-if="activeSearchFields.length"
               size="small"
               :type="isAdvancedFilterOpen ? 'primary' : 'default'"
               :ghost="isAdvancedFilterOpen"
@@ -80,11 +161,11 @@
 
         <!-- 可折叠展开的紧凑多字段栅格筛选卡片 -->
         <transition name="fade-slide">
-          <div v-show="isAdvancedFilterOpen" v-if="tabConfig[effectiveTab]?.searchFields?.length" class="asm-filter-card">
+          <div v-show="isAdvancedFilterOpen" v-if="activeSearchFields.length" class="asm-filter-card">
             <a-form :label-wrap="true" :model="searchForm" class="filter-grid-form">
               <a-row :gutter="[12, 6]">
                 <a-col
-                  v-for="field in tabConfig[effectiveTab].searchFields.filter(f => !f.hidden)"
+                  v-for="field in activeSearchFields.filter(f => !f.hidden)"
                   :key="field.key"
                   :xs="24" :sm="12" :md="assetLocale !== 'zh-CN' ? 12 : 8" :lg="assetLocale !== 'zh-CN' ? 8 : 6"
                 >
@@ -225,22 +306,43 @@
         :virtual="pagination.pageSize >= 100"
         size="small"
         :rowKey="getAssetRowKey"
-        :row-selection="tabConfig[effectiveTab]?.deleteUrl ? { selectedRowKeys: selectedRowKeys, onChange: onSelectChange, preserveSelectedRowKeys: true } : null"
+        :row-selection="canRowSelect ? { selectedRowKeys: selectedRowKeys, onChange: onSelectChange, preserveSelectedRowKeys: true } : null"
         @change="handleTableSortChange"
     >
             <template #bodyCell="{ column, record, index }">
         <template v-if="column.key === 'index'">
           <a style="">{{ (pagination.current - 1) * pagination.pageSize + index + 1 }}</a>
         </template>
+        <template v-else-if="column.key === 'scope_name'">
+          <a-tag
+            v-if="record.scope_id"
+            color="geekblue"
+            class="scope-name-tag"
+            @click.stop="goToAssetGroupDetail(record.scope_id, record.scope_name)"
+          >
+            {{ record.scope_name || record.scope_id }}
+          </a-tag>
+          <span v-else>-</span>
+        </template>
 <!--表格-站点列-->
         <template v-else-if="column.key === 'site'">
           <div class="site-header">
-            <a :href="record.site || record.url" target="_blank" style="font-weight: 500;">
-              <img v-if="record.favicon && record.favicon.data" :src="`data:image/png;base64,${record.favicon.data}`" class="site-img" />
-              <img v-else-if="typeof record.favicon === 'string'" :src="`data:image/png;base64,${record.favicon}`" class="site-img" />
+            <div class="asset-primary-row">
+              <a :href="record.site || record.url" target="_blank" style="font-weight: 500; word-break: break-all;">
+                <img v-if="record.favicon && record.favicon.data" :src="`data:image/png;base64,${record.favicon.data}`" class="site-img" />
+                <img v-else-if="typeof record.favicon === 'string'" :src="`data:image/png;base64,${record.favicon}`" class="site-img" />
 
-              {{ record.site || record.url }}
-            </a>
+                {{ record.site || record.url }}
+              </a>
+              <button
+                v-if="isScopedMode && record.scope_id"
+                type="button"
+                class="chain-action-btn"
+                @click.stop="openChainDrawer(record.hostname || record.site || record.url, record.scope_id)"
+              >
+                <compass-outlined /><span>{{ assetText('assets.profile') }}</span>
+              </button>
+            </div>
 
             <p v-if="record.favicon && record.favicon.hash" class="site-word">{{ assetText('tasks.faviconHash') }}: {{ record.favicon.hash }}</p>
             <p v-else-if="record.favicon_hash" class="site-word">{{ assetText('tasks.faviconHash') }}: {{ record.favicon_hash }}</p>
@@ -335,6 +437,19 @@
         <template v-else-if="column.key === 'port_info'">
           <span>{{ record.port_info && record.port_info.length ? record.port_info.map(p => p.port_id).join(', ') : '-' }}</span>
         </template>
+        <template v-else-if="column.key === 'ip'">
+          <div class="asset-primary-row">
+            <span class="arl-mono" style="font-weight: 500;">{{ record.ip || '-' }}</span>
+            <button
+              v-if="isScopedMode && record.scope_id && record.ip"
+              type="button"
+              class="chain-action-btn"
+              @click.stop="openChainDrawer(record.ip, record.scope_id)"
+            >
+              <compass-outlined /><span>{{ assetText('assets.profile') }}</span>
+            </button>
+          </div>
+        </template>
         <template v-else-if="column.key === 'domain'">
 
           <div v-if="Array.isArray(record.domain) && record.domain.length">
@@ -352,7 +467,17 @@
             </div>
           </div>
 
-          <span v-else-if="typeof record.domain === 'string'">{{ record.domain }}</span>
+          <div v-else-if="typeof record.domain === 'string'" class="asset-primary-row">
+            <span style="word-break: break-all;">{{ record.domain }}</span>
+            <button
+              v-if="isScopedMode && record.scope_id && record.domain"
+              type="button"
+              class="chain-action-btn"
+              @click.stop="openChainDrawer(record.domain, record.scope_id)"
+            >
+              <compass-outlined /><span>{{ assetText('assets.profile') }}</span>
+            </button>
+          </div>
 
           <span v-else>-</span>
         </template>
@@ -449,8 +574,8 @@
         <template v-else-if="column.key === 'save_date' || column.key === 'service_time'">
           <AssetTimeCell
             :record="record"
-            :show-secondary="['service', 'cip', 'stat_finger'].includes(effectiveTab)"
-            secondary-mode="latest"
+            :show-secondary="isScopedMode || ['service', 'cip', 'stat_finger'].includes(effectiveTab)"
+            :secondary-mode="isScopedMode ? 'update' : 'latest'"
           />
         </template>
 
@@ -529,7 +654,20 @@
         </template>
 
       </template>
+      <template #emptyText>
+        <ArlEmpty
+          :description="!scopeResolution.ready
+            ? (scopeMode === 'group' ? assetText('assets.orgGroupScopeEmptyHint') : assetText('assets.scopeSelectEmptyHint'))
+            : assetText('assets.noAssetData')"
+        />
+      </template>
     </a-table>
+
+    <ChainDrawer
+      v-model:open="chainDrawerOpen"
+      :scope-id="chainDrawerScopeId"
+      :target="chainDrawerTarget"
+    />
 
     <WihApiDetailsDrawer v-model:open="wihApiDetailsOpen" :record="wihApiDetailsRecord" :context-key="route.fullPath + ':' + activeTab" />
 
@@ -583,6 +721,17 @@
       >
         <template #bodyCell="{ column, record, index }">
           <template v-if="column.key === 'index'">{{ index + 1 }}</template>
+          <template v-else-if="column.key === 'scope_name'">
+            <a-tag
+              v-if="record.scope_id"
+              color="geekblue"
+              class="scope-name-tag"
+              @click.stop="goToAssetGroupDetail(record.scope_id, record.scope_name)"
+            >
+              {{ record.scope_name || record.scope_id }}
+            </a-tag>
+            <span v-else>-</span>
+          </template>
           <template v-else-if="column.key === 'site'">
             <a :href="record.site || record.url" target="_blank">{{ record.site || record.url }}</a>
           </template>
@@ -617,8 +766,21 @@ import request from '../utils/request';
 import { isCustomNucleiResult, isHttpUrl, formatRiskPolicyLabel } from '../utils/nucleiHelpers';
 import AuthenticatedImage from '../components/AuthenticatedImage.vue';
 import AssetTimeCell from '../components/AssetTimeCell.vue';
+import AssetScopeSelect from '../components/AssetScopeSelect.vue';
+import ArlEmpty from '../components/ArlEmpty.vue';
+import ChainDrawer from '../components/ChainDrawer.vue';
 import HttpStatusFilter from '../components/HttpStatusFilter.vue';
-import { buildAssetFilterParams, buildAssetSortOrder, extractTableSortState, formatAssetFilterOperator, parseAssetSearchDeepLink } from '../utils/assetFilters';
+import {
+  buildAssetFilterParams,
+  buildAssetSortOrder,
+  extractTableSortState,
+  formatAssetFilterOperator,
+  parseAssetSearchDeepLink,
+  buildAssetSearchScopeParams,
+  buildAssetSearchRouteQuery,
+  normalizeAssetScopeIds,
+  MAX_ASSET_SEARCH_SCOPE_IDS,
+} from '../utils/assetFilters';
 import { message, Modal } from 'ant-design-vue';
 import {
   SearchOutlined,
@@ -628,6 +790,8 @@ import {
   FilterOutlined,
   DownOutlined,
   UpOutlined,
+  RightOutlined,
+  CompassOutlined,
   DeleteOutlined,
   ExclamationCircleOutlined
 } from '@ant-design/icons-vue';
@@ -638,6 +802,7 @@ import { useGlobalPageSize } from '../utils/useGlobalPageSize';
 import {
   createTabStateCache,
   assetMutationVersion,
+  deletedScopeIdSet,
   notifyAssetMutated,
   createSelectionLabelTracker,
   getAssetRecordDisplayLabel,
@@ -682,6 +847,132 @@ const activeTab = ref(route.query.tab === 'npoc_service' ? 'service' : (route.qu
 const effectiveTab = computed(() => activeTab.value);
 const loading = ref(false);
 const dataSource = ref([]);
+
+// 顶部四档「数据范围」上下文（与 URL query 双向同步，不写入 localStorage）
+const scopeMode = ref('all');
+const selectedGroupId = ref(undefined);
+const selectedScopeIds = ref([]);
+const orgGroupOptions = ref([]);
+const orgGroupLoading = ref(false);
+let orgGroupLoaded = false;
+
+const scopeResolution = computed(() => {
+  if (typeof buildAssetSearchScopeParams !== 'function') {
+    return {
+      scopeMode: 'all',
+      isScoped: false,
+      ready: true,
+      isMultiScope: false,
+      singleScopeId: '',
+      queryParams: {},
+      overviewParams: {},
+    };
+  }
+  return buildAssetSearchScopeParams({
+    scopeMode: scopeMode.value,
+    groupId: selectedGroupId.value || '',
+    scopeIds: selectedScopeIds.value,
+  });
+});
+
+const isScopedMode = computed(() => scopeResolution.value.isScoped);
+const isMultiScope = computed(() => scopeResolution.value.isMultiScope);
+const isMultiScopeStatFinger = computed(() => isScopedMode.value && isMultiScope.value && effectiveTab.value === 'stat_finger');
+
+const getScopeSignature = () => {
+  const res = scopeResolution.value;
+  return `${res.scopeMode}|${res.ready}|${JSON.stringify(res.queryParams)}`;
+};
+
+const resolveEndpointUrl = (baseUrl) => {
+  if (!baseUrl) return '';
+  if (!isScopedMode.value) return baseUrl;
+  return baseUrl.startsWith('/asset_') ? baseUrl : `/asset_${baseUrl.slice(1)}`;
+};
+
+const scopeHintInfo = computed(() => {
+  const mode = scopeMode.value;
+  if (mode === 'managed') {
+    return {
+      tag: assetText('assets.managedScopeTag'),
+      desc: assetText('assets.managedScopeHint'),
+    };
+  }
+  if (mode === 'group') {
+    if (!scopeResolution.value.ready) {
+      return {
+        tag: assetText('assets.orgGroupScopeTag'),
+        desc: assetText('assets.orgGroupScopeEmptyHint'),
+      };
+    }
+    return {
+      tag: assetText('assets.orgGroupScopeTag'),
+      desc: assetText('assets.orgGroupScopeHint'),
+    };
+  }
+  if (mode === 'scope') {
+    const count = selectedScopeIds.value.length;
+    if (count === 0) {
+      return {
+        tag: assetText('assets.scopeModeScope'),
+        desc: assetText('assets.scopeSelectEmptyHint'),
+      };
+    }
+    if (count === 1) {
+      return {
+        tag: assetText('assets.singleScopeHintTag'),
+        desc: assetText('assets.singleScopeHint'),
+      };
+    }
+    return {
+      tag: assetText('assets.multiScopeHintTag', { count }),
+      desc: assetText('assets.multiScopeHint'),
+    };
+  }
+  return {
+    tag: assetText('assets.allAssets'),
+    desc: assetText('assets.statisticsAndSearchesCoverAllAssetsAcrossAll'),
+  };
+});
+
+const fetchOrgGroups = async (force = false) => {
+  if (orgGroupLoading.value || (orgGroupLoaded && !force)) return;
+  orgGroupLoading.value = true;
+  try {
+    const res = await request.get('/asset_group/', { params: { size: 1000 } });
+    if (res.code === 200) {
+      orgGroupOptions.value = res.items || [];
+      orgGroupLoaded = true;
+    }
+  } catch (e) {
+    console.error('获取集团列表失败', e);
+  } finally {
+    orgGroupLoading.value = false;
+  }
+};
+
+const goToAssetGroupDetail = (scopeId, scopeName = '') => {
+  if (!scopeId) return;
+  router?.push?.({
+    path: '/groupAssetsManagement/groupAssetsDetail',
+    query: {
+      scope_id: scopeId,
+      view: 'asm',
+      ...(scopeName ? { targetName: scopeName } : {}),
+    },
+  });
+};
+
+// 全链路画像抽屉（仅在 asset_* 模式下由站点/域名/IP 行触发）
+const chainDrawerOpen = ref(false);
+const chainDrawerScopeId = ref('');
+const chainDrawerTarget = ref('');
+const openChainDrawer = (target, scopeId) => {
+  if (!target || !scopeId) return;
+  chainDrawerScopeId.value = String(scopeId);
+  chainDrawerTarget.value = String(target);
+  chainDrawerOpen.value = true;
+};
 
 const formatServiceEndpoint = (record) => {
   const ip = record?.ip || record?.host || record?.service_info?.[0]?.ip;
@@ -738,6 +1029,7 @@ const assetTabList = [
 // 各维度总量徽标：一次请求取回资产集合计数，供 12 个页签展示（服务页签已融合 Nmap 与 Python 插件服务）
 // 取值为 null 表示该维度计数失败，徽标显示 "-" 而非 0
 const overviewCounts = ref({});
+let overviewReqSeq = 0;
 
 const getOverviewTabCount = (key) => {
   if (key === 'service') {
@@ -752,8 +1044,20 @@ const getOverviewTabCount = (key) => {
 };
 
 const fetchOverviewCounts = async () => {
+  const resScope = scopeResolution.value;
+  if (!resScope.ready) {
+    overviewCounts.value = {};
+    return;
+  }
+  const reqSeq = ++overviewReqSeq;
   try {
-    const res = await request.get('/asset_overview/count');
+    const reqConfig = Object.keys(resScope.overviewParams).length
+      ? { params: resScope.overviewParams }
+      : undefined;
+    const res = reqConfig
+      ? await request.get('/asset_overview/count', reqConfig)
+      : await request.get('/asset_overview/count');
+    if (reqSeq !== overviewReqSeq) return;
     if (res.code === 200 && res.counts) {
       overviewCounts.value = res.counts;
     }
@@ -766,21 +1070,32 @@ const fingerModalVisible = ref(false);
 const currentFingerName = ref('');
 const fingerModalLoading = ref(false);
 const fingerModalData = ref([]);
-const fingerModalColumns = [
-  { get title() { return assetText('tasks.no'); }, key: 'index', width: 60, align: 'center' },
-  { get title() { return assetText('tasks.websiteUrl'); }, key: 'site', width: 300 },
-  { get title() { return assetText('tasks.title'); }, key: 'title', dataIndex: 'title', width: 200 },
-  { get title() { return assetText('tasks.statusCode'); }, key: 'status', dataIndex: 'status', width: 100 }
-];
+const fingerModalColumns = computed(() => {
+  const cols = [
+    { get title() { return assetText('tasks.no'); }, key: 'index', width: 60, align: 'center' },
+    { get title() { return assetText('tasks.websiteUrl'); }, key: 'site', width: 280 },
+  ];
+  if (isScopedMode.value && isMultiScope.value) {
+    cols.push({ get title() { return assetText('assets.belongingAssetGroup'); }, key: 'scope_name', width: 150 });
+  }
+  cols.push(
+    { get title() { return assetText('tasks.title'); }, key: 'title', dataIndex: 'title', width: 200 },
+    { get title() { return assetText('tasks.statusCode'); }, key: 'status', dataIndex: 'status', width: 100 }
+  );
+  return cols;
+});
 
 const openFingerModal = async (fingerName) => {
+  if (!scopeResolution.value.ready) return;
   currentFingerName.value = fingerName;
   fingerModalVisible.value = true;
   fingerModalLoading.value = true;
   fingerModalData.value = [];
   try {
-    const res = await request.get('/site/', {
+    const endpoint = resolveEndpointUrl('/site/');
+    const res = await request.get(endpoint, {
       params: {
+        ...scopeResolution.value.queryParams,
         finger: fingerName,
         page: 1,
         size: 100
@@ -1218,23 +1533,67 @@ const tabCache = createTabStateCache({
   defaultTab: 'site'
 });
 
+const updateDateSearchField = {
+  get label() { return assetText('assets.updatedAtLabel'); },
+  key: 'update_date',
+  type: 'dateRange',
+};
+
+const getActiveSearchFields = (tabKey = effectiveTab.value) => {
+  const baseFields = tabConfig[tabKey]?.searchFields || [];
+  if (!isScopedMode.value) return baseFields;
+  if (baseFields.some(f => f?.key === 'update_date')) return baseFields;
+  return [...baseFields, updateDateSearchField];
+};
+
+const activeSearchFields = computed(() => getActiveSearchFields(effectiveTab.value));
+
+const scopeNameColumn = {
+  get title() { return assetText('assets.belongingAssetGroup'); },
+  dataIndex: 'scope_name',
+  key: 'scope_name',
+  width: 170,
+};
+
 const columns = ref(tabConfig[effectiveTab.value]?.cols || tabConfig.site.cols);
 const sortState = reactive({ field: '', order: null });
-const tableColumns = computed(() => (columns.value || []).map(col => {
-  if (!col?.sorter) return col;
-  const colField = col.key || col.dataIndex;
-  return {
-    ...col,
-    get title() { return col.title; },
-    sortOrder: sortState.field === colField ? sortState.order : null
-  };
-}));
+const tableColumns = computed(() => {
+  const scoped = isScopedMode.value;
+  const showScopeCol = scoped && isMultiScope.value && effectiveTab.value !== 'stat_finger';
+  const mapped = (columns.value || []).map(col => {
+    const colField = col.key || col.dataIndex;
+    const isTimeCol = col.key === 'save_date';
+    if (!col?.sorter && !isTimeCol) return col;
+    return {
+      ...col,
+      get title() {
+        if (isTimeCol && scoped) return assetText('assets.discoveredUpdatedAtLabel');
+        return col.title;
+      },
+      ...(col?.sorter ? { sortOrder: sortState.field === colField ? sortState.order : null } : {}),
+    };
+  });
+  if (showScopeCol && mapped.length >= 2 && !mapped.some(c => c.key === 'scope_name')) {
+    mapped.splice(2, 0, scopeNameColumn);
+  }
+  return mapped;
+});
 
 const getAssetRowKey = (record) => record?._id || record?.id || record?.name || record?.cidr_ip;
 const selectedRowKeys = ref([]);
 const selectionTracker = createSelectionLabelTracker();
 const hasSelected = computed(() => selectedRowKeys.value.length > 0);
+const canRowSelect = computed(() => Boolean(tabConfig[effectiveTab.value]?.deleteUrl) && !isMultiScopeStatFinger.value && scopeResolution.value.ready);
 let lastObservedMutationVersion = assetMutationVersion.value;
+
+const formatSelectionLabel = (tabKey, row) => {
+  const base = getAssetRecordDisplayLabel(tabKey, row);
+  if (typeof isScopedMode !== 'undefined' && isScopedMode.value && typeof isMultiScope !== 'undefined' && isMultiScope.value && row?.scope_id) {
+    const sName = row.scope_name || row.scope_id;
+    return `${base} · [${sName}]`;
+  }
+  return base;
+};
 
 const onSelectChange = (keys, selectedRows) => {
   selectedRowKeys.value = keys;
@@ -1244,7 +1603,7 @@ const onSelectChange = (keys, selectedRows) => {
     selectedRows,
     dataSource.value,
     getAssetRowKey,
-    (row) => getAssetRecordDisplayLabel(tabKey, row)
+    (row) => formatSelectionLabel(tabKey, row)
   );
 };
 
@@ -1260,6 +1619,10 @@ const handleBatchDelete = () => {
     message.warning(assetText('tasks.thisAssetTypeDoesNotSupportBatchDeletion'));
     return;
   }
+  if (isMultiScopeStatFinger.value) {
+    message.warning(assetText('assets.multiScopeStatFingerDeleteDisabled'));
+    return;
+  }
 
   const validKeys = selectedRowKeys.value.filter(key => key != null && key !== '');
   if (!validKeys.length) {
@@ -1272,15 +1635,21 @@ const handleBatchDelete = () => {
   }
 
   const selectedLabels = selectionTracker.getLabels(validKeys);
+  const scoped = isScopedMode.value;
+  const singleSid = scopeResolution.value.singleScopeId;
 
   Modal.confirm({
     title: assetText('tasks.confirmDeletion'),
     icon: createVNode(ExclamationCircleOutlined),
     width: 560,
     content: buildSelectionConfirmContent({
-      alertType: 'error',
-      alertMessage: assetText('assets.globalCascadeDeleteWarningTitle'),
-      alertDescription: assetText('assets.globalCascadeDeleteWarningDesc'),
+      alertType: scoped ? 'warning' : 'error',
+      alertMessage: scoped
+        ? assetText('assets.scopedMultiDeleteWarningTitle')
+        : assetText('assets.globalCascadeDeleteWarningTitle'),
+      alertDescription: scoped
+        ? (singleSid ? assetText('assets.scopedCascadeDeleteHint') : assetText('assets.scopedMultiDeleteWarningDesc'))
+        : assetText('assets.globalCascadeDeleteWarningDesc'),
       summary: assetText('tasks.deleteTheSelectedRecordsCountFromType', { count: validKeys.length, type: currentTabLabel.value }),
       listHeading: assetText('assets.selectedRecordsWillBeDeleted'),
       items: selectedLabels,
@@ -1292,11 +1661,14 @@ const handleBatchDelete = () => {
     cancelText: assetText('assets.cancel'),
     async onOk() {
       try {
-        const payload = { _id: validKeys, source_type: 'global' };
+        const deleteUrl = scoped ? resolveEndpointUrl(config.deleteUrl) : config.deleteUrl;
+        const payload = scoped
+          ? { _id: validKeys, ...(singleSid ? { scope_id: singleSid } : {}) }
+          : { _id: validKeys, source_type: 'global' };
         if (currentTab === 'stat_finger') {
           payload.name = validKeys;
         }
-        const res = await request.post(config.deleteUrl, payload);
+        const res = await request.post(deleteUrl, payload);
         if (res.code === 200) {
           message.success(assetText('tasks.deletedSuccessfully'));
           clearSelection();
@@ -1315,26 +1687,50 @@ const handleBatchDelete = () => {
   });
 };
 
-// 🚨 核心逻辑调整：去掉 task_id 参数，纯净的全局搜索
+let fetchReqSeq = 0;
+
+// 支持全库与资产组/集团四档数据范围的统一检索
 const fetchData = async () => {
   const currentTab = effectiveTab.value;
   const config = tabConfig[currentTab];
   if (!config) return;
 
+  const resScope = typeof scopeResolution !== 'undefined'
+    ? scopeResolution.value
+    : { isScoped: false, ready: true, isMultiScope: false, singleScopeId: '', queryParams: {} };
+
+  if (!resScope.ready) {
+    dataSource.value = [];
+    pagination.total = 0;
+    loading.value = false;
+    return;
+  }
+
   const currentReqTab = currentTab;
+  const currentReqSig = typeof getScopeSignature === 'function' ? getScopeSignature() : 'all';
+  const reqSeq = typeof fetchReqSeq === 'number' ? ++fetchReqSeq : 0;
   loading.value = true;
   try {
-    const params = { page: pagination.current, size: pagination.pageSize };
-    Object.assign(params, buildAssetFilterParams(searchForm.value, config.searchFields));
+    const activeFields = typeof getActiveSearchFields === 'function'
+      ? getActiveSearchFields(currentTab)
+      : config.searchFields;
+    const params = {
+      page: pagination.current,
+      size: pagination.pageSize,
+      ...(resScope.queryParams || {}),
+    };
+    Object.assign(params, buildAssetFilterParams(searchForm.value, activeFields));
     const orderParam = typeof sortState !== 'undefined' && typeof buildAssetSortOrder === 'function'
       ? buildAssetSortOrder(sortState)
       : '';
     if (orderParam) {
       params.order = orderParam;
     }
-    const res = await request.get(config.url, { params });
-    // 竞态防御：若响应到达时 Tab 已切换，丢弃过期响应
-    if (effectiveTab.value !== currentReqTab) return;
+    const endpoint = typeof resolveEndpointUrl === 'function' ? resolveEndpointUrl(config.url) : config.url;
+    const res = await request.get(endpoint, { params });
+    // 竞态防御：若响应到达时 Tab 或数据范围已切换，丢弃过期响应
+    const latestSig = typeof getScopeSignature === 'function' ? getScopeSignature() : 'all';
+    if (effectiveTab.value !== currentReqTab || latestSig !== currentReqSig || (typeof fetchReqSeq === 'number' && reqSeq !== fetchReqSeq)) return;
 
     if (res.code === 200) {
       const items = res.items || [];
@@ -1352,16 +1748,21 @@ const fetchData = async () => {
       pagination.total = total;
       lastFetchedPage = pagination.current;
       lastFetchedSize = pagination.pageSize;
-      selectionTracker.rememberRows(items, getAssetRowKey, (row) => getAssetRecordDisplayLabel(currentTab, row));
+      const labelFn = typeof formatSelectionLabel === 'function'
+        ? (row) => formatSelectionLabel(currentTab, row)
+        : (row) => getAssetRecordDisplayLabel(currentTab, row);
+      selectionTracker.rememberRows(items, getAssetRowKey, labelFn);
       tabCache.updateMemoryCache(currentTab, dataSource.value, pagination.total, pagination.pageSize);
       tabCache.saveCurrentTab(currentTab, searchForm.value, pagination.current, typeof sortState !== 'undefined' ? { ...sortState } : undefined);
     }
   } catch (error) {
-    if (effectiveTab.value === currentReqTab) {
+    const latestSig = typeof getScopeSignature === 'function' ? getScopeSignature() : 'all';
+    if (effectiveTab.value === currentReqTab && latestSig === currentReqSig) {
       message.error(assetText('tasks.failedToLoadAssetData'));
     }
   } finally {
-    if (effectiveTab.value === currentReqTab) {
+    const latestSig = typeof getScopeSignature === 'function' ? getScopeSignature() : 'all';
+    if (effectiveTab.value === currentReqTab && latestSig === currentReqSig) {
       loading.value = false;
     }
   }
@@ -1372,11 +1773,24 @@ const handleExport = async () => {
   const config = tabConfig[currentTab];
   if (!config || !config.exportUrl) return;
 
+  const resScope = typeof scopeResolution !== 'undefined'
+    ? scopeResolution.value
+    : { isScoped: false, ready: true, queryParams: {} };
+  if (!resScope.ready) return;
+
   try {
     message.loading({ content: assetText('tasks.generatingTypeExport', { type: config.exportName }), key: 'export_data' });
-    const params = { page: 1, size: 100000 };
-    Object.assign(params, buildAssetFilterParams(searchForm.value, config.searchFields));
-    const res = await request.get(config.exportUrl, { params, responseType: 'blob' });
+    const activeFields = typeof getActiveSearchFields === 'function'
+      ? getActiveSearchFields(currentTab)
+      : config.searchFields;
+    const params = {
+      page: 1,
+      size: 100000,
+      ...(resScope.queryParams || {}),
+    };
+    Object.assign(params, buildAssetFilterParams(searchForm.value, activeFields));
+    const exportUrl = typeof resolveEndpointUrl === 'function' ? resolveEndpointUrl(config.exportUrl) : config.exportUrl;
+    const res = await request.get(exportUrl, { params, responseType: 'blob' });
     const isCert = currentTab === 'cert';
     const mimeType = isCert ? 'application/json;charset=utf-8' : 'text/plain;charset=utf-8';
     const ext = isCert ? 'json' : 'txt';
@@ -1385,7 +1799,7 @@ const handleExport = async () => {
     const downloadUrl = window.URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = downloadUrl;
-    link.download = `ARL_Global_${currentTab}_Export.${ext}`;
+    link.download = `${resScope.isScoped ? 'ARL_Scoped' : 'ARL_Global'}_${currentTab}_Export.${ext}`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -1400,6 +1814,7 @@ let isFirstActivation = true;
 let isPageActive = true;
 let suppressTabWatchTarget = null;
 let lastAppliedDeepLinkSig = '';
+let lastSelfSyncedRouteSig = '';
 
 const getRouteDeepLinkSignature = () => {
   const path = route.path || '/asset-search';
@@ -1407,27 +1822,127 @@ const getRouteDeepLinkSignature = () => {
   return `${path}|${route.fullPath || ''}|${queryStr}`;
 };
 
-const clearRouteQuery = () => {
-  lastAppliedDeepLinkSig = '';
-  if ((!route.path || route.path === '/asset-search') && route.query && Object.keys(route.query).length > 0) {
-    const res = router?.replace?.({ path: '/asset-search', query: {} });
-    if (res && typeof res.catch === 'function') {
-      res.catch(() => {});
-    }
+const syncScopeRouteQuery = () => {
+  if (route.path && route.path !== '/asset-search') return;
+  const nextQuery = typeof buildAssetSearchRouteQuery === 'function'
+    ? buildAssetSearchRouteQuery({
+        scopeMode: scopeMode.value,
+        groupId: selectedGroupId.value || '',
+        scopeIds: selectedScopeIds.value,
+      })
+    : {};
+  const currQuery = route.query || {};
+  const nextKeys = Object.keys(nextQuery);
+  const currKeys = Object.keys(currQuery);
+  const sameQuery = nextKeys.length === currKeys.length
+    && nextKeys.every(k => String(currQuery[k] ?? '') === String(nextQuery[k] ?? ''));
+  if (sameQuery) {
+    lastAppliedDeepLinkSig = getRouteDeepLinkSignature();
+    return;
   }
+  lastAppliedDeepLinkSig = '';
+  const res = router?.replace?.({ path: '/asset-search', query: nextQuery });
+  lastSelfSyncedRouteSig = getRouteDeepLinkSignature();
+  lastAppliedDeepLinkSig = lastSelfSyncedRouteSig;
+  if (res && typeof res.then === 'function') {
+    res.then(() => {
+      lastSelfSyncedRouteSig = getRouteDeepLinkSignature();
+      lastAppliedDeepLinkSig = lastSelfSyncedRouteSig;
+    }).catch(() => {});
+  }
+};
+
+const clearRouteQuery = () => {
+  syncScopeRouteQuery();
+};
+
+const triggerScopeRefresh = ({ syncUrl = true } = {}) => {
+  clearSelection();
+  if (!isScopedMode.value && searchForm.value && 'update_date' in searchForm.value) {
+    const nextForm = { ...searchForm.value };
+    delete nextForm.update_date;
+    searchForm.value = nextForm;
+  }
+  pagination.current = 1;
+  lastFetchedPage = 1;
+  tabCache.invalidateAllMemoryCaches();
+  if (syncUrl) {
+    syncScopeRouteQuery();
+  }
+  fetchOverviewCounts();
+  fetchData();
+};
+
+const handleScopeModeChange = (nextMode) => {
+  if (!nextMode || nextMode === scopeMode.value) return;
+  scopeMode.value = nextMode;
+  if (nextMode === 'all' || nextMode === 'managed') {
+    selectedGroupId.value = undefined;
+    selectedScopeIds.value = [];
+  } else if (nextMode === 'group') {
+    selectedScopeIds.value = [];
+    fetchOrgGroups();
+  } else if (nextMode === 'scope') {
+    selectedGroupId.value = undefined;
+  }
+  triggerScopeRefresh({ syncUrl: true });
+};
+
+const handleOrgGroupChange = (val) => {
+  selectedGroupId.value = val || undefined;
+  triggerScopeRefresh({ syncUrl: true });
+};
+
+const handleScopeIdsChange = (ids) => {
+  const maxLimit = typeof MAX_ASSET_SEARCH_SCOPE_IDS === 'number' ? MAX_ASSET_SEARCH_SCOPE_IDS : 100;
+  const rawList = Array.isArray(ids) ? ids : [];
+  if (rawList.length > maxLimit) {
+    message.warning(assetText('assets.maxAssetGroupSelectionNotice'));
+  }
+  selectedScopeIds.value = typeof normalizeAssetScopeIds === 'function'
+    ? normalizeAssetScopeIds(rawList)
+    : rawList.slice(0, maxLimit);
+  triggerScopeRefresh({ syncUrl: true });
+};
+
+const resetToAllScope = () => {
+  scopeMode.value = 'all';
+  selectedGroupId.value = undefined;
+  selectedScopeIds.value = [];
+  triggerScopeRefresh({ syncUrl: true });
 };
 
 const applyDeepLinkFromRoute = () => {
   if (route.path && route.path !== '/asset-search') return false;
+  const sig = getRouteDeepLinkSignature();
+  if (lastSelfSyncedRouteSig && sig === lastSelfSyncedRouteSig) {
+    lastSelfSyncedRouteSig = '';
+    lastAppliedDeepLinkSig = sig;
+    return true;
+  }
+
   const deepLink = parseAssetSearchDeepLink(route.query, tabConfig);
   if (!deepLink) return false;
 
-  const sig = getRouteDeepLinkSignature();
   if (lastAppliedDeepLinkSig && sig === lastAppliedDeepLinkSig) {
     return true;
   }
 
-  const targetTab = deepLink.tab;
+  // 同步深链携带的「数据范围」上下文（未携带范围参数时复位至全库，确保仪表盘漏洞卡片与传统深链口径准确）
+  const nextScope = deepLink.scope || { scopeMode: 'all', groupId: '', scopeIds: [] };
+  const prevScopeSig = getScopeSignature();
+  scopeMode.value = nextScope.scopeMode || 'all';
+  selectedGroupId.value = nextScope.groupId || undefined;
+  selectedScopeIds.value = Array.isArray(nextScope.scopeIds) ? [...nextScope.scopeIds] : [];
+  if (scopeMode.value === 'group') {
+    fetchOrgGroups();
+  }
+  const scopeChanged = prevScopeSig !== getScopeSignature();
+  if (scopeChanged) {
+    tabCache.invalidateAllMemoryCaches();
+  }
+
+  const targetTab = deepLink.tab || effectiveTab.value || 'site';
   const prevTab = activeTab.value;
   if (prevTab !== targetTab) {
     if (!isHydrating.value && prevTab && tabConfig[prevTab]) {
@@ -1438,26 +1953,40 @@ const applyDeepLinkFromRoute = () => {
   }
 
   clearSelection();
-  // 外部带参下钻时干净重置目标页签的历史筛选/操作符/排序与页码，确保结果数与来源卡片口径严格一致
-  tabCache.resetTabState(targetTab);
-  columns.value = tabConfig[targetTab].cols;
-  searchForm.value = { ...deepLink.filters };
-  sortState.field = '';
-  sortState.order = null;
+  // 外部带参下钻（含显式 tab 或筛选字段）时干净重置目标页签的历史筛选/操作符/排序与页码，确保结果数与来源卡片口径严格一致
+  if (deepLink.tab || deepLink.hasFilters) {
+    tabCache.resetTabState(targetTab);
+    columns.value = tabConfig[targetTab].cols;
+    searchForm.value = { ...deepLink.filters };
+    sortState.field = '';
+    sortState.order = null;
+    if (deepLink.hasFilters) {
+      isAdvancedFilterOpen.value = true;
+    }
+    tabCache.saveCurrentTab(targetTab, searchForm.value, 1, { field: '', order: null });
+  } else {
+    columns.value = tabConfig[targetTab].cols;
+    if (!isScopedMode.value && searchForm.value && 'update_date' in searchForm.value) {
+      const nextForm = { ...searchForm.value };
+      delete nextForm.update_date;
+      searchForm.value = nextForm;
+    }
+  }
   pagination.current = 1;
   lastFetchedPage = 1;
-  if (deepLink.hasFilters) {
-    isAdvancedFilterOpen.value = true;
-  }
 
-  tabCache.saveCurrentTab(targetTab, searchForm.value, 1, { field: '', order: null });
   lastAppliedDeepLinkSig = sig;
+  if (scopeChanged && !isHydrating.value) {
+    fetchOverviewCounts();
+  }
   fetchData();
   return true;
 };
 
 const onSearch = () => {
-  if (typeof clearRouteQuery === 'function') {
+  if (typeof syncScopeRouteQuery === 'function') {
+    syncScopeRouteQuery();
+  } else if (typeof clearRouteQuery === 'function') {
     clearRouteQuery();
   }
   pagination.current = 1;
@@ -1466,7 +1995,9 @@ const onSearch = () => {
   fetchData();
 };
 const resetSearch = () => {
-  if (typeof clearRouteQuery === 'function') {
+  if (typeof syncScopeRouteQuery === 'function') {
+    syncScopeRouteQuery();
+  } else if (typeof clearRouteQuery === 'function') {
     clearRouteQuery();
   }
   searchForm.value = {};
@@ -1525,7 +2056,7 @@ watch(activeTab, (newVal, oldVal) => {
     tabCache.saveCurrentTab(oldVal, searchForm.value, pagination.current, { ...sortState });
   }
   if (!isHydrating.value) {
-    clearRouteQuery();
+    syncScopeRouteQuery();
   }
   clearSelection();
 
@@ -1558,7 +2089,14 @@ watch(
   () => getRouteDeepLinkSignature(),
   () => {
     if (!isPageActive || (route.path && route.path !== '/asset-search')) return;
-    applyDeepLinkFromRoute();
+    if (applyDeepLinkFromRoute()) return;
+    // 浏览器后退或菜单干净导航至无参 /asset-search 时，将非全库范围复位为全库
+    if (Object.keys(route.query || {}).length === 0 && scopeMode.value !== 'all') {
+      scopeMode.value = 'all';
+      selectedGroupId.value = undefined;
+      selectedScopeIds.value = [];
+      triggerScopeRefresh({ syncUrl: false });
+    }
   }
 );
 
@@ -1610,20 +2148,55 @@ onActivated(() => {
     lastObservedMutationVersion = assetMutationVersion.value;
     tabCache.invalidateAllMemoryCaches();
     clearSelection();
+    if (scopeMode.value === 'group') {
+      fetchOrgGroups(true);
+    }
   }
+
+  // KeepAlive 复用时自动剔除在其他页面已删除的资产组 ID
+  let prunedDeletedScopes = false;
+  if (
+    typeof deletedScopeIdSet !== 'undefined'
+    && deletedScopeIdSet.size > 0
+    && scopeMode.value === 'scope'
+    && selectedScopeIds.value.length > 0
+  ) {
+    const surviving = selectedScopeIds.value.filter(id => !deletedScopeIdSet.has(String(id)));
+    if (surviving.length !== selectedScopeIds.value.length) {
+      selectedScopeIds.value = surviving;
+      prunedDeletedScopes = true;
+      tabCache.invalidateAllMemoryCaches();
+      clearSelection();
+      syncScopeRouteQuery();
+    }
+  }
+
   if (isFirstActivation) {
     isFirstActivation = false;
-    if (mutated) {
+    if (mutated || prunedDeletedScopes) {
       fetchOverviewCounts();
       fetchData();
     }
     return;
   }
 
-  // 页面被 keep-alive 复用时同步刷新徽标，并优先响应来自仪表盘/MCP 中心的外部深链参数
-  fetchOverviewCounts();
+  // 优先响应来自仪表盘/资产组页/MCP 中心的外部深链参数；
+  // 若从左侧菜单干净点击进入无参 /asset-search 且当前残留非全库范围，自动复位回全库避免隐藏过滤误导
   const deepLinkApplied = applyDeepLinkFromRoute();
-  if (!deepLinkApplied && mutated) {
+  if (deepLinkApplied) {
+    fetchOverviewCounts();
+    return;
+  }
+  if (Object.keys(route.query || {}).length === 0 && scopeMode.value !== 'all') {
+    scopeMode.value = 'all';
+    selectedGroupId.value = undefined;
+    selectedScopeIds.value = [];
+    triggerScopeRefresh({ syncUrl: false });
+    return;
+  }
+
+  fetchOverviewCounts();
+  if (mutated || prunedDeletedScopes) {
     fetchData();
   }
 });
@@ -1634,7 +2207,7 @@ onUnmounted(() => {
 
 
 
-// 风险任务下发 (全局模式)
+// 风险任务下发 (支持全库与资产组范围模式)
 const riskVisible = ref(false);
 const riskSubmitLoading = ref(false);
 const policyOptions = ref([]);
@@ -1643,6 +2216,11 @@ const targetCount = ref(0);
 const currentResultSetId = ref('');
 
 const openRiskModal = async () => {
+  const resScope = typeof scopeResolution !== 'undefined'
+    ? scopeResolution.value
+    : { isScoped: false, ready: true, singleScopeId: '', queryParams: {} };
+  if (!resScope.ready) return;
+
   const selectedIds = hasSelected.value ? selectedRowKeys.value.filter(k => k != null && k !== '') : [];
   targetCount.value = selectedIds.length > 0 ? selectedIds.length : pagination.total;
   if (targetCount.value === 0) return message.warning(assetText('tasks.noAssetTargetsAreAvailableForScanning'));
@@ -1654,11 +2232,23 @@ const openRiskModal = async () => {
   message.loading({ content: assetText('assets.preparingAllMatchingAssets'), key: 'risk_prepare' });
 
   try {
+    const saveResultSetUrl = typeof resolveEndpointUrl === 'function'
+      ? resolveEndpointUrl('/site/save_result_set/')
+      : '/site/save_result_set/';
+    const activeFields = typeof getActiveSearchFields === 'function'
+      ? getActiveSearchFields(effectiveTab.value)
+      : tabConfig[effectiveTab.value].searchFields;
     const policyPromise = request.get('/policy/', { params: { size: 1000 } });
     const resultSetPromise = selectedIds.length > 0
-      ? request.post('/site/save_result_set/', { _id: selectedIds })
-      : request.get('/site/save_result_set/', {
-          params: buildAssetFilterParams(searchForm.value, tabConfig[effectiveTab.value].searchFields)
+      ? request.post(saveResultSetUrl, {
+          _id: selectedIds,
+          ...(resScope.singleScopeId ? { scope_id: resScope.singleScopeId } : {}),
+        })
+      : request.get(saveResultSetUrl, {
+          params: {
+            ...(resScope.queryParams || {}),
+            ...buildAssetFilterParams(searchForm.value, activeFields),
+          },
         });
     const [policyRes, resultSetRes] = await Promise.all([policyPromise, resultSetPromise]);
 
@@ -1690,9 +2280,14 @@ const submitRiskTask = async () => {
   if (!riskForm.policy_id || !riskForm.name) return message.warning(assetText('assets.completeAllRequiredFields'));
   riskSubmitLoading.value = true;
   try {
+    const singleSid = typeof scopeResolution !== 'undefined' ? scopeResolution.value.singleScopeId : '';
     const res = await request.post('/task/policy/', {
-      name: riskForm.name, task_tag: 'risk_cruising', target: '',
-      policy_id: riskForm.policy_id, result_set_id: currentResultSetId.value
+      name: riskForm.name,
+      task_tag: 'risk_cruising',
+      target: '',
+      policy_id: riskForm.policy_id,
+      result_set_id: currentResultSetId.value,
+      ...(singleSid ? { related_scope_id: singleSid } : {}),
     });
     if (res.code === 200) {
       message.success(assetText('tasks.riskScanningTaskCreated'));
@@ -1717,10 +2312,12 @@ const openCidrDetail = (record) => {
 onDeactivated(() => {
   isPageActive = false;
   lastAppliedDeepLinkSig = '';
+  lastSelfSyncedRouteSig = '';
   cipDetailModalVisible.value = false;
   previewVisible.value = false;
   riskVisible.value = false;
   fingerModalVisible.value = false;
+  chainDrawerOpen.value = false;
 });
 </script>
 
@@ -1971,7 +2568,58 @@ onDeactivated(() => {
   font-weight: 600;
 }
 
-/* 全库 / 资产组范围的显式标注：两页 tab 结构一致，需明确各自数据范围避免误读 */
+/* 顶部四档数据范围控制条与显式口径标注 */
+.scope-control-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.scope-control-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.scope-control-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.scope-control-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--arl-text-secondary);
+  white-space: nowrap;
+}
+
+.scope-picker-select {
+  width: 240px;
+}
+
+.scope-picker-multi {
+  width: 320px;
+  max-width: 100%;
+}
+
+.scope-opt-count {
+  margin-left: 6px;
+  font-size: 11px;
+  color: var(--arl-text-secondary);
+}
+
+.scope-shortcut-btn {
+  padding: 0 4px;
+  font-size: 12px;
+}
+
 .scope-hint-line {
   display: flex;
   align-items: center;
@@ -1991,6 +2639,44 @@ onDeactivated(() => {
   color: var(--arl-theme-color);
   background: var(--arl-theme-soft-bg);
   border: 1px solid var(--arl-theme-soft-border);
+}
+
+.scope-name-tag {
+  margin: 0;
+  cursor: pointer;
+  max-width: 155px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
+}
+
+.asset-primary-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.chain-action-btn {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 7px;
+  font-size: 11px;
+  line-height: 1.5;
+  border-radius: 4px;
+  border: 1px solid var(--arl-theme-soft-border);
+  background: var(--arl-theme-soft-bg);
+  color: var(--arl-theme-color);
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.chain-action-btn:hover {
+  background: var(--arl-theme-color);
+  color: #fff;
+  border-color: var(--arl-theme-color);
 }
 .site-header { line-height: 1.5; word-break: break-all; }
 .site-img { width: 16px; height: 16px; margin-right: 8px; vertical-align: middle; }

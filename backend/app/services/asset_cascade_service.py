@@ -1955,11 +1955,57 @@ def cascade_delete_dimension_records(category, ids_or_keys, source_type, scope_i
     """
     12 维资产（底层 13 对集合）统一级联删除引擎。
     遵循三端作用域契约：
-      - source_type == 'asset'  : 仅清 scope_id 及显式绑定该组的 bound_task_ids
+      - source_type == 'asset'  : 仅清 scope_id 及显式绑定该组的 bound_task_ids；
+                                  若未指定单 scope_id 且入参命中多个不同资产组的记录，按记录真实 scope_id
+                                  分组逐组隔离执行，彻底规避跨组笛卡尔积级联误删。
       - source_type == 'task'   : 清当前任务；若任务显式绑定了资产组 A，同步清 A 及 bound_task_ids(A)；独立任务绝不碰 asset_*
       - source_type == 'global' : 全库双表穿透删除（用于全局「资产搜索」入口）
     """
     with _use_db_getter(db_getter):
+        if source_type == "asset" and not scope_id and category in UNPREFIXED_COLLECTIONS:
+            keys = [x.strip() for x in (ids_or_keys or []) if isinstance(x, str) and x.strip()]
+            if keys and len(keys) <= MAX_BATCH_DELETE_SIZE:
+                obj_ids = [ObjectId(k) for k in keys if ObjectId.is_valid(k)]
+                str_keys = [k for k in keys if not ObjectId.is_valid(k)]
+                if obj_ids and not str_keys:
+                    primary_col = f"asset_{category}"
+                    grouped_by_scope = {}
+                    for chunk in _chunked(obj_ids):
+                        for doc in _db(primary_col).find({"_id": {"$in": chunk}}, {"_id": 1, "scope_id": 1}):
+                            sid = str(doc.get("scope_id") or "").strip()
+                            grouped_by_scope.setdefault(sid, []).append(str(doc["_id"]))
+                    distinct_non_empty_scopes = [sid for sid in grouped_by_scope if sid]
+                    if len(distinct_non_empty_scopes) > 1 or (
+                        len(distinct_non_empty_scopes) == 1 and "" in grouped_by_scope
+                    ):
+                        total_deleted = 0
+                        affected_scopes = []
+                        affected_tasks = []
+                        seen_scopes = set()
+                        seen_tasks = set()
+                        for sid, sid_keys in grouped_by_scope.items():
+                            sub_res = _cascade_delete_dimension_records_impl(
+                                category=category,
+                                ids_or_keys=sid_keys,
+                                source_type="asset",
+                                scope_id=sid or None,
+                                task_id=task_id,
+                            )
+                            total_deleted += int(sub_res.get("deleted_count") or 0)
+                            for s in (sub_res.get("affected_scope_ids") or []):
+                                if s not in seen_scopes:
+                                    seen_scopes.add(s)
+                                    affected_scopes.append(s)
+                            for t in (sub_res.get("affected_task_ids") or []):
+                                if t not in seen_tasks:
+                                    seen_tasks.add(t)
+                                    affected_tasks.append(t)
+                        return {
+                            "deleted_count": total_deleted,
+                            "affected_scope_ids": affected_scopes,
+                            "affected_task_ids": affected_tasks,
+                        }
+
         return _cascade_delete_dimension_records_impl(
             category=category,
             ids_or_keys=ids_or_keys,
@@ -1993,7 +2039,10 @@ def _cascade_delete_dimension_records_impl(category, ids_or_keys, source_type, s
     matched_docs = []
     if obj_ids:
         for chunk in _chunked(obj_ids):
-            matched_docs.extend(list(_db(primary_col).find({"_id": {"$in": chunk}})))
+            find_q = {"_id": {"$in": chunk}}
+            if source_type == "asset" and scope_id:
+                find_q["scope_id"] = str(scope_id)
+            matched_docs.extend(list(_db(primary_col).find(find_q)))
 
     if category == "cip" and str_keys:
         cidr_q = {"cidr_ip": {"$in": str_keys}}

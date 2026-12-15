@@ -41,15 +41,19 @@ def assigned(node, names):
 
 def load_base(conn):
     env = dict(Resource=Resource, fields=fields, reqparse=reqparse, re=re, json=__import__('json'),
-               ObjectId=ObjectId, copy=copy, datetime=datetime, quote=quote, time=time, make_response=make_response, conn=conn)
+               ObjectId=ObjectId, copy=copy, datetime=datetime, quote=quote, time=time, make_response=make_response,
+               conn=conn, request=request, has_request_context=has_request_context,
+               utils=types.SimpleNamespace(conn_db=conn))
     execute_nodes(ROOT / 'app/utils/wih_export.py', env, lambda n: isinstance(n, ast.FunctionDef))
+    execute_nodes(ROOT / 'app/helpers/asset_scope_filter.py', env,
+                  lambda n: assigned(n, ('MAX_SCOPE_IDS', 'UNASSIGNED_GROUP_ID', 'VALID_SCOPE_MODES', 'ASSET_SCOPE_EXTRA_SEARCH_FIELDS')) or
+                  isinstance(n, (ast.ClassDef, ast.FunctionDef)))
     execute_nodes(ROOT / 'app/routes/__init__.py', env,
                   lambda n: assigned(n, ('base_query_fields', 'EQUAL_FIELDS')) or
                   isinstance(n, ast.ClassDef) and n.name == 'ARLResource' or
                   isinstance(n, ast.FunctionDef) and n.name == 'get_arl_parser')
     execute_nodes(ROOT / 'app/routes/http_status.py', env,
                   lambda n: isinstance(n, (ast.ClassDef, ast.FunctionDef)))
-    env.update(request=request, has_request_context=has_request_context)
     return env
 
 

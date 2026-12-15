@@ -203,6 +203,8 @@ def mcp_tool_guard(tool_name):
                 or str(arguments.get('query') or '').strip()
                 or str(arguments.get('task_id') or '').strip()
                 or str(arguments.get('scope_id') or '').strip()
+                or str(arguments.get('group_id') or '').strip()
+                or str(arguments.get('scope_ids') or '').strip()
                 or str(arguments.get('keyword') or '').strip()
                 or str(arguments.get('finger') or '').strip()
                 or str(arguments.get('service_name') or '').strip()
@@ -333,6 +335,8 @@ class MCPSearchAssets(Resource):
         asset_type = request.args.get('asset_type', 'site').strip()
         task_id = request.args.get('task_id', '').strip()
         scope_id = request.args.get('scope_id', '').strip()
+        scope_ids = request.args.get('scope_ids', '').strip()
+        group_id = request.args.get('group_id', '').strip()
         limit = request.args.get('limit', MCP_SEARCH_DEFAULT_LIMIT)
         page = request.args.get('page', 1)
         finger = request.args.get('finger', '').strip()
@@ -354,6 +358,8 @@ class MCPSearchAssets(Resource):
             port=port,
             service_name=service_name,
             record_type=record_type,
+            scope_ids=scope_ids or None,
+            group_id=group_id,
         )
         return (result, 400) if is_err else result
 
@@ -412,9 +418,17 @@ class MCPAttackSurfaceSummary(Resource):
     def get(self):
         """MCP 资产组/任务攻击面全维度鸟瞰聚合接口"""
         scope_id = request.args.get('scope_id', '').strip()
+        scope_ids = request.args.get('scope_ids', '').strip()
+        group_id = request.args.get('group_id', '').strip()
         task_id = request.args.get('task_id', '').strip()
         top_n = request.args.get('top_n', 15)
-        result, is_err = get_mcp_attack_surface_summary(scope_id=scope_id, task_id=task_id, top_n=top_n)
+        result, is_err = get_mcp_attack_surface_summary(
+            scope_id=scope_id,
+            task_id=task_id,
+            top_n=top_n,
+            scope_ids=scope_ids or None,
+            group_id=group_id,
+        )
         return (result, 400) if is_err else result
 
 

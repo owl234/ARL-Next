@@ -174,10 +174,10 @@ ARL-Next MCP 注册了 11 项标准化工具，默认开启 9 项只读情报、
 | 工具名称 | 核心职责 | 默认权限 | 典型应用场景 |
 | :--- | :--- | :--- | :--- |
 | `get_asset_profile` | 五维资产画像下钻 | **只读（开放）** | 查询指定域名、IP 或 URL 的端口服务、Web 指纹、证书（含 `asset_cert` 兜底）、历史漏洞及敏感泄露；支持可选 `scope_id` 限定资产组 `asset_*` 索引切片与 30s 缓存，按域名查询时自动隔离同 IP CDN/WAF 旁站到 `same_ip_sites` |
-| `get_attack_surface_summary` | 攻击面全局鸟瞰 | **只读（开放）** | 按 `scope_id` 或 `task_id` 一跳获取 13 维资产精确计数、Top Web 指纹（`stat_finger`）、Top 非标端口与服务、WIH 高危凭据类别、Top C 段（`cip`）、NPoC 协议分布及漏洞摘要 |
+| `get_attack_surface_summary` | 攻击面全局鸟瞰 | **只读（开放）** | 按 `scope_id`、多 `scope_ids`、集团 `group_id`（含 `unassigned`）或 `task_id` 一跳获取 13 维资产精确计数、Top Web 指纹（`stat_finger`）、Top 非标端口与服务、WIH 高危凭据类别、Top C 段（`cip`）、NPoC 协议分布及漏洞摘要 |
 | `get_enterprise_profile` | 企业全景生态画像 | **只读（开放）** | 查询企业组织架构、ICP 备案域名、移动 APP、小程序、快应用、公众号、微博及投资控股关系 |
 | `list_enterprises` | 企业全景任务发现 | **只读（开放）** | 分页列出全部企业测绘任务（`icp_task`，含尚未建立资产组的企业），获取 `task_id`、测绘状态及关联资产组信息 |
-| `search_assets` | 10 类资产分页条件检索 | **只读（开放）** | 跨 `site`/`domain`/`ip`/`vuln`（含 Nuclei）/`service`/`fileleak`/`wih`/`url`/`cert`/`npoc_service` 检索；支持 `finger`/`status_code`/`port`/`service_name`/`record_type`/`page` 筛选与精确 `total_matched` 计数 |
+| `search_assets` | 10 类资产分页条件检索 | **只读（开放）** | 跨 `site`/`domain`/`ip`/`vuln`（含 Nuclei）/`service`/`fileleak`/`wih`/`url`/`cert`/`npoc_service` 检索；支持 `task_id`/`scope_id`/`scope_ids`/`group_id`（互斥）及 `finger`/`status_code`/`port`/`service_name`/`record_type`/`page` 筛选与精确 `total_matched` 计数 |
 | `get_task_status` | 单任务状态跟踪 | **只读（开放）** | 查询指定 24 位任务 ID 的执行状态、起止时间与资产统计摘要 |
 | `list_tasks` | 扫描任务分页发现 | **只读（开放）** | 按名称/目标关键词与运行状态筛选任务列表，获取 `task_id` 与产出统计 |
 | `list_asset_groups` | 资产组分页发现 | **只读（开放）** | 枚举资产组 `scope_id`、范围预览及 13 维精确资产计数（支持 `all`/`domain`/`ip`/`mixed`） |

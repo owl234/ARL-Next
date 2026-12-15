@@ -1,6 +1,7 @@
 from flask_restx import fields, Namespace
 from app.utils import get_logger, auth
 from . import base_query_fields, ARLResource, get_arl_parser
+from app.helpers.asset_scope_filter import ASSET_SCOPE_EXTRA_SEARCH_FIELDS
 from app.modules import ErrorMsg
 from app import utils
 
@@ -32,6 +33,7 @@ base_search_fields = {
     "cdn_name": fields.String(description="CDN 厂商名称"),
     "is_cdn": fields.String(description="是否为CDN (true/false)")
 }
+base_search_fields.update(ASSET_SCOPE_EXTRA_SEARCH_FIELDS)
 
 # 合并分页排序基础字段
 base_search_fields.update(base_query_fields)
@@ -42,6 +44,7 @@ base_search_fields.update(base_query_fields)
 # ==========================================
 @ns.route('/')
 class ARLAssetIP(ARLResource):
+    asset_scope_filter_enabled = True
     parser = get_arl_parser(base_search_fields, location='args')
 
     @auth
@@ -62,6 +65,7 @@ class ARLAssetIP(ARLResource):
 # ==========================================
 @ns.route('/export/')
 class ARLAssetIPExport(ARLResource):
+    asset_scope_filter_enabled = True
     parser = get_arl_parser(base_search_fields, location='args')
 
     @auth
@@ -82,6 +86,7 @@ class ARLAssetIPExport(ARLResource):
 # ==========================================
 @ns.route('/export_ip/')
 class ARLIPExportIp(ARLResource):
+    asset_scope_filter_enabled = True
     parser = get_arl_parser(base_search_fields, location='args')
 
     @auth
@@ -102,6 +107,7 @@ class ARLIPExportIp(ARLResource):
 # ==========================================
 @ns.route('/export_domain/')
 class ARLIPExportDomain(ARLResource):
+    asset_scope_filter_enabled = True
     parser = get_arl_parser(base_search_fields, location='args')
 
     @auth

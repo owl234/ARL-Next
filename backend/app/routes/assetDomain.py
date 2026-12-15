@@ -3,6 +3,7 @@ from flask_restx import fields, Namespace
 from app import utils
 from app.utils import get_logger, auth
 from . import base_query_fields, ARLResource, get_arl_parser
+from app.helpers.asset_scope_filter import ASSET_SCOPE_EXTRA_SEARCH_FIELDS
 from app.modules import ErrorMsg
 from app.helpers import submit_task_task, get_ip_domain_list, get_options_by_policy_id
 from app.modules import TaskTag
@@ -28,6 +29,7 @@ base_search_fields = {
     "update_date__dlt": fields.String(description="更新时间小于等于"),
     'scope_id': fields.String(description="范围 ID")
 }
+base_search_fields.update(ASSET_SCOPE_EXTRA_SEARCH_FIELDS)
 
 # 合并分页排序基础字段
 base_search_fields.update(base_query_fields)
@@ -45,6 +47,7 @@ add_domain_fields = ns.model('addAssetDomain',  {
 
 @ns.route('/')
 class ARLAssetDomain(ARLResource):
+    asset_scope_filter_enabled = True
     parser = get_arl_parser(base_search_fields, location='args')
 
     # ==========================================
@@ -198,6 +201,7 @@ class DeleteARLAssetDomain(ARLResource):
 # ==========================================
 @ns.route('/export/')
 class ARLAssetDomainExport(ARLResource):
+    asset_scope_filter_enabled = True
     parser = get_arl_parser(base_search_fields, location='args')
 
     @auth

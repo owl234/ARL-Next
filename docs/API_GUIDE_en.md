@@ -279,12 +279,22 @@ Existing `/api/wih/` and `/api/asset_wih/` JSON lists return observations under 
 
 With no received HTTP response, `state=error` uses `timeout`, `connection_error`, `tls_error`, `request_error` or `time_budget`, without raw exception messages. Unattempted candidates use `state=skipped` with `reason` set to `unsupported_method`, `unresolved_url`, `outside_origin`, `excluded`, `site_quota` or `site_budget`. Asset-group monitoring refreshes existing observations without repeating new-record notifications. Passive scans after disabling probes preserve earlier observations; use `checked_at` for their age. All nested fields are optional and require no historical migration or backfill.
 
-### Dimension Counts
+### Dimension Counts & Multi-Group / Organization Scoped Search
 
-`GET /api/asset_overview/count` returns counts for all 13 underlying asset collections in a single response to render per-tab badges without issuing one count request per dimension. An optional `scope_id` query parameter selects the counting scope:
+`GET /api/asset_overview/count` returns counts for all 13 underlying asset collections in a single response to render per-tab badges without issuing one count request per dimension. Optional scope parameters `scope_mode`, `scope_id`, `scope_ids`, and `group_id` select the counting scope (`scope_id`, `scope_ids`, and `group_id` are mutually exclusive):
 
-- **Omitted `scope_id`**: Returns global aggregate totals across the 13 unprefixed collections (`site`, `domain`, `ip`, etc.).
-- **With `scope_id=<asset_scope_id>`**: Returns per-dimension totals across the 13 `asset_*` collections (`asset_site`, `asset_domain`, etc.) for that asset group, matching the `total` of each `/api/asset_*/` list endpoint.
+- **Default / `scope_mode=all` (no scope parameters)**: Returns global aggregate totals across the 13 unprefixed collections (`site`, `domain`, `ip`, etc., including standalone tasks).
+- **`scope_mode=managed`**: Returns totals across all managed asset groups (full 13 `asset_*` collections).
+- **`scope_id=<asset_scope_id>`**: Returns per-dimension `asset_*` totals for a single asset group.
+- **`scope_ids=<id1,id2,...>`**: Returns combined `asset_*` totals for up to 100 comma-separated 24-hex asset group IDs.
+- **`group_id=<group_id|unassigned>`**: Expands asset groups belonging to the organization group (or `unassigned` for ungrouped asset groups) and counts their `asset_*` records; an organization group with no asset groups returns all zeros without falling back to the full collection.
+
+All 13 `/api/asset_*/` list, export, and `/api/asset_site/save_result_set/` endpoints also accept `scope_id`, `scope_ids` (comma-separated, up to 100 24-hex ObjectIds), and `group_id` (24-hex ObjectId or `unassigned`), rejecting conflicting or malformed parameters with HTTP 400:
+
+- **Scope Metadata Enrichment**: `/api/asset_*/` list responses resolve `scope_name` (and optional `group_name`) for unique `scope_id` values on the current page in a single batched `asset_scope` lookup.
+- **Cross-Group Counting Semantics**: Except `asset_stat_finger` (which aggregates counts by fingerprint name across matched groups), all other `asset_*` dimensions (including `asset_service` and `asset_cip`) return per-group inventory rows without cross-group deduplication, staying strictly aligned with `/api/asset_overview/count`.
+- **URL Length Filter Parity**: `GET /api/asset_url/` and `GET /api/asset_url/export/` support `content_length__gt` and `content_length__lt` in addition to exact `content_length`.
+- **UI Data Scope Modes**: The **Asset Search** view provides 4 scope modes (`all`, `managed`, `group`, `scope`) synchronized bidirectionally with URL query parameters (`scope_mode`, `group_id`, `scope_id`); Dashboard site total and Top fingerprint cards drill down with `scope_mode=managed` to align with `asset_site` counts.
 
 Example response:
 
@@ -302,7 +312,7 @@ Example response:
 ```
 
 > [!IMPORTANT]
-> - Omitting `scope_id` returns **global unprefixed collection aggregates**, whereas providing `scope_id` returns **asset-group `asset_*` totals**; do not conflate the two scopes;
+> - Omitting scope parameters (`all`) returns **global unprefixed collection aggregates**, whereas `scope_mode=managed` or providing `scope_id` / `scope_ids` / `group_id` returns **managed `asset_*` inventory totals** (multi-group unions keep per-group rows except `stat_finger`); do not conflate the two scopes;
 > - `counts` returns totals for all **13 underlying asset collections**; the UI views (**Asset search**, **Asset group details**, **Task details**, and the asset relationship profile drawer) consistently present **12 asset dimensions** (including `nuclei_result`), where `service` fuses Nmap port services and Python plugin services per `(ip, port_id)` endpoint on the backend (the `npoc_service` collection is retained for internal scan pipelines and backward compatibility). The **Services** badge matches `total` from `GET /api/service/` (deduplicated globally by `(ip, port_id)` across tasks) and `GET /api/asset_service/`;
 > - Each dimension's counting rule matches its corresponding list endpoint — for example global `service` counts distinct `(ip, port_id)` endpoints across tasks, `cip` counts distinct C-blocks, and `stat_finger` counts distinct fingerprint names, rather than raw document counts;
 > - A dimension whose count fails is returned as `null`. Clients should treat it as "unknown" and avoid rendering it as `0`.
@@ -320,7 +330,7 @@ All 26 dimension delete endpoints (13 unprefixed `/api/<dim>/delete/`, including
 
 - **Batch Limit & Input Validation**: Each delete call accepts at most **500** target identifiers (`_id` / `name` / CIDR); empty lists, invalid IDs, or oversized batches fail fast with business error `code: 400`. Both `GET /api/stat_finger/` and `GET /api/asset_stat_finger/` project `"_id"` equal to the fingerprint `name`, and their delete endpoints accept `_id` or `name`. `POST /api/cip/delete/` and `POST /api/asset_cip/delete/` accept both 24-hex ObjectIds and CIDR strings.
 - **Scope Isolation (`source_type`)**:
-  - **Asset Group Namespace (`/api/asset_<dim>/delete/`)**: Accepts optional `scope_id`; deletes strictly within that group's `asset_*` collections and tasks explicitly bound to it (`scope_id`, `sync_scope_id`, `synced_scope_id`, `options.scope_id`, `options.related_scope_id`, `options.scheduler_id`), leaving other asset groups and unbound standalone tasks intact.
+  - **Asset Group Namespace (`/api/asset_<dim>/delete/`)**: Accepts optional `scope_id`; deletes strictly within that group's `asset_*` collections and tasks explicitly bound to it (`scope_id`, `sync_scope_id`, `synced_scope_id`, `options.scope_id`, `options.related_scope_id`, `options.scheduler_id`), leaving other asset groups and unbound standalone tasks intact. When a batch deletion without a single `scope_id` spans records belonging to multiple asset groups, the backend groups records by each record's actual `scope_id` and runs isolated per-group cascade deletes to prevent cross-group spillover.
   - **Task & Global Namespace (`/api/<dim>/delete/`)**: Accepts optional `task_id` and `source_type` (`"task"` default or `"global"`). Under `"task"`, deletion stays scoped to the target task (plus its explicitly bound asset group and sibling bound tasks if bound); pass `"source_type": "global"` explicitly to cascade across all asset groups and tasks.
 - **Hierarchy Cascade & Derived Rebuilds**:
   - Deleting higher-level entities cascades down the asset hierarchy (e.g., deleting a domain removes matching sites, URLs, file leaks, vulns, Nuclei findings, WIH records, and orphan IPs unreferenced by surviving domains or CIDR configs; deleting an IP unbinds `domain.ips` while preserving the domain; deleting a `service` strips only the exact `(service_name, ip, port_id)` endpoints in that document without wiping unrelated IPs sharing the same service name; deleting `stat_finger` pulls the fingerprint entry from host sites while retaining the sites).

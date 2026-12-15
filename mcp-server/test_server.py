@@ -514,6 +514,69 @@ class MCPTests(unittest.TestCase):
             mock_get.assert_called_with('/mcp/asset_profile', {'target': 'api.example.com', 'scope_id': sid})
             self.assertIn('scope_id', server.TOOL_GET_ASSET_PROFILE['inputSchema']['properties'])
 
+    def test_search_assets_and_summary_forward_scope_ids_and_group_id(self):
+        sid_a = '603c65316591e73dd717d101'
+        sid_b = '603c65316591e73dd717d102'
+        gid = '603c65316591e73dd717d201'
+
+        self.assertIn('scope_ids', server.TOOL_SEARCH_ASSETS['inputSchema']['properties'])
+        self.assertIn('group_id', server.TOOL_SEARCH_ASSETS['inputSchema']['properties'])
+        self.assertIn('scope_ids', server.TOOL_GET_ATTACK_SURFACE_SUMMARY['inputSchema']['properties'])
+        self.assertIn('group_id', server.TOOL_GET_ATTACK_SURFACE_SUMMARY['inputSchema']['properties'])
+
+        with patch.object(server, '_request_api', return_value=(200, {'status': 'success', 'items': [], 'total': 0})) as mock_get:
+            # 1. search_assets 透传 scope_ids（列表自动归一化为逗号串）
+            res = server.handle_request({
+                'jsonrpc': '2.0', 'id': 50, 'method': 'tools/call',
+                'params': {'name': 'search_assets', 'arguments': {
+                    'asset_type': 'site', 'scope_ids': [sid_a, sid_b], 'query': 'portal'
+                }}
+            })['result']
+            self.assertFalse(res['isError'])
+            mock_get.assert_called_with('/mcp/search_assets', {
+                'asset_type': 'site', 'limit': 10, 'scope_ids': f'{sid_a},{sid_b}', 'query': 'portal'
+            })
+
+            # 2. search_assets 透传 group_id=unassigned
+            res = server.handle_request({
+                'jsonrpc': '2.0', 'id': 51, 'method': 'tools/call',
+                'params': {'name': 'search_assets', 'arguments': {
+                    'asset_type': 'vuln', 'group_id': 'unassigned'
+                }}
+            })['result']
+            self.assertFalse(res['isError'])
+            mock_get.assert_called_with('/mcp/search_assets', {
+                'asset_type': 'vuln', 'limit': 10, 'group_id': 'unassigned'
+            })
+
+            # 3. get_attack_surface_summary 透传 group_id 与 scope_ids
+            res = server.handle_request({
+                'jsonrpc': '2.0', 'id': 52, 'method': 'tools/call',
+                'params': {'name': 'get_attack_surface_summary', 'arguments': {'group_id': gid, 'top_n': 15}}
+            })['result']
+            self.assertFalse(res['isError'])
+            mock_get.assert_called_with('/mcp/attack_surface_summary', {'group_id': gid, 'top_n': 15})
+
+            res = server.handle_request({
+                'jsonrpc': '2.0', 'id': 53, 'method': 'tools/call',
+                'params': {'name': 'get_attack_surface_summary', 'arguments': {'scope_ids': f'{sid_a},{sid_b}'}}
+            })['result']
+            self.assertFalse(res['isError'])
+            mock_get.assert_called_with('/mcp/attack_surface_summary', {'scope_ids': f'{sid_a},{sid_b}'})
+
+        # 4. 互斥参数在客户端即拦截报错
+        bad_search = server.handle_request({
+            'jsonrpc': '2.0', 'id': 54, 'method': 'tools/call',
+            'params': {'name': 'search_assets', 'arguments': {'scope_id': sid_a, 'group_id': gid}}
+        })['result']
+        self.assertTrue(bad_search['isError'])
+
+        bad_summary = server.handle_request({
+            'jsonrpc': '2.0', 'id': 55, 'method': 'tools/call',
+            'params': {'name': 'get_attack_surface_summary', 'arguments': {'scope_ids': sid_a, 'group_id': gid}}
+        })['result']
+        self.assertTrue(bad_summary['isError'])
+
 
 if __name__ == '__main__':
     unittest.main()
