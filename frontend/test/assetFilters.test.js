@@ -39,6 +39,7 @@ function pageFixture(name, tab = 'site') {
     pagination: { current: 2, pageSize: 20, total: 2 }, taskId: ref('task-a'), scope_id: ref('scope-a'), targetName: ref('fixture'),
     loading: ref(false), dataSource: ref([]), selectedRowKeys: ref([]), hasSelected: ref(false), asmCounts: {},
     selectionTracker: { rememberRows() {}, syncSelection() {}, getLabels: () => [], clear() {} },
+    rememberSiteSelectionUrls() {},
     getAssetRowKey: r => r?._id || r?.id,
     getAssetRecordDisplayLabel: () => '',
     tabCache: { updateMemoryCache() {}, saveCurrentTab() {}, resetTabState() {},

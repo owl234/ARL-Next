@@ -233,6 +233,7 @@ test('三页排序状态透传为后端 order 参数并在重置时清空', asyn
       dataSource: ref([]),
       asmCounts: {},
       selectionTracker: { rememberRows() {}, syncSelection() {}, getLabels: () => [], clear() {} },
+      rememberSiteSelectionUrls() {},
       getAssetRowKey: r => r?._id || r?.id,
       getAssetRecordDisplayLabel: () => '',
       tabCache: {

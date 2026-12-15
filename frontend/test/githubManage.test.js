@@ -112,7 +112,7 @@ function loadGithubManageContext(initial = {}) {
       handleSchedulerRunNow, toolForm, submitToolModal, toggleToolPrerelease, toolTrackModeLabel, formatAssetBytes,
       hackerForm, submitHackerModal, confirmBatchItems,
       historyFilter, fetchHackersHistory, hackersConfig, saveHackersConfig,
-      cveData, cveSearchForm, onCveSearch, filteredCveData, cveConfig, saveCveConfig,
+      cveData, cveTotal, cveAllTotal, cvePagination, cveSearchForm, onCveSearch, fetchCveData, cveConfig, saveCveConfig,
       cvePocDrawerVisible, cvePocDrawerRecord, openCvePocDrawer,
       taskForm, taskModalVisible, taskAdvancedOpen, taskAdvancedSummary, openTaskAdd, quickScanShadowRepo, submitTaskModal, handleTaskRestart,
       schedulerForm, schedulerAdvancedOpen, schedulerCronCustom, handleSchedulerCronModeChange, openSchedulerAdd, openSchedulerEdit, submitSchedulerModal,
@@ -505,17 +505,33 @@ test('GithubManage 支持 Phase 4 威胁情报雷达（CVE 过滤与 PoC 抽屉�
     },
   });
 
-  // 1. CVE severity & local fingerprint filtering + aggregated PoC drawer + push filter config
-  exposed.cveData.value = [
-    { cve_name: 'CVE-2024-88888', severity: 'critical', asset_matched_tags: ['Nginx'], poc_repos: [{ full_name: 'a/b' }, { full_name: 'c/d' }], desc: 'Nginx RCE' },
-    { cve_name: 'CVE-2026-11111', severity: 'medium', asset_matched_tags: [], poc_repos: [], desc: 'Minor XSS' },
-  ];
+  // 1. CVE server-side filtering & activity sorting + aggregated PoC drawer + push filter config
+  const cveSample = {
+    cve_name: 'CVE-2024-88888',
+    severity: 'critical',
+    asset_matched_tags: ['Nginx'],
+    poc_repos: [{ full_name: 'a/b' }, { full_name: 'c/d' }],
+    desc: 'Nginx RCE',
+  };
+  exposed.cvePagination.current = 3;
   exposed.cveSearchForm.severity = 'critical';
   exposed.cveSearchForm.onlyAssetMatched = true;
   exposed.onCveSearch();
-  assert.equal(exposed.filteredCveData.value.length, 1);
-  assert.equal(exposed.filteredCveData.value[0].cve_name, 'CVE-2024-88888');
+  await Promise.resolve();
+  assert.equal(exposed.cvePagination.current, 1);
+  assert.equal(
+    getCalls.some(
+      c =>
+        c.url === '/github_threat/cve_history' &&
+        c.params?.page === 1 &&
+        c.params?.sort_by === 'active' &&
+        c.params?.severity === 'critical' &&
+        c.params?.asset_matched === 'true'
+    ),
+    true
+  );
 
+  exposed.cveData.value = [cveSample];
   exposed.openCvePocDrawer(exposed.cveData.value[0]);
   assert.equal(exposed.cvePocDrawerVisible.value, true);
   assert.equal(exposed.cvePocDrawerRecord.value.poc_repos.length, 2);

@@ -163,6 +163,7 @@ test('中英文全库搜索与组内搜索的原加载和导出函数保持相�
         lastFetchedPage: 1, lastFetchedSize: 20, pagination: { current: 2, pageSize: 20, total: 0 },
         loading: ref(false), dataSource: ref([]), selectedRowKeys: ref([]),
         selectionTracker: { rememberRows() {}, syncSelection() {}, getLabels: () => [], clear() {} },
+        rememberSiteSelectionUrls() {},
         getAssetRowKey: r => r?._id || r?.id,
         getAssetRecordDisplayLabel: () => '',
         tabCache: { updateMemoryCache() {}, saveCurrentTab() {} },

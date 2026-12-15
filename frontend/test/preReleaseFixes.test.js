@@ -149,6 +149,7 @@ test('P1: GroupAssetsDetail 总资产不重复计入 npoc_service、筛选不污
     lastFetchedPage: 1,
     lastFetchedSize: 20,
     selectionTracker: { rememberRows() {}, syncSelection() {}, getLabels: () => [], clear() {} },
+    rememberSiteSelectionUrls() {},
     getAssetRowKey: r => r?._id,
     getAssetRecordDisplayLabel: () => '',
     tabCache: { updateMemoryCache() {}, saveCurrentTab() {} },
