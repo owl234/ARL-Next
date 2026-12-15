@@ -1,4 +1,5 @@
 import { createRouter, createWebHistory } from 'vue-router'
+import { buildLoginRedirectQuery, sanitizeRedirectPath } from '../utils/loginHelpers'
 
 const routes = [
     {
@@ -6,8 +7,11 @@ const routes = [
         name: 'Login',
         component: () => import('../views/Login.vue'),
         beforeEnter: (to, from, next) => {
-            if (localStorage.getItem('token')) next('/')
-            else next()
+            if (localStorage.getItem('token')) {
+                next(sanitizeRedirectPath(to.query?.redirect, '/'))
+            } else {
+                next()
+            }
         }
     },
     {
@@ -18,7 +22,8 @@ const routes = [
         beforeEnter: (to, from, next) => {
             const token = localStorage.getItem('token')
             if (!token) {
-                return next('/login')
+                const query = buildLoginRedirectQuery(to.fullPath)
+                return next(Object.keys(query).length ? { path: '/login', query } : '/login')
             }
             next()
         },

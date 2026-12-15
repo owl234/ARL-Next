@@ -7,6 +7,11 @@ import { parse, compileScript } from 'vue/compiler-sfc';
 import { DEFAULT_LOCALE, LOCALE_STORAGE_KEY, i18n, initializeLocale, setLocale } from '../src/i18n/index.js';
 import zhCN from '../src/i18n/zh-CN.js';
 import enUS from '../src/i18n/en-US.js';
+import {
+  parseRetryAfterSeconds,
+  persistLoginSession,
+  sanitizeRedirectPath,
+} from '../src/utils/loginHelpers.js';
 
 const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
 const originalDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
@@ -188,11 +193,18 @@ test('导航标题响应语言与路由变化，详情页标题也正确切换',
   assert.equal(nav.currentPageTitle.value, '系统设置');
 });
 
-function login(response, throws = false) {
-  const calls = [], messages = [], routes = [];
+function login(response, throws = false, routeQuery = {}) {
+  const calls = [], messages = [], routes = [], focusCalls = [];
   const store = browserPreferences();
+  const source = bindings('views/Login.vue');
+  const route = reactive({ query: routeQuery });
   const context = vm.createContext({
-    t, loading: ref(false), localStorage: store, console,
+    t, computed, loading: ref(false), retrySeconds: ref(0), feedbackState: ref(null),
+    passwordInputRef: ref(null), route, localStorage: store, console,
+    parseRetryAfterSeconds, persistLoginSession, sanitizeRedirectPath,
+    clearRetryTimer: () => {},
+    startRetryCountdown: seconds => { context.retrySeconds.value = seconds; },
+    focusInput: (target, selectAll) => focusCalls.push({ target, selectAll }),
     request: { post: async (url, payload) => { calls.push({ url, payload: plain(payload) });
       if (throws) throw new Error('fixture unavailable');
       return response;
@@ -200,38 +212,46 @@ function login(response, throws = false) {
     message: { success: value => messages.push(value), error: value => messages.push(value) },
     router: { push: value => routes.push(value) },
   });
-  const onFinish = vm.runInContext(bindings('views/Login.vue').onFinish, context);
-  return { onFinish, calls, messages, routes, store, loading: context.loading };
+  for (const name of ['safeRedirectTarget', 'hasCustomRedirect', 'feedbackBanner', 'onFinish']) {
+    vm.runInContext(`globalThis.${name} = ${source[name]}`, context);
+  }
+  return {
+    onFinish: context.onFinish,
+    feedbackBanner: context.feedbackBanner,
+    calls, messages, routes, focusCalls, store, loading: context.loading,
+  };
 }
 
 test('英文登录成功时保留原请求参数、Token 保存与路由跳转', async () => {
-  const page = login({ code: 200, data: { token: 'fixture-token' } });
+  const page = login({ code: 200, data: { token: 'fixture-token', username: 'fixture' } });
   setLocale('en-US');
   await page.onFinish({ username: 'fixture', password: 'fixture-password' });
   assert.deepEqual(page.calls, [{ url: '/api/user/login', payload: { username: 'fixture', password: 'fixture-password' } }]);
   assert.equal(page.store.getItem('token'), 'fixture-token');
+  assert.equal(page.store.getItem('userInfo'), '{"username":"fixture"}');
   assert.deepEqual(page.routes, ['/']);
   assert.deepEqual(page.messages, ['Signed in successfully']);
   assert.equal(page.loading.value, false);
 });
 
-test('账号密码错误使用当前语言，后端其他错误不丢失原因', async () => {
+test('账号密码错误使用当前语言内联展示，后端其他错误不丢失原因', async () => {
   const page = login({ code: 401 });
   await page.onFinish({ username: 'fixture', password: 'wrong' });
-  assert.equal(page.messages[0], '登录失败：账号或密码错误');
+  assert.equal(page.feedbackBanner.value.message, '登录失败：账号或密码错误');
+  assert.deepEqual(page.messages, []);
   setLocale('en-US');
-  await page.onFinish({ username: 'fixture', password: 'wrong' });
-  assert.equal(page.messages[1], 'Sign-in failed: incorrect username or password');
+  assert.equal(page.feedbackBanner.value.message, 'Sign-in failed: incorrect username or password');
   const other = login({ code: 500, message: 'fixture reason' });
   await other.onFinish({ username: 'fixture', password: 'wrong' });
-  assert.equal(other.messages[0], 'Sign-in failed: fixture reason');
+  assert.equal(other.feedbackBanner.value.message, 'Sign-in failed: fixture reason');
 });
 
-test('登录请求异常使用英文提示并恢复按钮状态', async () => {
+test('登录请求异常使用英文内联提示并恢复按钮状态', async () => {
   const page = login(null, true);
   setLocale('en-US');
   await page.onFinish({ username: 'fixture', password: 'fixture-password' });
-  assert.deepEqual(page.messages, ['Request failed. Check the console or service status.']);
+  assert.equal(page.feedbackBanner.value.message, 'Request failed. Check the console or service status.');
+  assert.deepEqual(page.messages, []);
   assert.equal(page.loading.value, false);
   assert.deepEqual(page.routes, []);
 });

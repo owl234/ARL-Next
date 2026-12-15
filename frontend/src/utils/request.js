@@ -31,6 +31,21 @@ request.interceptors.request.use(
 // 全局防抖锁：防止并发 401 触发多次提示和跳转
 let isRedirecting = false;
 
+function buildExpiredLoginUrl() {
+    const loc = typeof window !== 'undefined' ? window.location : null;
+    const currentPath = `${loc?.pathname || ''}${loc?.search || ''}${loc?.hash || ''}`;
+    const hasReturnTarget =
+        currentPath.startsWith('/') &&
+        !currentPath.startsWith('//') &&
+        !currentPath.includes('\\') &&
+        currentPath !== '/' &&
+        currentPath !== '/dashboard' &&
+        !currentPath.startsWith('/login');
+    return hasReturnTarget
+        ? `/login?reason=expired&redirect=${encodeURIComponent(currentPath)}`
+        : '/login?reason=expired';
+}
+
 function triggerUnauthorizedRedirect() {
     if (!isRedirecting) {
         isRedirecting = true; // 上锁
@@ -41,9 +56,11 @@ function triggerUnauthorizedRedirect() {
         localStorage.removeItem('token');
         localStorage.removeItem('userInfo');
 
+        const loginUrl = buildExpiredLoginUrl();
+
         // 延迟一点点跳转，让用户能看清 warning 提示词
         setTimeout(() => {
-            window.location.href = '/login';
+            window.location.href = loginUrl;
             // 注意：跳转后页面会刷新，脚本会重新加载，锁自然就重置了
         }, 1000);
     }
