@@ -1,23 +1,81 @@
 <template>
-  <div :class="['asset-search-page', 'arl-page-container', { 'is-virtual-mode': pagination.pageSize >= 100 }]">
+  <div :class="['asset-search-page', 'arl-page-container', { 'is-virtual-mode': pagination.pageSize >= 100, 'page-wide-text': assetLocale !== 'zh-CN' }]">
 
+    <!-- 1. 统一吸顶 Hero 控制卡片：顶栏胶囊 + 范围上下文条 + 12维页签 + 行级批量工具栏 -->
     <div ref="actionBarRef" class="arl-hero-card">
-      <div class="scope-control-bar">
-        <div class="scope-control-left">
-          <span class="scope-control-label">{{ assetText('assets.dataScopeLabel') }}</span>
-          <a-radio-group
-            :value="scopeMode"
-            size="small"
-            button-style="solid"
-            class="scope-mode-group"
-            @change="e => handleScopeModeChange(e.target.value)"
-          >
-            <a-radio-button value="all">{{ assetText('assets.scopeModeAll') }}</a-radio-button>
-            <a-radio-button value="managed">{{ assetText('assets.scopeModeManaged') }}</a-radio-button>
-            <a-radio-button value="group">{{ assetText('assets.scopeModeGroup') }}</a-radio-button>
-            <a-radio-button value="scope">{{ assetText('assets.scopeModeScope') }}</a-radio-button>
-          </a-radio-group>
+      <div class="arl-hero-unified-bar">
+        <div class="arl-hero-left">
+          <div class="arl-hero-title">
+            <span class="title-text">{{ assetText('navigation.assetSearch') }}</span>
+          </div>
 
+          <div class="arl-capsule-switcher" role="tablist" :aria-label="assetText('assets.dataScopeLabel')">
+            <button
+              type="button"
+              class="arl-capsule-item"
+              :class="{ 'is-active': scopeMode === 'all' }"
+              @click="handleScopeModeChange('all')"
+            >
+              <global-outlined class="capsule-icon" />
+              <span>{{ assetText('assets.scopeModeAll') }}</span>
+            </button>
+            <button
+              type="button"
+              class="arl-capsule-item"
+              :class="{ 'is-active': scopeMode === 'managed' }"
+              @click="handleScopeModeChange('managed')"
+            >
+              <appstore-outlined class="capsule-icon" />
+              <span>{{ assetText('assets.scopeModeManaged') }}</span>
+            </button>
+            <button
+              type="button"
+              class="arl-capsule-item"
+              :class="{ 'is-active': scopeMode === 'group' }"
+              @click="handleScopeModeChange('group')"
+            >
+              <apartment-outlined class="capsule-icon" />
+              <span>{{ assetText('assets.scopeModeGroup') }}</span>
+            </button>
+            <button
+              type="button"
+              class="arl-capsule-item"
+              :class="{ 'is-active': scopeMode === 'scope' }"
+              @click="handleScopeModeChange('scope')"
+            >
+              <cluster-outlined class="capsule-icon" />
+              <span>{{ assetText('assets.scopeModeScope') }}</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="arl-hero-right">
+          <a-button
+            v-if="tabConfig[effectiveTab]?.exportName"
+            size="small"
+            :disabled="!scopeResolution.ready"
+            @click="handleExport"
+          >
+            <template #icon><download-outlined /></template>
+            {{ assetText('tasks.exportAssetType', { type: tabConfig[effectiveTab].exportName }) }}
+          </a-button>
+
+          <a-button
+            v-if="activeTab === 'site'"
+            type="primary"
+            size="small"
+            :disabled="!scopeResolution.ready"
+            @click="openRiskModal"
+          >
+            <template #icon><thunderbolt-outlined /></template>
+            {{ assetText('tasks.createRiskScanningTask') }}
+          </a-button>
+        </div>
+      </div>
+
+      <!-- 范围上下文条：条件二级选择器 + 显式口径标注 + 范围快捷操作 -->
+      <div class="scope-context-bar">
+        <div class="scope-context-left">
           <a-select
             v-if="scopeMode === 'group'"
             v-model:value="selectedGroupId"
@@ -55,9 +113,14 @@
             class="scope-picker-multi"
             @change="handleScopeIdsChange"
           />
+
+          <div class="scope-hint-line">
+            <span class="scope-hint-tag" :class="{ 'is-scoped': isScopedMode }">{{ scopeHintInfo.tag }}</span>
+            <span class="scope-hint-desc">{{ scopeHintInfo.desc }}</span>
+          </div>
         </div>
 
-        <div class="scope-control-right">
+        <div v-if="scopeResolution.singleScopeId || scopeMode !== 'all'" class="scope-context-right">
           <a-button
             v-if="scopeResolution.singleScopeId"
             type="link"
@@ -79,18 +142,15 @@
         </div>
       </div>
 
-      <div class="scope-hint-line">
-        <span class="scope-hint-tag" :class="{ 'is-scoped': isScopedMode }">{{ scopeHintInfo.tag }}</span>
-        <span>{{ scopeHintInfo.desc }}</span>
-      </div>
+      <!-- 12 维资产标签页（复用全局 .arl-tab-item / .arl-tab-badge 计数规范） -->
       <a-tabs v-model:activeKey="activeTab" type="card" size="small" class="arl-detail-tabs asm-tabs-nav">
         <a-tab-pane v-for="t in assetTabList" :key="t.key">
           <template #tab>
-            <span class="asm-tab-item">
+            <span class="arl-tab-item">
               <span>{{ t.label }}</span>
               <span
                 v-if="getOverviewTabCount(t.key) !== undefined"
-                class="asm-tab-badge"
+                class="arl-tab-badge"
                 :class="{ 'has-data': (getOverviewTabCount(t.key) || 0) > 0 }"
               >{{ getOverviewTabCount(t.key) === null ? '-' : getOverviewTabCount(t.key) }}</span>
             </span>
@@ -98,105 +158,138 @@
         </a-tab-pane>
       </a-tabs>
 
-      <!-- 资产列表检索与操作工具栏 (上下分层：业务操作行 + 紧凑折叠栅格卡片) -->
-      <div class="asm-toolbar-container">
-        <div class="toolbar-row">
-          <div class="toolbar-left">
-            <span class="toolbar-title-text">{{ assetText('assets.categoryHeading', { category: currentTabLabel }) }}</span>
-            <span class="toolbar-meta-count">
-              {{ assetText('assets.recordCount', { count: pagination.total || 0 }) }}
-            </span>
-          </div>
+      <!-- 紧凑单行工具栏：左侧分类与筛选控制，右侧纯行级批量操作 -->
+      <div class="arl-toolbar-row asm-toolbar-row">
+        <div class="arl-filter-group">
+          <span class="toolbar-title-text">{{ assetText('assets.categoryHeading', { category: currentTabLabel }) }}</span>
+          <span class="toolbar-meta-count">
+            {{ assetText('assets.recordCount', { count: pagination.total || 0 }) }}
+          </span>
 
-          <div class="toolbar-right">
-            <a-tooltip
-              v-if="tabConfig[effectiveTab]?.deleteUrl"
-              :title="isMultiScopeStatFinger ? assetText('assets.multiScopeStatFingerDeleteDisabled') : ''"
-            >
-              <a-button
-                danger
-                size="small"
-                :disabled="!hasSelected || isMultiScopeStatFinger || !scopeResolution.ready"
-                @click="handleBatchDelete"
-              >
-                <template #icon><delete-outlined /></template>
-                {{ hasSelected ? assetText('assets.batchDeleteCount', { count: selectedRowKeys.length }) : assetText('tasks.deleteSelected') }}
-              </a-button>
-            </a-tooltip>
+          <a-button
+            v-if="activeSearchFields.length"
+            size="small"
+            :type="isAdvancedFilterOpen ? 'primary' : 'default'"
+            :ghost="isAdvancedFilterOpen"
+            @click="isAdvancedFilterOpen = !isAdvancedFilterOpen"
+          >
+            <template #icon><filter-outlined /></template>
+            {{ isAdvancedFilterOpen ? assetText('tasks.hideFilters') : assetText('tasks.advancedFilters') }}
+            <a-badge
+              v-if="activeFilterCount > 0"
+              :count="activeFilterCount"
+              :number-style="{ backgroundColor: 'var(--arl-theme-color)', marginLeft: '4px', fontSize: '10px' }"
+            />
+            <down-outlined v-if="!isAdvancedFilterOpen" class="filter-toggle-arrow" />
+            <up-outlined v-else class="filter-toggle-arrow" />
+          </a-button>
 
-            <a-button
-              v-if="activeTab === 'site' && canRowSelect"
-              size="small"
-              :disabled="!hasSelected"
-              @click="openBatchNoteModal"
-            >
-              <template #icon><file-text-outlined /></template>
-              {{ hasSelected ? assetText('assets.batchAddNoteCount', { count: selectedRowKeys.length }) : assetText('assets.batchAddNote') }}
-            </a-button>
-
-            <a-button v-if="hasSelected" size="small" @click="clearSelection">
-              {{ assetText('tasks.clearSelection') }}
-            </a-button>
-
-            <a-button v-if="tabConfig[effectiveTab]?.exportName" size="small" :disabled="!scopeResolution.ready" @click="handleExport">
-              <template #icon><download-outlined /></template>
-              {{ assetText('tasks.exportAssetType', { type: tabConfig[effectiveTab].exportName }) }}
-            </a-button>
-
-            <a-button v-if="activeTab === 'site'" type="primary" size="small" :disabled="!scopeResolution.ready" @click="openRiskModal">
-              <template #icon><thunderbolt-outlined /></template>
-              {{ assetText('tasks.createRiskScanningTask') }}
-            </a-button>
-
-            <!-- 高级筛选折叠展开切换按钮 -->
-            <a-button
-              v-if="activeSearchFields.length"
-              size="small"
-              :type="isAdvancedFilterOpen ? 'primary' : 'default'"
-              :ghost="isAdvancedFilterOpen"
-              @click="isAdvancedFilterOpen = !isAdvancedFilterOpen"
-            >
-              <template #icon><filter-outlined /></template>
-              {{ isAdvancedFilterOpen ? assetText('tasks.hideFilters') : assetText('tasks.advancedFilters') }}
-              <a-badge
-                v-if="activeFilterCount > 0"
-                :count="activeFilterCount"
-                :number-style="{ backgroundColor: 'var(--arl-theme-color)', marginLeft: '4px', fontSize: '10px' }"
-              />
-              <down-outlined v-if="!isAdvancedFilterOpen" style="font-size: 10px; margin-left: 2px;" />
-              <up-outlined v-else style="font-size: 10px; margin-left: 2px;" />
-            </a-button>
-          </div>
+          <a-button
+            v-if="activeFilterCount > 0"
+            size="small"
+            @click="resetSearch"
+          >
+            <template #icon><undo-outlined /></template>
+            {{ assetText('assets.reset') }}
+          </a-button>
         </div>
 
-        <!-- 可折叠展开的紧凑多字段栅格筛选卡片 -->
-        <transition name="fade-slide">
-          <div v-show="isAdvancedFilterOpen" v-if="activeSearchFields.length" class="asm-filter-card">
-            <a-form :label-wrap="true" :model="searchForm" class="filter-grid-form">
-              <a-row :gutter="[12, 6]">
-                <a-col
-                  v-for="field in activeSearchFields.filter(f => !f.hidden)"
-                  :key="field.key"
-                  :xs="24" :sm="12" :md="assetLocale !== 'zh-CN' ? 12 : 8" :lg="assetLocale !== 'zh-CN' ? 8 : 6"
-                >
-                  <div class="filter-field-cell">
-                    <span class="filter-field-label" :class="{ 'filter-field-label-wide': assetLocale !== 'zh-CN' }" :title="field.label">{{ field.label }}</span>
-                    <div class="filter-field-widget">
-                      <!-- HTTP 状态码选择 -->
-                      <HttpStatusFilter
-                        v-if="field.type === 'httpStatus'"
-                        v-model:value="searchForm[field.key]"
-                        size="small"
-                        @change="onSearch"
-                      />
+        <div class="arl-actions-group">
+          <a-button v-if="hasSelected" size="small" @click="clearSelection">
+            {{ assetText('tasks.clearSelection') }}
+          </a-button>
 
-                      <!-- 下拉选择 -->
+          <a-button
+            v-if="activeTab === 'site' && canRowSelect"
+            size="small"
+            :disabled="!hasSelected"
+            @click="openBatchNoteModal"
+          >
+            <template #icon><file-text-outlined /></template>
+            {{ hasSelected ? assetText('assets.batchAddNoteCount', { count: selectedRowKeys.length }) : assetText('assets.batchAddNote') }}
+          </a-button>
+
+          <a-tooltip
+            v-if="tabConfig[effectiveTab]?.deleteUrl"
+            :title="isMultiScopeStatFinger ? assetText('assets.multiScopeStatFingerDeleteDisabled') : ''"
+          >
+            <a-button
+              danger
+              size="small"
+              :disabled="!hasSelected || isMultiScopeStatFinger || !scopeResolution.ready"
+              @click="handleBatchDelete"
+            >
+              <template #icon><delete-outlined /></template>
+              {{ hasSelected ? assetText('assets.batchDeleteCount', { count: selectedRowKeys.length }) : assetText('tasks.deleteSelected') }}
+            </a-button>
+          </a-tooltip>
+        </div>
+      </div>
+    </div>
+
+    <!-- 2. 独立可折叠多字段筛选卡片（置于吸顶 Hero 外部，滚动列表时释放视口空间） -->
+    <transition name="fade-slide">
+      <div
+        v-show="isAdvancedFilterOpen"
+        v-if="activeSearchFields.length"
+        ref="filterCardRef"
+        class="arl-filter-card asset-filter-panel"
+      >
+        <a-form :label-wrap="true" :model="searchForm" class="filter-grid-form">
+          <a-row :gutter="[12, 6]">
+            <a-col
+              v-for="field in activeSearchFields.filter(f => !f.hidden)"
+              :key="field.key"
+              :xs="24" :sm="12" :md="assetLocale !== 'zh-CN' ? 12 : 8" :lg="assetLocale !== 'zh-CN' ? 8 : 6"
+            >
+              <div class="filter-field-cell">
+                <span class="filter-field-label" :class="{ 'filter-field-label-wide': assetLocale !== 'zh-CN' }" :title="field.label">{{ field.label }}</span>
+                <div class="filter-field-widget">
+                  <!-- HTTP 状态码选择 -->
+                  <HttpStatusFilter
+                    v-if="field.type === 'httpStatus'"
+                    v-model:value="searchForm[field.key]"
+                    size="small"
+                    @change="onSearch"
+                  />
+
+                  <!-- 下拉选择 -->
+                  <a-select
+                    v-else-if="field.type === 'select'"
+                    v-model:value="searchForm[field.key]"
+                    :placeholder="assetText('tasks.selectField', { field: field.label })"
+                    style="width: 100%;"
+                    size="small"
+                    allowClear
+                    @change="onSearch"
+                  >
+                    <a-select-option v-for="opt in field.options" :key="opt.value" :value="opt.value">
+                      {{ opt.label }}
+                    </a-select-option>
+                  </a-select>
+
+                  <!-- 日期区间选择 -->
+                  <a-range-picker
+                    v-else-if="field.type === 'dateRange'"
+                    v-model:value="searchForm[field.key]"
+                    :placeholder="[assetText('tasks.startDate'), assetText('tasks.endDate')]"
+                    style="width: 100%;"
+                    size="small"
+                    @change="onSearch"
+                  />
+
+                  <!-- 组合操作符输入框 (如 模糊匹配/精确匹配、等于/大于/小于) -->
+                  <div
+                    v-else-if="field.hasOperatorSelect"
+                    class="filter-operator-box"
+                  >
+                    <template v-if="field.type === 'select'">
                       <a-select
-                        v-else-if="field.type === 'select'"
                         v-model:value="searchForm[field.key]"
                         :placeholder="assetText('tasks.selectField', { field: field.label })"
-                        style="width: 100%;"
+                        :bordered="false"
                         size="small"
+                        class="operator-text-input"
                         allowClear
                         @change="onSearch"
                       >
@@ -204,71 +297,14 @@
                           {{ opt.label }}
                         </a-select-option>
                       </a-select>
-
-                      <!-- 日期区间选择 -->
-                      <a-range-picker
-                        v-else-if="field.type === 'dateRange'"
-                        v-model:value="searchForm[field.key]"
-                        :placeholder="[assetText('tasks.startDate'), assetText('tasks.endDate')]"
-                        style="width: 100%;"
-                        size="small"
-                        @change="onSearch"
-                      />
-
-                      <!-- 组合操作符输入框 (如 模糊匹配/精确匹配、等于/大于/小于) -->
-                      <div
-                        v-else-if="field.hasOperatorSelect"
-                        class="filter-operator-box"
-                      >
-                        <template v-if="field.type === 'select'">
-                          <a-select
-                            v-model:value="searchForm[field.key]"
-                            :placeholder="assetText('tasks.selectField', { field: field.label })"
-                            :bordered="false"
-                            size="small"
-                            class="operator-text-input"
-                            allowClear
-                            @change="onSearch"
-                          >
-                            <a-select-option v-for="opt in field.options" :key="opt.value" :value="opt.value">
-                              {{ opt.label }}
-                            </a-select-option>
-                          </a-select>
-                        </template>
-                        <template v-else>
-                          <a-input
-                            v-model:value="searchForm[field.key]"
-                            :placeholder="field.placeholder || assetText('tasks.enterField', { field: field.label })"
-                            :bordered="false"
-                            size="small"
-                            class="operator-text-input"
-                            allowClear
-                            @pressEnter="onSearch"
-                          >
-                            <template #suffix>
-                              <search-outlined class="filter-search-icon" @click="onSearch" />
-                            </template>
-                          </a-input>
-                        </template>
-                        <div class="operator-divider"></div>
-                        <a-select
-                          v-model:value="field.operator"
-                          :bordered="false"
-                          size="small"
-                          class="operator-op-select" :class="{ 'operator-op-select-wide': assetLocale !== 'zh-CN' }"
-                          @change="onSearch"
-                        >
-                          <a-select-option v-for="op in field.operators" :key="op" :value="op">{{ formatAssetFilterOperator(op) }}</a-select-option>
-                        </a-select>
-                      </div>
-
-                      <!-- 普通文本输入框 -->
+                    </template>
+                    <template v-else>
                       <a-input
-                        v-else
                         v-model:value="searchForm[field.key]"
                         :placeholder="field.placeholder || assetText('tasks.enterField', { field: field.label })"
-                        style="width: 100%;"
+                        :bordered="false"
                         size="small"
+                        class="operator-text-input"
                         allowClear
                         @pressEnter="onSearch"
                       >
@@ -276,36 +312,61 @@
                           <search-outlined class="filter-search-icon" @click="onSearch" />
                         </template>
                       </a-input>
-                    </div>
+                    </template>
+                    <div class="operator-divider"></div>
+                    <a-select
+                      v-model:value="field.operator"
+                      :bordered="false"
+                      size="small"
+                      class="operator-op-select" :class="{ 'operator-op-select-wide': assetLocale !== 'zh-CN' }"
+                      @change="onSearch"
+                    >
+                      <a-select-option v-for="op in field.operators" :key="op" :value="op">{{ formatAssetFilterOperator(op) }}</a-select-option>
+                    </a-select>
                   </div>
-                </a-col>
-              </a-row>
 
-              <!-- 底部操作与状态条 -->
-              <div class="filter-footer-row">
-                <div class="filter-badge-status">
-                  <template v-if="activeFilterCount > 0">
-                    <span class="active-indicator-dot"></span>
-                    <span>{{ assetText('assets.filtersApplied', { count: activeFilterCount }) }}</span>
-                  </template>
-                  <span v-else class="filter-idle-text">{{ assetText('assets.pressEnterOrClickTheSearchIconTo') }}</span>
-                </div>
-                <div class="filter-action-btns">
-                  <a-button size="small" @click="resetSearch">
-                    <template #icon><undo-outlined /></template>
-                    {{ assetText('assets.reset') }}
-                  </a-button>
-                  <a-button type="primary" size="small" @click="onSearch">
-                    <template #icon><search-outlined /></template>
-                    {{ assetText('tasks.search') }}
-                  </a-button>
+                  <!-- 普通文本输入框 -->
+                  <a-input
+                    v-else
+                    v-model:value="searchForm[field.key]"
+                    :placeholder="field.placeholder || assetText('tasks.enterField', { field: field.label })"
+                    style="width: 100%;"
+                    size="small"
+                    allowClear
+                    @pressEnter="onSearch"
+                  >
+                    <template #suffix>
+                      <search-outlined class="filter-search-icon" @click="onSearch" />
+                    </template>
+                  </a-input>
                 </div>
               </div>
-            </a-form>
+            </a-col>
+          </a-row>
+
+          <!-- 底部操作与状态条 -->
+          <div class="filter-footer-row">
+            <div class="filter-badge-status">
+              <template v-if="activeFilterCount > 0">
+                <span class="active-indicator-dot"></span>
+                <span>{{ assetText('assets.filtersApplied', { count: activeFilterCount }) }}</span>
+              </template>
+              <span v-else class="filter-idle-text">{{ assetText('assets.pressEnterOrClickTheSearchIconTo') }}</span>
+            </div>
+            <div class="filter-action-btns">
+              <a-button size="small" @click="resetSearch">
+                <template #icon><undo-outlined /></template>
+                {{ assetText('assets.reset') }}
+              </a-button>
+              <a-button type="primary" size="small" @click="onSearch">
+                <template #icon><search-outlined /></template>
+                {{ assetText('tasks.search') }}
+              </a-button>
+            </div>
           </div>
-        </transition>
+        </a-form>
       </div>
-    </div>
+    </transition>
 
     <div class="arl-table-card">
     <a-table :sticky="pagination.pageSize >= 100 ? false : stickyConfig"
@@ -369,6 +430,17 @@
               </template>
             </div>
           </div>
+        </template>
+
+        <template v-else-if="column.key === 'status' || column.key === 'status_code'">
+          <a-tag
+            v-if="record[column.key] != null && record[column.key] !== ''"
+            :color="getHttpStatusColor(record[column.key])"
+            class="arl-mono asset-status-tag"
+          >
+            {{ record[column.key] }}
+          </a-tag>
+          <span v-else>-</span>
         </template>
 
         <template v-else-if="column.key === 'title'">
@@ -609,8 +681,19 @@
           <span v-else class="arl-mono" style="word-break: break-all;">{{ record.url || record.vuln_url || '-' }}</span>
         </template>
 
+        <template v-else-if="column.key === 'vuln_severity'">
+          <a-tag
+            v-if="record.vuln_severity"
+            :color="getNucleiSeverityMeta(record.vuln_severity).color || undefined"
+            :class="['asset-severity-tag', getNucleiSeverityMeta(record.vuln_severity).cls]"
+          >
+            {{ getNucleiSeverityMeta(record.vuln_severity).label }}
+          </a-tag>
+          <span v-else>-</span>
+        </template>
+
         <template v-else-if="column.key === 'verify_data'">
-          <div style="max-height: 100px; overflow-y: auto; color: #e57373; font-family: monospace; font-size: 12px; word-break: break-all;">
+          <div class="asset-verify-data">
             {{ record.verify_data || record.proof || '-' }}
           </div>
         </template>
@@ -628,7 +711,7 @@
         </template>
 
         <template v-else-if="column.key === 'verify_command'">
-          <div style="max-height: 100px; overflow-y: auto; background: var(--arl-bg-light); padding: 4px 8px; border-radius: 4px; font-family: monospace; font-size: 12px; word-break: break-all;">
+          <div class="asset-verify-command">
             {{ record.verify_command || record.curl_command || '-' }}
           </div>
         </template>
@@ -741,12 +824,15 @@
       </a-form>
     </a-modal>
 
-  </div>
-
-
-
-    <!-- 指纹统计关联站点弹窗 -->
-    <a-modal v-model:open="fingerModalVisible" :title="assetText('tasks.websitesWithFingerprintName', { name: currentFingerName })" :footer="null" width="800px">
+    <!-- 指纹统计关联站点弹窗（收归单根节点内并对齐全站主题弹窗壳） -->
+    <a-modal
+      v-model:open="fingerModalVisible"
+      :title="assetText('tasks.websitesWithFingerprintName', { name: currentFingerName })"
+      :footer="null"
+      width="800px"
+      wrapClassName="arl-theme-modal"
+      rootClassName="arl-theme-modal"
+    >
       <a-table
         :dataSource="fingerModalData"
         :columns="fingerModalColumns"
@@ -772,6 +858,16 @@
           <template v-else-if="column.key === 'site'">
             <a :href="record.site || record.url" target="_blank">{{ record.site || record.url }}</a>
           </template>
+          <template v-else-if="column.key === 'status'">
+            <a-tag
+              v-if="record.status != null && record.status !== ''"
+              :color="getHttpStatusColor(record.status)"
+              class="arl-mono asset-status-tag"
+            >
+              {{ record.status }}
+            </a-tag>
+            <span v-else>-</span>
+          </template>
           <template v-else-if="column.key === 'title'">
             <a-tooltip placement="topLeft" :overlayStyle="{ maxWidth: '400px' }">
               <template #title>
@@ -788,6 +884,7 @@
       </a-table>
     </a-modal>
 
+  </div>
 </template>
 
 <script setup>
@@ -835,7 +932,11 @@ import {
   CompassOutlined,
   DeleteOutlined,
   ExclamationCircleOutlined,
-  FileTextOutlined
+  FileTextOutlined,
+  GlobalOutlined,
+  AppstoreOutlined,
+  ApartmentOutlined,
+  ClusterOutlined
 } from '@ant-design/icons-vue';
 import CidrDetailModal from '../components/CidrDetailModal.vue';
 import WihApiDetailsDrawer from '../components/WihApiDetailsDrawer.vue';
@@ -869,17 +970,55 @@ const formatAssetTag = tag => {
   return label;
 };
 
+const getHttpStatusColor = (status) => {
+  const code = Number(status);
+  if (!Number.isFinite(code) || code <= 0) return 'default';
+  if (code >= 200 && code < 300) return 'green';
+  if (code >= 300 && code < 400) return 'blue';
+  if (code >= 400 && code < 500) return 'orange';
+  if (code >= 500 && code < 600) return 'red';
+  return 'default';
+};
+
+const getNucleiSeverityMeta = (severity) => {
+  const level = String(severity || '').trim().toLowerCase();
+  if (level === 'critical') return { color: 'red', cls: 'asset-severity-critical', label: assetText('assets.critical') };
+  if (level === 'high') return { color: '', cls: 'asset-severity-high', label: assetText('assets.high') };
+  if (level === 'medium') return { color: 'gold', cls: '', label: assetText('assets.medium') };
+  if (level === 'low') return { color: 'blue', cls: '', label: assetText('assets.low') };
+  if (level === 'info' || level === 'informational') return { color: 'default', cls: '', label: assetText('assets.informational') };
+  return { color: 'default', cls: '', label: severity || '-' };
+};
+
+const filterCardRef = ref(null);
+const filterCardHeight = ref(0);
+let filterCardObserver = null;
+
+const updateFilterCardHeight = () => {
+  const el = filterCardRef.value;
+  if (!el || !isAdvancedFilterOpen.value) {
+    filterCardHeight.value = 0;
+    return;
+  }
+  const rect = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
+  filterCardHeight.value = rect && rect.height > 0 ? rect.height : 0;
+};
+
 const windowHeight = ref(typeof window !== 'undefined' ? window.innerHeight : 900);
 const onWindowResize = () => {
   windowHeight.value = window.innerHeight;
+  updateFilterCardHeight();
 };
 
-// 动态测算可用纵向高度：
-// windowHeight 减去 Header(64px) - Layout margin(32px) - 容器 padding(48px) - 底部分页栏(48px) - 表头(55px) 与操作栏动态高度
+// 动态测算可用纵向高度（100条/页虚拟滚动模式）：
+// windowHeight 扣除 Header(64px) + 容器 padding(32px) + Hero 卡片及间距 + 展开态外置筛选面板 + 表格卡片内边距/表头/分页栏
 const tableScrollY = computed(() => {
   const barHeight = actionBarHeight.value || 180;
-  const available = windowHeight.value - barHeight - 240;
-  return Math.max(280, available);
+  const extraFilter = isAdvancedFilterOpen.value && filterCardHeight.value > 0
+    ? filterCardHeight.value + 12
+    : 0;
+  const available = windowHeight.value - barHeight - extraFilter - 220;
+  return Math.max(220, available);
 });
 
 const route = useRoute();
@@ -1065,7 +1204,7 @@ const assetTabList = [
   { key: 'stat_finger', get label() { return assetText('tasks.fingerprintStatistics'); } },
   { key: 'wih', label: 'WIH' },
   { key: 'vuln', get label() { return assetText('tasks.risks'); } },
-  { key: 'nuclei_result', label: 'nuclei' }
+  { key: 'nuclei_result', label: 'Nuclei' }
 ];
 
 // 各维度总量徽标：一次请求取回资产集合计数，供 12 个页签展示（服务页签已融合 Nmap 与 Python 插件服务）
@@ -2236,6 +2375,10 @@ onMounted(() => {
   isPageActive = true;
   const restoredTab = tabCache.init();
   window.addEventListener('resize', onWindowResize);
+  if (typeof ResizeObserver !== 'undefined') {
+    filterCardObserver = new ResizeObserver(updateFilterCardHeight);
+    if (filterCardRef.value) filterCardObserver.observe(filterCardRef.value);
+  }
 
   if (!applyDeepLinkFromRoute()) {
     const normalizedRestored = restoredTab === 'npoc_service' ? 'service' : restoredTab;
@@ -2333,8 +2476,24 @@ onActivated(() => {
   }
 });
 
+watch([filterCardRef, isAdvancedFilterOpen], ([el, open], [prevEl]) => {
+  if (filterCardObserver) {
+    if (prevEl && prevEl !== el) filterCardObserver.unobserve(prevEl);
+    if (el) filterCardObserver.observe(el);
+  }
+  if (!open) {
+    filterCardHeight.value = 0;
+  } else {
+    nextTick(updateFilterCardHeight);
+  }
+});
+
 onUnmounted(() => {
   window.removeEventListener('resize', onWindowResize);
+  if (filterCardObserver) {
+    filterCardObserver.disconnect();
+    filterCardObserver = null;
+  }
 });
 
 
@@ -2459,34 +2618,90 @@ onDeactivated(() => {
 
 .asset-site-count :deep(.ant-badge-count) { background-color: var(--arl-theme-color); color: #fff; cursor: pointer; border-radius: 4px; padding: 0 6px; font-size: 12px; }
 
+/* 顶栏下方紧凑范围上下文条：条件二级选择器 + 显式口径标注 + 范围快捷动作 */
+.scope-context-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 8px 0;
+}
+
+.scope-context-left {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.scope-context-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.scope-picker-select {
+  width: 240px;
+  flex-shrink: 0;
+}
+
+.scope-picker-multi {
+  width: 320px;
+  max-width: 100%;
+  flex-shrink: 0;
+}
+
+.scope-opt-count {
+  margin-left: 6px;
+  font-size: 11px;
+  color: var(--arl-text-secondary);
+}
+
+.scope-shortcut-btn {
+  padding: 0 4px;
+  font-size: 12px;
+}
+
+.scope-hint-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--arl-text-secondary);
+  min-width: 0;
+}
+
+.scope-hint-desc {
+  min-width: 0;
+}
+
+.scope-hint-tag {
+  flex-shrink: 0;
+  padding: 1px 8px;
+  border-radius: 10px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--arl-theme-text);
+  background: var(--arl-theme-soft-bg);
+  border: 1px solid var(--arl-theme-soft-border);
+}
+
 .asm-tabs-nav {
   margin-bottom: 0 !important;
 }
 
 .asm-tabs-nav :deep(.ant-tabs-nav) {
-  margin-bottom: 0 !important;
+  margin-bottom: 10px !important;
 }
 
-/* 资产检索工具栏与操作行 */
-.asm-toolbar-container {
-  margin-top: 0;
-  padding-top: 10px;
-  border-top: 1px solid var(--arl-border-color);
-}
-
-.toolbar-row {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.toolbar-left {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
+/* Tab 下方单行紧凑工具栏（分类标题 + 筛选开关 + 行级批量操作） */
+.asm-toolbar-row {
+  padding-top: 2px;
 }
 
 .toolbar-title-text {
@@ -2499,25 +2714,20 @@ onDeactivated(() => {
   font-size: 11px;
   color: var(--arl-text-secondary);
   background: var(--arl-bg-light);
-  padding: 1px 6px;
-  border-radius: 8px;
+  padding: 1px 7px;
+  border-radius: 9px;
   border: 1px solid var(--arl-border-color);
+  font-family: var(--arl-font-mono);
 }
 
-.toolbar-right {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+.filter-toggle-arrow {
+  font-size: 10px;
+  margin-left: 2px;
 }
 
-/* 紧凑栅格筛选卡片 */
-.asm-filter-card {
-  margin-top: 6px;
-  padding: 8px 12px 6px 12px;
-  background: var(--arl-bg-light);
-  border: 1px solid var(--arl-border-color);
-  border-radius: 6px;
+/* 外置独立高密度栅格筛选卡片（复用全局 .arl-filter-card 底座） */
+.asset-filter-panel {
+  padding: 10px 14px 8px 14px;
 }
 
 .filter-grid-form {
@@ -2618,8 +2828,8 @@ onDeactivated(() => {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-top: 6px;
-  padding-top: 4px;
+  margin-top: 8px;
+  padding-top: 6px;
   border-top: 1px dashed color-mix(in srgb, var(--arl-border-color) 80%, transparent);
 }
 
@@ -2658,7 +2868,7 @@ onDeactivated(() => {
 
 .fade-slide-enter-active,
 .fade-slide-leave-active {
-  transition: all 0.25s ease-in-out;
+  transition: all 0.2s ease-in-out;
 }
 .fade-slide-enter-from,
 .fade-slide-leave-to {
@@ -2666,111 +2876,56 @@ onDeactivated(() => {
   transform: translateY(-6px);
 }
 
-.asset-filter-operator { width: 85px; box-shadow: none; }
-.asset-filter-operator-wide { width: 130px; }
-.asset-status-field-wide :deep(.ant-form-item-control) { width: 270px; }
-
-/* 页签数量徽标：与资产组详情页 ASM 视图保持同一视觉语言 */
-.asm-tab-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 12px;
+/* 表格语义标签与代码域（Fluent 2 柔色体系，明暗自适应） */
+.asset-status-tag {
+  margin: 0;
+  font-weight: 500;
+  min-width: 40px;
+  text-align: center;
 }
 
-.asm-tab-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 16px;
-  height: 14px;
-  padding: 0 4px;
-  border-radius: 7px;
-  font-size: 10px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+.asset-severity-tag {
+  margin: 0;
   font-weight: 500;
+}
+
+.asset-severity-critical {
+  font-weight: 600;
+}
+
+.asset-severity-high {
+  color: #CA5010;
+  background: #FFF4EE;
+  border-color: rgba(202, 80, 16, 0.28);
+}
+:global(body.dark-mode) .asset-severity-high {
+  color: #F08A5D;
+  background: rgba(240, 138, 93, 0.14);
+  border-color: rgba(240, 138, 93, 0.34);
+}
+
+.asset-verify-data {
+  max-height: 100px;
+  overflow-y: auto;
+  color: #C50F1F;
+  font-family: var(--arl-font-mono);
+  font-size: 12px;
+  word-break: break-all;
+}
+:global(body.dark-mode) .asset-verify-data {
+  color: #F1707B;
+}
+
+.asset-verify-command {
+  max-height: 100px;
+  overflow-y: auto;
   background: var(--arl-bg-light);
-  color: var(--arl-text-secondary);
-  transition: all 0.2s;
-}
-
-.asm-tab-badge.has-data {
-  background: color-mix(in srgb, var(--arl-theme-color) 12%, transparent);
-  color: var(--arl-theme-text);
-  font-weight: 600;
-}
-
-/* 顶部四档数据范围控制条与显式口径标注 */
-.scope-control-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 8px;
-}
-
-.scope-control-left {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  min-width: 0;
-}
-
-.scope-control-right {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-
-.scope-control-label {
+  border: 1px solid var(--arl-border-color);
+  padding: 4px 8px;
+  border-radius: 4px;
+  font-family: var(--arl-font-mono);
   font-size: 12px;
-  font-weight: 600;
-  color: var(--arl-text-secondary);
-  white-space: nowrap;
-}
-
-.scope-picker-select {
-  width: 240px;
-}
-
-.scope-picker-multi {
-  width: 320px;
-  max-width: 100%;
-}
-
-.scope-opt-count {
-  margin-left: 6px;
-  font-size: 11px;
-  color: var(--arl-text-secondary);
-}
-
-.scope-shortcut-btn {
-  padding: 0 4px;
-  font-size: 12px;
-}
-
-.scope-hint-line {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 10px;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--arl-text-secondary);
-}
-
-.scope-hint-tag {
-  flex-shrink: 0;
-  padding: 1px 8px;
-  border-radius: 10px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--arl-theme-text);
-  background: var(--arl-theme-soft-bg);
-  border: 1px solid var(--arl-theme-soft-border);
+  word-break: break-all;
 }
 
 .scope-name-tag {
@@ -2789,32 +2944,45 @@ onDeactivated(() => {
   gap: 8px;
 }
 
+/* 行内画像按钮：对齐资产组详情页柔和灰胶囊风格，悬停高亮主题色，避免高密度列表常驻强蓝框噪音 */
 .chain-action-btn {
-  flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  padding: 1px 7px;
-  font-size: 11px;
-  line-height: 1.5;
-  border-radius: 4px;
-  border: 1px solid var(--arl-theme-soft-border);
-  background: var(--arl-theme-soft-bg);
-  color: var(--arl-theme-text);
+  flex-shrink: 0;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--arl-border-color);
+  background: var(--arl-bg-subtle);
+  color: var(--arl-text-secondary);
+  font-size: 12px;
+  line-height: 20px;
+  white-space: nowrap;
   cursor: pointer;
-  transition: all 0.2s;
+  transition: color 0.2s, background-color 0.2s, border-color 0.2s;
 }
 
-.chain-action-btn:hover {
-  background: var(--arl-theme-color);
-  color: #fff;
-  border-color: var(--arl-theme-color);
+.asset-primary-row:hover .chain-action-btn {
+  border-color: color-mix(in srgb, var(--arl-theme-color) 24%, var(--arl-border-color));
+  color: var(--arl-text-color);
 }
+
+.chain-action-btn:hover,
+.chain-action-btn:focus-visible {
+  background: var(--arl-theme-soft-bg);
+  border-color: var(--arl-theme-soft-border);
+  color: var(--arl-theme-text);
+  outline: none;
+}
+
+.chain-action-btn:focus-visible {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--arl-theme-color) 20%, transparent);
+}
+
 .site-header { line-height: 1.5; word-break: break-all; }
 .site-img { width: 16px; height: 16px; margin-right: 8px; vertical-align: middle; }
 .site-word { color: var(--arl-text-color) !important; font-size: 14px !important; margin-top: 4px; margin-bottom: 0; line-height: 1.5; }
-.add-tag { color: var(--arl-text-color); cursor: pointer; font-size: 12px; margin-left: 8px; border: 1px dashed var(--arl-border-color); padding: 0 7px; border-radius: 2px; background: var(--arl-bg-light); transition: all 0.3s; }
-.add-tag:hover {  }
 .mt5 { margin-top: 5px; }
 
 .scroll-x {
@@ -2846,6 +3014,7 @@ onDeactivated(() => {
 .scroll-x::-webkit-scrollbar-thumb { background-color: rgba(144, 147, 153, 0.35); border-radius: 3px; }
 .scroll-x::-webkit-scrollbar-thumb:hover { background-color: rgba(144, 147, 153, 0.65); }
 
+/* 虚拟滚动模式（100条/页）：透传 flex 约束至 .arl-table-card，确保底部分页栏始终完整可见 */
 .asset-search-page.is-virtual-mode {
   height: calc(100vh - 64px);
   min-height: auto !important;
@@ -2854,14 +3023,33 @@ onDeactivated(() => {
   flex-direction: column;
 }
 
-.asset-search-page.is-virtual-mode :deep(.ant-table-wrapper) {
+.asset-search-page.is-virtual-mode .arl-hero-card,
+.asset-search-page.is-virtual-mode .asset-filter-panel {
+  flex-shrink: 0;
+}
+
+.asset-search-page.is-virtual-mode .arl-table-card {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.asset-search-page.is-virtual-mode .arl-table-card :deep(.ant-table-wrapper) {
   flex: 1;
   min-height: 0;
   overflow: hidden;
 }
 
-.asset-engine-label { font-size: 13px; color: var(--arl-text-secondary); }
-.asset-search-row-gap { row-gap: 10px; }
+.asset-search-page.is-virtual-mode .arl-pagination-bar {
+  flex-shrink: 0;
+}
+
+.page-wide-text .arl-capsule-switcher {
+  flex-wrap: wrap;
+}
+
 .asset-entry-tag { background: var(--arl-bg-light); color: var(--arl-text-color); border-color: var(--arl-border-color); }
 .asset-field-hint { color: var(--arl-text-color); opacity: 0.45; margin-top: 2px; }
 .asset-section-heading { font-weight: 600; font-size: 14px; margin-bottom: 12px; }

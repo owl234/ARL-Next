@@ -234,6 +234,8 @@ function loadAssetSearchVm({ initialRoute = { path: '/asset-search', fullPath: '
       openFingerModal,
       openChainDrawer,
       goToAssetGroupDetail,
+      getHttpStatusColor,
+      getNucleiSeverityMeta,
     };`,
     context
   );
@@ -383,7 +385,20 @@ test('AssetSearch 四档范围切换保留筛选条件、同步 URL、隔离删�
     assert.equal(h.exposed.isMultiScopeStatFinger.value, true);
     assert.equal(h.exposed.tableColumns.value.some(c => c.key === 'scope_name'), false);
 
-    // 6. KeepAlive 激活时自动剔除已删除资产组；从侧边栏无参返回复位回全库
+    // 6. HTTP 状态码与 Nuclei 严重级别 Fluent 2 语义标签映射校验
+    assert.equal(h.exposed.getHttpStatusColor(200), 'green');
+    assert.equal(h.exposed.getHttpStatusColor('302'), 'blue');
+    assert.equal(h.exposed.getHttpStatusColor(403), 'orange');
+    assert.equal(h.exposed.getHttpStatusColor(502), 'red');
+    assert.equal(h.exposed.getHttpStatusColor(''), 'default');
+
+    assert.deepEqual(plain(h.exposed.getNucleiSeverityMeta('critical')), { color: 'red', cls: 'asset-severity-critical', label: '严重' });
+    assert.deepEqual(plain(h.exposed.getNucleiSeverityMeta('HIGH')), { color: '', cls: 'asset-severity-high', label: '高危' });
+    assert.deepEqual(plain(h.exposed.getNucleiSeverityMeta('medium')), { color: 'gold', cls: '', label: '中危' });
+    assert.deepEqual(plain(h.exposed.getNucleiSeverityMeta('low')), { color: 'blue', cls: '', label: '低危' });
+    assert.deepEqual(plain(h.exposed.getNucleiSeverityMeta('info')), { color: 'default', cls: '', label: '信息' });
+
+    // 7. KeepAlive 激活时自动剔除已删除资产组；从侧边栏无参返回复位回全库
     h.hooks.onDeactivated.forEach(fn => fn());
     h.deletedScopeIdSet.add(SCOPE_B);
     h.hooks.onActivated.forEach(fn => fn());

@@ -111,6 +111,7 @@ function assertPrimaryIsLastInContainer(container, label) {
 test('多页签页面统一使用顶栏胶囊切换，且主创建按钮固定在顶栏最右侧无下方重复入口', () => {
   const multiTabPages = [
     'views/TaskList.vue',
+    'views/AssetSearch.vue',
     'views/GithubManage.vue',
     'views/PlanningTasks.vue',
     'views/PocList.vue',
@@ -123,6 +124,9 @@ test('多页签页面统一使用顶栏胶囊切换，且主创建按钮固定�
     const ast = loadAst(relPath);
     const heroBars = findElements(ast, n => getStaticClass(n).includes('arl-hero-unified-bar'));
     assert.equal(heroBars.length, 1, `${relPath}: expected single .arl-hero-unified-bar`);
+
+    const capsules = findElements(heroBars[0], n => getStaticClass(n).includes('arl-capsule-switcher'));
+    assert.equal(capsules.length, 1, `${relPath}: expected single .arl-capsule-switcher inside .arl-hero-unified-bar`);
 
     const heroRights = findElements(heroBars[0], n => getStaticClass(n).includes('arl-hero-right'));
     assert.equal(heroRights.length, 1, `${relPath}: expected single .arl-hero-right`);
@@ -138,6 +142,31 @@ test('多页签页面统一使用顶栏胶囊切换，且主创建按钮固定�
       );
     }
   }
+});
+
+test('AssetSearch 采用单根节点、四档全站胶囊、外置非吸顶筛选卡片、全局 Tab 徽标与主题弹窗壳', () => {
+  const ast = loadAst('views/AssetSearch.vue');
+  const rootElements = (ast.children || []).filter(n => n.type === 1);
+  assert.equal(rootElements.length, 1, 'AssetSearch.vue should render a single root element');
+
+  const heroCards = findElements(ast, n => getStaticClass(n).includes('arl-hero-card'));
+  assert.equal(heroCards.length, 1);
+
+  const capsuleItems = findElements(heroCards[0], n => getStaticClass(n).includes('arl-capsule-item'));
+  assert.equal(capsuleItems.length, 4, 'AssetSearch.vue should have 4 scope capsule items');
+  assert.equal(findElements(heroCards[0], n => n.tag === 'a-radio-group').length, 0, 'legacy radio-group should be removed');
+
+  // 高级筛选卡片必须位于吸顶 .arl-hero-card 外部
+  assert.equal(findElements(heroCards[0], n => getStaticClass(n).includes('arl-filter-card')).length, 0);
+  assert.equal(findElements(ast, n => getStaticClass(n).includes('arl-filter-card')).length, 1);
+
+  // 复用全局 Tab 计数徽标
+  assert.equal(findElements(ast, n => getStaticClass(n).includes('arl-tab-badge')).length, 1);
+  assert.equal(findElements(ast, n => getStaticClass(n).includes('asm-tab-badge')).length, 0);
+
+  // 指纹关联站点弹窗需带统一主题弹窗壳
+  const themedModals = findElements(ast, n => n.tag === 'a-modal' && getAttr(n, 'wrapClassName') === 'arl-theme-modal');
+  assert.ok(themedModals.length >= 2, 'risk modal and fingerprint modal should both use arl-theme-modal');
 });
 
 test('单表页 Policy 与 Fingerprint 将主新建按钮锚定在操作组最右端', () => {
