@@ -495,25 +495,120 @@ def generate_apr1_htpasswd(username, password):
     output += to64(v, 2)
     return f"{username}:{output}\n"
 
+def _ensure_dir_traversable(dir_path: str):
+    """确保目录存在且对非 root 容器用户至少具备 0755 遍历权限（不剥夺已有额外组写位）。"""
+    os.makedirs(dir_path, exist_ok=True)
+    try:
+        current_mode = os.stat(dir_path).st_mode & 0o7777
+        if (current_mode & 0o755) != 0o755:
+            os.chmod(dir_path, current_mode | 0o755)
+    except OSError:
+        pass
+
+
+def _has_valid_htpasswd_entry(content: str) -> bool:
+    for line in (content or "").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if ":" in stripped and stripped.split(":", 1)[0].strip() and stripped.split(":", 1)[1].strip():
+            return True
+    return False
+
+
 def ensure_htpasswd_file(base_dir: str, username: str = None, password: str = None):
     """
-    自愈/生成宿主机 ./frontend/.htpasswd 文件 (原地写入以保持 Docker Bind Mount inode 一致)
+    自愈/生成宿主机 ./frontend/.htpasswd 文件 (原地写入以保持 Docker Bind Mount inode 一致)，
+    并显式确保目录至少 0755、文件 0644，避免严格 umask 或存量 0600 导致容器内 nginx(uid 101) 无权读取。
     """
-    htpasswd_path = os.path.join(base_dir, "frontend", ".htpasswd")
-    os.makedirs(os.path.dirname(htpasswd_path), exist_ok=True)
-    
-    # 若提供了新账密，则直接重新生成
+    frontend_dir = os.path.join(base_dir, "frontend")
+    htpasswd_path = os.path.join(frontend_dir, ".htpasswd")
+    _ensure_dir_traversable(frontend_dir)
+
+    if os.path.isdir(htpasswd_path):
+        raise RuntimeError(
+            "宿主机 frontend/.htpasswd 是目录而非文件，请删除该异常目录后重新运行 start-prod.sh 重建前端容器。"
+        )
+
+    # 若提供了新账密，则原地重写
     if username and password:
         content = generate_apr1_htpasswd(username, password)
         with open(htpasswd_path, "w", encoding="utf-8") as f:
             f.write(content)
-        return
-
-    # 若未提供自定义账密，且文件不存在或为空，则补齐默认 admin / arl_next
-    if not os.path.exists(htpasswd_path) or os.path.getsize(htpasswd_path) == 0:
+    elif not os.path.exists(htpasswd_path) or os.path.getsize(htpasswd_path) == 0:
+        # 若未提供自定义账密，且文件不存在或为空，则补齐默认 admin / arl_next
         content = "admin:$apr1$i/Qqu0mp$6rhjb2tWaFFEqpeDcr4Su/\n"
         with open(htpasswd_path, "w", encoding="utf-8") as f:
             f.write(content)
+
+    # 无论新建、覆写还是保留存量文件，均显式校正为 0644 保障跨系统/容器运行时 nginx worker 可读
+    os.chmod(htpasswd_path, 0o644)
+    return htpasswd_path
+
+
+def verify_container_htpasswd_readable(frontend_container: str, host_htpasswd_path: str):
+    """
+    以容器内实际 worker 身份 (nginx / uid 101) 实测读取 /etc/nginx/.htpasswd，
+    同时校验权限/SELinux、非空合法格式以及与宿主机文件的一致性（捕获 bind mount inode 脱钩）。
+    返回 (ok, error_message)。
+    """
+    try:
+        with open(host_htpasswd_path, "r", encoding="utf-8") as f:
+            host_content = f.read()
+    except OSError as exc:
+        return False, f"无法读取宿主机凭据文件 frontend/.htpasswd: {exc}"
+
+    if not _has_valid_htpasswd_entry(host_content):
+        return False, "宿主机凭据文件 frontend/.htpasswd 内容为空或格式无效，已中止切换。"
+
+    try:
+        res = subprocess.run(
+            ["docker", "exec", "-u", "nginx", frontend_container, "cat", "/etc/nginx/.htpasswd"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            universal_newlines=True,
+            timeout=5,
+        )
+    except Exception as exc:
+        return False, f"无法在前端容器 ({frontend_container}) 中校验 .htpasswd 可读性，已中止切换: {exc}"
+
+    if res.returncode != 0:
+        err = (res.stderr or "").strip()
+        err_lower = err.lower()
+        if "permission denied" in err_lower:
+            return (
+                False,
+                "前端容器内 nginx(uid 101) 用户无法读取 /etc/nginx/.htpasswd (Permission denied)，"
+                "已中止切换以防全站 500。请检查宿主机权限 (0644)、SELinux 策略，或执行 "
+                "docker compose -f docker-compose.prod.yml up -d --force-recreate arl-frontend 刷新挂载。",
+            )
+        if "is a directory" in err_lower or "no such file" in err_lower:
+            return (
+                False,
+                "前端容器内 /etc/nginx/.htpasswd 挂载异常（文件缺失或被误建为目录），"
+                "已中止切换以防全站 500。请重新运行 start-prod.sh 或重建 arl-frontend 容器。",
+            )
+        return (
+            False,
+            f"前端容器内 nginx 用户校验 /etc/nginx/.htpasswd 失败，已中止切换: {err or 'exit code ' + str(res.returncode)}",
+        )
+
+    container_content = res.stdout or ""
+    if not _has_valid_htpasswd_entry(container_content):
+        return (
+            False,
+            "前端容器内 /etc/nginx/.htpasswd 为空或格式无效，已中止切换以防全站 500。",
+        )
+
+    if container_content != host_content:
+        return (
+            False,
+            "检测到宿主机 frontend/.htpasswd 与前端容器挂载的文件 inode 不一致（可能曾被删除或替换重建），"
+            "新凭据未同步到容器，已中止切换。请执行 "
+            "docker compose -f docker-compose.prod.yml up -d --force-recreate arl-frontend 刷新挂载后重试。",
+        )
+
+    return True, ""
 
 def check_nginx_auth_status(content: str) -> bool:
     """
@@ -982,39 +1077,43 @@ class PollingHandler(BaseHTTPRequestHandler):
 
         with config_lock:
             base_dir = get_base_dir()
-            conf_prod = os.path.join(base_dir, "frontend", "default.conf.prod")
+            frontend_dir = os.path.join(base_dir, "frontend")
+            conf_prod = os.path.join(frontend_dir, "default.conf.prod")
             frontend_container = get_frontend_container()
 
-            # 开启时确保或自定义 .htpasswd 凭据
+            # 开启时先自愈宿主机 .htpasswd 权限，并在改写 Nginx 配置前以容器内 nginx(uid 101) 身份实测可读性
             if enable:
-                ensure_htpasswd_file(base_dir, username, password)
-
-            # 1. 获取现有配置内容
-            content = None
-            target_host_files = []
-            if os.path.exists(conf_prod):
-                target_host_files.append(conf_prod)
                 try:
-                    with open(conf_prod, "r", encoding="utf-8") as f:
-                        content = f.read()
-                except Exception:
-                    pass
+                    htpasswd_path = ensure_htpasswd_file(base_dir, username, password)
+                except Exception as exc:
+                    self._send_json(500, {"status": "error", "message": str(exc)})
+                    return
 
-            # 若宿主机文件不存在，尝试从容器读取
-            if not content:
-                try:
-                    result = subprocess.run(["docker", "exec", frontend_container, "cat", "/etc/nginx/conf.d/default.conf"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
-                    if result.returncode == 0:
-                        content = result.stdout
-                except Exception:
-                    pass
+                readable_ok, readable_err = verify_container_htpasswd_readable(frontend_container, htpasswd_path)
+                if not readable_ok:
+                    self._send_json(500, {"status": "error", "message": readable_err})
+                    return
 
-            if not content:
-                self.send_response(500)
-                self.send_header("Content-Type", "application/json")
-                self._send_cors_headers()
-                self.end_headers()
-                self.wfile.write(b'{"status": "error", "message": "Unable to locate Nginx configuration file"}')
+            # 1. 校验并读取宿主机 Nginx 配置文件（宿主机文件缺失或误为目录时拒绝假成功）
+            if not os.path.isfile(conf_prod):
+                self._send_json(
+                    500,
+                    {
+                        "status": "error",
+                        "message": "宿主机未找到有效的 Nginx 配置文件 frontend/default.conf.prod，无法切换 Basic Auth，请先运行 start-prod.sh 恢复配置。",
+                    },
+                )
+                return
+
+            try:
+                with open(conf_prod, "r", encoding="utf-8") as f:
+                    content = f.read()
+            except Exception as exc:
+                self._send_json(500, {"status": "error", "message": f"读取宿主机 Nginx 配置文件失败: {exc}"})
+                return
+
+            if not content.strip():
+                self._send_json(500, {"status": "error", "message": "宿主机 Nginx 配置文件 frontend/default.conf.prod 为空，无法切换 Basic Auth。"})
                 return
 
             # 2. 生成新配置
@@ -1022,59 +1121,59 @@ class PollingHandler(BaseHTTPRequestHandler):
             new_content = update_nginx_auth_config(content, enable)
 
             # 3. 原地重写宿主机配置文件 (保持 Linux Bind Mount 的 inode 一致，容器内部即刻同步生效)
-            for host_file in target_host_files:
+            try:
+                _ensure_dir_traversable(frontend_dir)
+                with open(conf_prod, "w", encoding="utf-8") as f:
+                    f.write(new_content)
+                os.chmod(conf_prod, 0o644)
+            except Exception as exc:
+                self._send_json(500, {"status": "error", "message": f"写入宿主机 Nginx 配置文件失败: {exc}"})
+                return
+
+            def _rollback_conf():
                 try:
-                    with open(host_file, "w", encoding="utf-8") as f:
-                        f.write(new_content)
-                except Exception as e:
-                    print(f"[WARN] Failed to write host file {host_file}: {e}", file=sys.stderr)
+                    with open(conf_prod, "w", encoding="utf-8") as f:
+                        f.write(original_content)
+                    os.chmod(conf_prod, 0o644)
+                except Exception:
+                    pass
 
             # 4. 执行 nginx -t 语法校验
             try:
-                test_res = subprocess.run(["docker", "exec", frontend_container, "nginx", "-t"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+                test_res = subprocess.run(
+                    ["docker", "exec", frontend_container, "nginx", "-t"],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    universal_newlines=True,
+                    timeout=10,
+                )
                 if test_res.returncode != 0:
-                    # 语法错误，立即原地回滚宿主机文件
-                    for host_file in target_host_files:
-                        try:
-                            with open(host_file, "w", encoding="utf-8") as f:
-                                f.write(original_content)
-                        except Exception:
-                            pass
-                    
-                    self.send_response(500)
-                    self.send_header("Content-Type", "application/json")
-                    self._send_cors_headers()
-                    self.end_headers()
+                    _rollback_conf()
                     err_msg = f"Nginx 语法测试失败已回滚: {test_res.stderr.strip()}"
-                    self.wfile.write(json.dumps({"status": "error", "message": err_msg}).encode('utf-8'))
+                    self._send_json(500, {"status": "error", "message": err_msg})
                     return
 
-                # 5. 语法校验通过，执行热重载
-                reload_res = subprocess.run(["docker", "exec", frontend_container, "nginx", "-s", "reload"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+                # 5. 语法校验通过，执行热重载；reload 失败同样回滚，避免配置与运行态漂移
+                reload_res = subprocess.run(
+                    ["docker", "exec", frontend_container, "nginx", "-s", "reload"],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    universal_newlines=True,
+                    timeout=10,
+                )
                 if reload_res.returncode != 0:
-                    print(f"[WARN] Nginx reload warning: {reload_res.stderr.strip()}", file=sys.stderr)
-                
+                    _rollback_conf()
+                    err_msg = f"Nginx 热重载失败已回滚: {reload_res.stderr.strip() or 'exit code ' + str(reload_res.returncode)}"
+                    self._send_json(500, {"status": "error", "message": err_msg})
+                    return
+
                 # 给予 Nginx worker 进程平滑切换生效的时间 (500ms)
                 time.sleep(0.5)
 
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self._send_cors_headers()
-                self.end_headers()
-                self.wfile.write(json.dumps({"status": "ok", "message": "Basic Auth updated successfully", "enabled": enable}).encode('utf-8'))
+                self._send_json(200, {"status": "ok", "message": "Basic Auth updated successfully", "enabled": enable})
             except Exception as e:
-                # 异常时原地回滚宿主机文件
-                for host_file in target_host_files:
-                    try:
-                        with open(host_file, "w", encoding="utf-8") as f:
-                            f.write(original_content)
-                    except Exception:
-                        pass
-                self.send_response(500)
-                self.send_header("Content-Type", "application/json")
-                self._send_cors_headers()
-                self.end_headers()
-                self.wfile.write(json.dumps({"status": "error", "message": str(e)}).encode('utf-8'))
+                _rollback_conf()
+                self._send_json(500, {"status": "error", "message": str(e)})
 
     def log_append(self, text):
         with open(LOG_FILE, 'a', encoding='utf-8') as f:
@@ -1348,11 +1447,16 @@ class PollingHandler(BaseHTTPRequestHandler):
             cp /code/CHANGELOG.md /host/CHANGELOG.md
             cp /code/CHANGELOG_en.md /host/CHANGELOG_en.md
             mkdir -p /host/frontend
-            if [ -e /host/frontend/default.conf.prod ]; then
+            chmod 755 /host/frontend
+            if [ -d /host/frontend/default.conf.prod ]; then
+                rm -rf /host/frontend/default.conf.prod
+            fi
+            if [ -f /host/frontend/default.conf.prod ]; then
                 cat /code/frontend/default.conf.prod > /host/frontend/default.conf.prod
             else
                 cp /code/frontend/default.conf.prod /host/frontend/default.conf.prod
             fi
+            chmod 644 /host/frontend/default.conf.prod
             """
         ]
         if not self.run_command(copy_cmd, log_failure_as_error=False):
@@ -1401,6 +1505,7 @@ class PollingHandler(BaseHTTPRequestHandler):
                 restored_conf = update_nginx_auth_config(new_nginx_conf, True)
                 with open(conf_prod, "w", encoding="utf-8") as f:
                     f.write(restored_conf)
+                os.chmod(conf_prod, 0o644)
                 self.log_append("[INFO] 🔒 已自动保留既有 Nginx Basic Auth 防护开启状态。")
             except Exception as exc:
                 self.log_append(f"[WARN] ⚠️ 恢复 Basic Auth 配置状态时出现异常 ({exc})，部署后请在顶部安全开关核对。")

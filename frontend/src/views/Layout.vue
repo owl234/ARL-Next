@@ -1066,15 +1066,17 @@ const handleBasicAuthSwitchClick = () => {
 const handleConfirmEnableBasicAuth = async () => {
   try {
     await basicAuthFormRef.value?.validate();
-    await executeToggleBasicAuth(true, basicAuthForm.username, basicAuthForm.password);
-    showBasicAuthModal.value = false;
+    const ok = await executeToggleBasicAuth(true, basicAuthForm.username, basicAuthForm.password);
+    if (ok) {
+      showBasicAuthModal.value = false;
+    }
   } catch (e) {
     console.error('Basic Auth 表单校验失败:', e);
   }
 };
 
 const executeToggleBasicAuth = async (checked, username = null, password = null) => {
-  if (isBasicAuthLoading.value) return;
+  if (isBasicAuthLoading.value) return false;
   isBasicAuthLoading.value = true;
 
   const controller = new AbortController();
@@ -1104,9 +1106,9 @@ const executeToggleBasicAuth = async (checked, username = null, password = null)
         signal: controller.signal
       });
 
+      const data = await toggleRes.json().catch(() => null);
       if (toggleRes.ok) {
-        const data = await toggleRes.json();
-        if (data.status === 'ok') {
+        if (data && data.status === 'ok') {
           isBasicAuthEnabled.value = checked;
           if (checked) {
             message.success({
@@ -1116,9 +1118,12 @@ const executeToggleBasicAuth = async (checked, username = null, password = null)
           } else {
             message.success(pageText('pages.basicAuthProtectionDisabled'));
           }
+          return true;
         } else {
-          message.error(pageText('pages.failedToChangeSetting') + (data.message || pageText('tasks.unknownError')));
+          message.error(pageText('pages.failedToChangeSetting') + ((data && data.message) || pageText('tasks.unknownError')));
         }
+      } else if (data && data.message) {
+        message.error(pageText('pages.failedToChangeSetting') + data.message);
       } else {
         message.error(pageText('pages.gatewayConfigurationRequestFailedCheckTheUpdateServiceStatus'));
       }
@@ -1136,6 +1141,7 @@ const executeToggleBasicAuth = async (checked, username = null, password = null)
     clearTimeout(timeoutId);
     isBasicAuthLoading.value = false;
   }
+  return false;
 };
 </script>
 

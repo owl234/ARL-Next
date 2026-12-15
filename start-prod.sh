@@ -1021,6 +1021,7 @@ echo "✅ 证书目录与文件权限已配置完毕！"
 #     同机部署需在客户端侧另行放置；远程部署需设置 ARL_CA_BUNDLE。
 if [ -f "./ssl-certs/arl.crt" ]; then
     mkdir -p ./certs
+    chmod 755 ./certs
     if ! cmp -s ./ssl-certs/arl.crt ./certs/arl.crt; then
         cp -f ./ssl-certs/arl.crt ./certs/arl.crt
         echo "✅ 已将自签证书同步至 ./certs/arl.crt（供 MCP 客户端自动发现）"
@@ -1303,17 +1304,76 @@ deploy_and_start_updater
 # （旧版镜像预拉取函数已废除，转为基于阿里云仓库全量拉取）
 
 # 4. 从阿里云镜像仓库极速拉取并启动生产服务
-echo "🔒 正在检查基础防护机制 (Basic Auth)..."
-if [ -d "./frontend/.htpasswd" ]; then
-    echo "⚠️ 提示：发现 ./frontend/.htpasswd 是一个目录（可能是由 Docker 错误创建），正在清理..."
-    rm -rf "./frontend/.htpasswd"
-fi
-if [ ! -f "./frontend/.htpasswd" ]; then
-    echo "⚠️ 提示：未检测到 ./frontend/.htpasswd 文件，正在预置防扫描基础凭证..."
+ensure_frontend_htpasswd() {
+    echo "🔒 正在检查基础防护机制 (Basic Auth)..."
     mkdir -p ./frontend
-    echo 'admin:$apr1$i/Qqu0mp$6rhjb2tWaFFEqpeDcr4Su/' > ./frontend/.htpasswd
-    echo "✅ 已预置 Nginx Basic Auth 网关凭证: 账号 admin / 密码 arl_next (网关默认关闭，可在 Web 顶部导航栏按需开启；注意：此非平台系统登录密码)"
-fi
+    chmod 755 ./frontend
+    if [ -d "./frontend/.htpasswd" ]; then
+        echo "⚠️ 提示：发现 ./frontend/.htpasswd 是一个目录（可能是由 Docker 错误创建），正在清理..."
+        rm -rf "./frontend/.htpasswd"
+    fi
+    if [ ! -f "./frontend/.htpasswd" ] || [ ! -s "./frontend/.htpasswd" ]; then
+        echo "⚠️ 提示：未检测到有效的 ./frontend/.htpasswd 文件，正在预置防扫描基础凭证..."
+        echo 'admin:$apr1$i/Qqu0mp$6rhjb2tWaFFEqpeDcr4Su/' > ./frontend/.htpasswd
+        echo "✅ 已预置 Nginx Basic Auth 网关凭证: 账号 admin / 密码 arl_next (网关默认关闭，可在 Web 顶部导航栏按需开启；注意：此非平台系统登录密码)"
+    fi
+    # 无论新建还是存量文件，均显式校正为 0644，确保容器内 nginx(uid 101) worker 进程跨系统可读
+    chmod 644 ./frontend/.htpasswd
+}
+
+ensure_frontend_nginx_conf() {
+    mkdir -p ./frontend
+    chmod 755 ./frontend
+    if [ -d "./frontend/default.conf.prod" ]; then
+        echo "⚠️ 提示：发现 ./frontend/default.conf.prod 是一个目录（可能是由 Docker 错误创建），正在清理..."
+        rm -rf "./frontend/default.conf.prod"
+    fi
+    if [ ! -f "./frontend/default.conf.prod" ] || [ ! -s "./frontend/default.conf.prod" ]; then
+        echo "⚠️ 提示：未检测到有效的 ./frontend/default.conf.prod 文件，正在从镜像自动提取默认网关配置..."
+        local fe_img="${ARL_IMAGE_REGISTRY}/arl-frontend:${ARL_IMAGE_TAG}"
+        local web_img="${ARL_IMAGE_REGISTRY}/arl-web:${ARL_IMAGE_TAG}"
+        local tmp_conf="./frontend/.default.conf.prod.tmp.$$"
+        if docker run --rm --entrypoint cat "$fe_img" /etc/nginx/conf.d/default.conf > "$tmp_conf" 2>/dev/null && [ -s "$tmp_conf" ]; then
+            cat "$tmp_conf" > ./frontend/default.conf.prod
+            rm -f "$tmp_conf"
+            echo "✅ 已从前端镜像恢复 ./frontend/default.conf.prod"
+        elif docker run --rm --entrypoint cat "$web_img" /code/frontend/default.conf.prod > "$tmp_conf" 2>/dev/null && [ -s "$tmp_conf" ]; then
+            cat "$tmp_conf" > ./frontend/default.conf.prod
+            rm -f "$tmp_conf"
+            echo "✅ 已从核心镜像恢复 ./frontend/default.conf.prod"
+        else
+            rm -f "$tmp_conf"
+            echo "❌ 错误：未能自动提取 ./frontend/default.conf.prod，请确认前端或核心镜像已拉取后重试。"
+            return 1
+        fi
+    fi
+    chmod 644 ./frontend/default.conf.prod
+}
+
+verify_frontend_basic_auth_readability() {
+    local conf_file="./frontend/default.conf.prod"
+    [ -f "$conf_file" ] || return 0
+
+    local auth_line
+    auth_line=$(awk '
+        /^[[:space:]]*location[[:space:]]/ { exit }
+        /^[[:space:]]*auth_basic[[:space:]]+[^;]+;/ { print; exit }
+    ' "$conf_file" 2>/dev/null || true)
+
+    if [ -z "$auth_line" ] || echo "$auth_line" | grep -qiE '^[[:space:]]*auth_basic[[:space:]]+["'\'']?off["'\'']?[[:space:]]*;'; then
+        return 0
+    fi
+
+    if ! docker exec -u nginx arl-frontend-prod sh -c 'test -f /etc/nginx/.htpasswd && test -r /etc/nginx/.htpasswd && test -s /etc/nginx/.htpasswd' >/dev/null 2>&1; then
+        echo "⚠️ 警告：检测到 Nginx Basic Auth 已开启，但前端容器内 nginx(uid 101) 用户无法读取 /etc/nginx/.htpasswd！"
+        echo "👉 页面可能返回 HTTP 500，请排查宿主机权限 (0644)、SELinux 策略，或执行："
+        echo "   chmod 755 ./frontend && chmod 644 ./frontend/.htpasswd && docker compose -f docker-compose.prod.yml up -d --force-recreate arl-frontend"
+        return 1
+    fi
+    return 0
+}
+
+ensure_frontend_htpasswd
 
 if [ "${ARL_SKIP_PULL:-0}" = "1" ]; then
     echo "🐳 [1/3] 更新守护进程已在拉取新镜像前创建稳定快照，保留既有 backup-stable 快照。"
@@ -1403,6 +1463,7 @@ pull_prod_images() {
 }
 
 pull_prod_images || exit 1
+ensure_frontend_nginx_conf || exit 1
 
 echo "🗺️ [2.5/3] 正在预填充 GeoIP 数据库命名卷 (arl-next-prod_arl_geoip)..."
 GEOIP_VOL="arl-next-prod_arl_geoip"
@@ -1422,6 +1483,7 @@ docker compose -f docker-compose.prod.yml up -d --remove-orphans
 if docker exec arl-frontend-prod nginx -t >/dev/null 2>&1; then
     docker exec arl-frontend-prod nginx -s reload >/dev/null 2>&1 || true
 fi
+verify_frontend_basic_auth_readability || true
 
 # 兜底自愈：若存量 arl-web-prod 镜像尚未内置 mongodump/mongorestore，自动从同架构 arl-mongodb-prod 注入
 if ! docker exec arl-web-prod test -x /usr/local/bin/mongodump 2>/dev/null; then

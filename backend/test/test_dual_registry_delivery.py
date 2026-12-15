@@ -1194,3 +1194,246 @@ def test_start_prod_deploy_updater_fails_fast_on_broken_script(tmp_path):
     assert not any(c.startswith("restart ") for c in sc_calls)
 
 
+def test_ensure_htpasswd_file_enforces_readable_permissions_and_rejects_directory(updater_mod, tmp_path):
+    frontend_dir = tmp_path / "frontend"
+    htpasswd = frontend_dir / ".htpasswd"
+
+    # 1. Even under strict umask 0077, new directory and .htpasswd must be readable by container nginx (uid 101)
+    old_umask = os.umask(0o077)
+    try:
+        returned_path = updater_mod.ensure_htpasswd_file(str(tmp_path))
+    finally:
+        os.umask(old_umask)
+
+    assert Path(returned_path) == htpasswd
+    assert (stat.S_IMODE(frontend_dir.stat().st_mode) & 0o755) == 0o755
+    assert stat.S_IMODE(htpasswd.stat().st_mode) == 0o644
+
+    # 2. Existing 0600 file is healed to 0644 in-place without losing credentials or changing inode
+    custom_line = "ops:$apr1$existing$hashvalue\n"
+    htpasswd.write_text(custom_line, encoding="utf-8")
+    htpasswd.chmod(0o600)
+    frontend_dir.chmod(0o700)
+    orig_inode = htpasswd.stat().st_ino
+
+    updater_mod.ensure_htpasswd_file(str(tmp_path))
+    assert htpasswd.stat().st_ino == orig_inode
+    assert htpasswd.read_text(encoding="utf-8") == custom_line
+    assert (stat.S_IMODE(frontend_dir.stat().st_mode) & 0o755) == 0o755
+    assert stat.S_IMODE(htpasswd.stat().st_mode) == 0o644
+
+    # 3. Overwriting with new credentials keeps inode and enforces 0644
+    htpasswd.chmod(0o600)
+    updater_mod.ensure_htpasswd_file(str(tmp_path), "secops", "S3cur3Pass!")
+    assert htpasswd.stat().st_ino == orig_inode
+    assert htpasswd.read_text(encoding="utf-8").startswith("secops:$apr1$")
+    assert stat.S_IMODE(htpasswd.stat().st_mode) == 0o644
+
+    # 4. Directory in place of .htpasswd fails clearly instead of silent corruption
+    htpasswd.unlink()
+    htpasswd.mkdir()
+    with pytest.raises(RuntimeError, match="目录"):
+        updater_mod.ensure_htpasswd_file(str(tmp_path))
+
+
+def test_toggle_auth_blocks_unreadable_stale_inode_reload_failure_and_missing_conf(updater_mod, tmp_path, monkeypatch):
+    frontend_dir = tmp_path / "frontend"
+    frontend_dir.mkdir()
+    conf_path = frontend_dir / "default.conf.prod"
+    initial_conf = (
+        "server {\n"
+        "    auth_basic off;\n"
+        "    auth_basic_user_file /etc/nginx/.htpasswd;\n"
+        "    location / {}\n"
+        "}\n"
+    )
+    conf_path.write_text(initial_conf, encoding="utf-8")
+    htpasswd_path = frontend_dir / ".htpasswd"
+    htpasswd_path.write_text("admin:$apr1$i/Qqu0mp$6rhjb2tWaFFEqpeDcr4Su/\n", encoding="utf-8")
+    htpasswd_path.chmod(0o600)
+
+    valid_ctrl_tok = "t" * 40
+    monkeypatch.setattr(updater_mod.PollingHandler, "verify_token", lambda self, tok, purpose="control": tok == valid_ctrl_tok)
+    monkeypatch.setattr(updater_mod.PollingHandler, "_consume_control_token", lambda self: True)
+    monkeypatch.setattr(updater_mod.time, "sleep", lambda *_: None)
+
+    docker_calls = []
+    mode = {"cat": "perm_denied", "reload_rc": 0}
+
+    def fake_subprocess_run(cmd, **kwargs):
+        docker_calls.append(list(cmd))
+        if cmd[:4] == ["docker", "exec", "-u", "nginx"] and cmd[-2:] == ["cat", "/etc/nginx/.htpasswd"]:
+            if mode["cat"] == "perm_denied":
+                return types.SimpleNamespace(returncode=1, stdout="", stderr="cat: /etc/nginx/.htpasswd: Permission denied\n")
+            if mode["cat"] == "stale":
+                return types.SimpleNamespace(returncode=0, stdout="admin:$apr1$stale$oldhash\n", stderr="")
+            return types.SimpleNamespace(returncode=0, stdout=htpasswd_path.read_text(encoding="utf-8"), stderr="")
+        if cmd[:2] == ["docker", "exec"] and cmd[-2:] == ["nginx", "-t"]:
+            return types.SimpleNamespace(returncode=0, stdout="", stderr="nginx: syntax is ok\n")
+        if cmd[:2] == ["docker", "exec"] and cmd[-3:] == ["nginx", "-s", "reload"]:
+            return types.SimpleNamespace(
+                returncode=mode["reload_rc"],
+                stdout="",
+                stderr="" if mode["reload_rc"] == 0 else "nginx: [error] invalid PID number\n",
+            )
+        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(updater_mod.subprocess, "run", fake_subprocess_run)
+
+    server = updater_mod.ThreadingHTTPServer(("127.0.0.1", 0), updater_mod.PollingHandler)
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    try:
+        url = f"http://127.0.0.1:{server.server_port}/update/toggle_auth"
+        headers = {"X-Update-Token": valid_ctrl_tok}
+
+        # Case A: container nginx cannot read .htpasswd -> 500, config untouched, no nginx -t/reload
+        resp_a = requests.post(url, headers=headers, json={"enable": True}, timeout=3)
+        assert resp_a.status_code == 500
+        assert "Permission denied" in resp_a.json()["message"]
+        assert stat.S_IMODE(htpasswd_path.stat().st_mode) == 0o644
+        assert conf_path.read_text(encoding="utf-8") == initial_conf
+        assert not any(c[-2:] == ["nginx", "-t"] for c in docker_calls)
+
+        # Case B: container bind mount inode mismatch -> 500, config untouched
+        docker_calls.clear()
+        mode["cat"] = "stale"
+        resp_b = requests.post(url, headers=headers, json={"enable": True}, timeout=3)
+        assert resp_b.status_code == 500
+        assert "inode" in resp_b.json()["message"]
+        assert conf_path.read_text(encoding="utf-8") == initial_conf
+        assert not any(c[-3:] == ["nginx", "-s", "reload"] for c in docker_calls)
+
+        # Case C: happy path -> 200, config enabled with 0644, nginx -t and reload executed
+        docker_calls.clear()
+        mode["cat"] = "ok"
+        htpasswd_path.chmod(0o600)
+        resp_c = requests.post(url, headers=headers, json={"enable": True}, timeout=3)
+        assert resp_c.status_code == 200
+        assert resp_c.json()["enabled"] is True
+        assert stat.S_IMODE(htpasswd_path.stat().st_mode) == 0o644
+        assert stat.S_IMODE(conf_path.stat().st_mode) == 0o644
+        assert updater_mod.check_nginx_auth_status(conf_path.read_text(encoding="utf-8")) is True
+        assert any(c[-2:] == ["nginx", "-t"] for c in docker_calls)
+        assert any(c[-3:] == ["nginx", "-s", "reload"] for c in docker_calls)
+
+        # Case D: reload failure rolls back config and returns 500
+        before_reload_fail = conf_path.read_text(encoding="utf-8")
+        mode["reload_rc"] = 1
+        resp_d = requests.post(url, headers=headers, json={"enable": False}, timeout=3)
+        assert resp_d.status_code == 500
+        assert "热重载失败已回滚" in resp_d.json()["message"]
+        assert conf_path.read_text(encoding="utf-8") == before_reload_fail
+
+        # Case E: missing host default.conf.prod fails explicitly instead of returning fake 200
+        mode["reload_rc"] = 0
+        conf_path.unlink()
+        resp_e = requests.post(url, headers=headers, json={"enable": False}, timeout=3)
+        assert resp_e.status_code == 500
+        assert "default.conf.prod" in resp_e.json()["message"]
+    finally:
+        server.shutdown()
+        server.server_close()
+        t.join(timeout=2)
+
+
+def test_start_prod_frontend_mount_permissions_and_basic_auth_probe(tmp_path):
+    script_text = START_PROD.read_text(encoding="utf-8")
+    assert "chmod 755 ./certs" in script_text
+    assert "chmod 644 ./ssl-certs/arl.key" in script_text
+
+    # 1. ensure_frontend_htpasswd heals strict umask, existing 0600 file, and erroneous directory
+    proc_umask = _run_start_prod_funcs(
+        tmp_path,
+        ["ensure_frontend_htpasswd"],
+        "umask 077\nensure_frontend_htpasswd",
+    )
+    assert proc_umask.returncode == 0, proc_umask.stderr
+    htpasswd = tmp_path / "frontend" / ".htpasswd"
+    assert stat.S_IMODE((tmp_path / "frontend").stat().st_mode) == 0o755
+    assert stat.S_IMODE(htpasswd.stat().st_mode) == 0o644
+
+    htpasswd.write_text("custom:$apr1$keepme$hash\n", encoding="utf-8")
+    htpasswd.chmod(0o600)
+    (tmp_path / "frontend").chmod(0o700)
+    proc_heal = _run_start_prod_funcs(
+        tmp_path,
+        ["ensure_frontend_htpasswd"],
+        "ensure_frontend_htpasswd",
+    )
+    assert proc_heal.returncode == 0, proc_heal.stderr
+    assert htpasswd.read_text(encoding="utf-8") == "custom:$apr1$keepme$hash\n"
+    assert stat.S_IMODE((tmp_path / "frontend").stat().st_mode) == 0o755
+    assert stat.S_IMODE(htpasswd.stat().st_mode) == 0o644
+
+    # 2. ensure_frontend_nginx_conf replaces bogus directory via --entrypoint cat and sets 0644
+    conf_path = tmp_path / "frontend" / "default.conf.prod"
+    conf_path.mkdir()
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    docker_log = tmp_path / "docker.log"
+    _write_exec(
+        bin_dir / "docker",
+        (
+            "#!/bin/bash\n"
+            f"printf '%s\\n' \"$*\" >> {str(docker_log)!r}\n"
+            "if [[ \"$*\" == *\"--entrypoint cat\"* ]]; then\n"
+            "  printf 'server {\\n    auth_basic off;\\n    location / {}\\n}\\n'\n"
+            "  exit 0\n"
+            "fi\n"
+            "if [[ \"$*\" == *\"exec -u nginx\"* ]]; then\n"
+            "  exit \"${MOCK_NGINX_EXEC_RC:-0}\"\n"
+            "fi\n"
+            "exit 0\n"
+        ),
+    )
+
+    proc_conf = _run_start_prod_funcs(
+        tmp_path,
+        ["ensure_frontend_nginx_conf"],
+        "ARL_IMAGE_REGISTRY=example.io/arl\nARL_IMAGE_TAG=latest\numask 077\nensure_frontend_nginx_conf",
+        bin_dir=bin_dir,
+    )
+    assert proc_conf.returncode == 0, proc_conf.stderr
+    assert conf_path.is_file()
+    assert stat.S_IMODE(conf_path.stat().st_mode) == 0o644
+    assert "--entrypoint cat" in docker_log.read_text(encoding="utf-8")
+
+    # 3. verify_frontend_basic_auth_readability skips when auth_basic off, warns on unreadable when enabled
+    docker_log.write_text("", encoding="utf-8")
+    proc_off = _run_start_prod_funcs(
+        tmp_path,
+        ["verify_frontend_basic_auth_readability"],
+        "verify_frontend_basic_auth_readability",
+        bin_dir=bin_dir,
+        env_extra={"MOCK_NGINX_EXEC_RC": "1"},
+    )
+    assert proc_off.returncode == 0
+    assert docker_log.read_text(encoding="utf-8").strip() == ""
+
+    conf_path.write_text(
+        'server {\n    auth_basic "Restricted Access - AntiScan";\n    location / {}\n}\n',
+        encoding="utf-8",
+    )
+    proc_fail = _run_start_prod_funcs(
+        tmp_path,
+        ["verify_frontend_basic_auth_readability"],
+        "verify_frontend_basic_auth_readability",
+        bin_dir=bin_dir,
+        env_extra={"MOCK_NGINX_EXEC_RC": "1"},
+    )
+    assert proc_fail.returncode != 0
+    assert "nginx(uid 101)" in proc_fail.stdout
+    assert "chmod 644 ./frontend/.htpasswd" in proc_fail.stdout
+
+    proc_ok = _run_start_prod_funcs(
+        tmp_path,
+        ["verify_frontend_basic_auth_readability"],
+        "verify_frontend_basic_auth_readability",
+        bin_dir=bin_dir,
+        env_extra={"MOCK_NGINX_EXEC_RC": "0"},
+    )
+    assert proc_ok.returncode == 0
+
+
+
