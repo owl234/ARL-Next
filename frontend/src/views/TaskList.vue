@@ -783,13 +783,19 @@
             <template v-else-if="column.key === 'statistic'">
               <div v-if="record.statistic" class="task-stats-capsules">
                 <a-tooltip :title="taskText('tasks.coreAssetsCount', { count: (record.statistic.asset_cnt || 0) - (record.statistic.invest_cnt || 0) })">
-                  <span class="stat-capsule domain">
+                  <span
+                    class="stat-capsule core"
+                    :class="{ 'is-zero': ((record.statistic.asset_cnt || 0) - (record.statistic.invest_cnt || 0)) <= 0 }"
+                  >
                     <span class="stat-lbl">{{ taskText('tasks.core') }}</span>
                     <span class="stat-num">{{ (record.statistic.asset_cnt || 0) - (record.statistic.invest_cnt || 0) }}</span>
                   </span>
                 </a-tooltip>
                 <a-tooltip v-if="record.statistic.invest_cnt !== undefined" :title="taskText('tasks.investmentsCount', { count: record.statistic.invest_cnt })">
-                  <span class="stat-capsule site">
+                  <span
+                    class="stat-capsule invest"
+                    :class="{ 'is-zero': (record.statistic.invest_cnt || 0) <= 0 }"
+                  >
                     <span class="stat-lbl">{{ taskText('tasks.investments') }}</span>
                     <span class="stat-num">{{ record.statistic.invest_cnt }}</span>
                   </span>
@@ -957,19 +963,28 @@
             <template v-else-if="column.key === 'statistic'">
               <div v-if="record.statistic" class="task-stats-capsules">
                 <a-tooltip v-if="record.statistic.site_cnt !== undefined" :title="taskText('tasks.websitesCount', { count: record.statistic.site_cnt })">
-                  <span class="stat-capsule site">
+                  <span
+                    class="stat-capsule site"
+                    :class="{ 'is-zero': (record.statistic.site_cnt || 0) <= 0 }"
+                  >
                     <span class="stat-lbl">{{ taskText('tasks.websites') }}</span>
                     <span class="stat-num">{{ record.statistic.site_cnt }}</span>
                   </span>
                 </a-tooltip>
                 <a-tooltip v-if="record.statistic.domain_cnt !== undefined" :title="taskText('tasks.domainsCount', { count: record.statistic.domain_cnt })">
-                  <span class="stat-capsule domain">
+                  <span
+                    class="stat-capsule domain"
+                    :class="{ 'is-zero': (record.statistic.domain_cnt || 0) <= 0 }"
+                  >
                     <span class="stat-lbl">{{ taskText('tasks.domains') }}</span>
                     <span class="stat-num">{{ record.statistic.domain_cnt }}</span>
                   </span>
                 </a-tooltip>
                 <a-tooltip v-if="record.statistic.ip_cnt !== undefined" :title="`IP: ${record.statistic.ip_cnt}`">
-                  <span class="stat-capsule ip">
+                  <span
+                    class="stat-capsule ip"
+                    :class="{ 'is-zero': (record.statistic.ip_cnt || 0) <= 0 }"
+                  >
                     <span class="stat-lbl">IP</span>
                     <span class="stat-num">{{ record.statistic.ip_cnt }}</span>
                   </span>
@@ -3379,12 +3394,12 @@ watch(
   color: #C50F1F;
 }
 
-:global(body.dark-mode) .stat-icon-box.done {
+:global(body.dark-mode .task-metric-cards-row .stat-icon-box.done) {
   background: rgba(84, 176, 84, 0.16);
   color: #54B054;
 }
 
-:global(body.dark-mode) .stat-icon-box.error {
+:global(body.dark-mode .task-metric-cards-row .stat-icon-box.error) {
   background: rgba(241, 112, 123, 0.16);
   color: #F1707B;
 }
@@ -3766,18 +3781,27 @@ watch(
   border: 1px solid var(--arl-border-color);
 }
 
-.stat-capsule.site,
-.stat-capsule.domain,
-.stat-capsule.ip,
-.stat-capsule.wih {
-  background: var(--arl-bg-light);
-  color: var(--arl-text-secondary);
+.stat-capsule.core:not(.is-zero),
+.stat-capsule.domain:not(.is-zero) {
+  background: rgba(15, 108, 189, 0.09);
+  border-color: rgba(15, 108, 189, 0.24);
+  color: #0F6CBD;
 }
-.stat-capsule.site .stat-num,
-.stat-capsule.domain .stat-num,
-.stat-capsule.ip .stat-num,
-.stat-capsule.wih .stat-num {
-  color: var(--arl-text-color);
+.stat-capsule.invest:not(.is-zero),
+.stat-capsule.wih:not(.is-zero) {
+  background: rgba(91, 95, 199, 0.09);
+  border-color: rgba(91, 95, 199, 0.24);
+  color: #5B5FC7;
+}
+.stat-capsule.site:not(.is-zero) {
+  background: rgba(3, 131, 135, 0.09);
+  border-color: rgba(3, 131, 135, 0.24);
+  color: #026E72;
+}
+.stat-capsule.ip:not(.is-zero) {
+  background: rgba(16, 124, 16, 0.09);
+  border-color: rgba(16, 124, 16, 0.24);
+  color: #107C10;
 }
 .stat-capsule.vuln {
   background: rgba(197, 15, 31, 0.08);
@@ -3789,15 +3813,60 @@ watch(
   border-color: rgba(216, 144, 0, 0.24);
   color: #8A5300;
 }
-:global(body.dark-mode) .stat-capsule.vuln {
+
+/* 0 值统计胶囊降级为中性灰，降低高密度表格视觉噪音 */
+.stat-capsule.is-zero {
+  background: var(--arl-bg-light);
+  border-color: var(--arl-border-color);
+  color: var(--arl-text-muted);
+}
+.stat-capsule.is-zero .stat-num {
+  color: var(--arl-text-secondary);
+  font-weight: 500;
+}
+
+/* Fluent 2 暗黑模式提亮语义色（保障炭灰卡片与悬浮行高对比度；完整选择器置于 :global 内避免 Vue scoped 截断） */
+:global(body.dark-mode .task-stats-capsules .stat-capsule.core:not(.is-zero)),
+:global(body.dark-mode .task-stats-capsules .stat-capsule.domain:not(.is-zero)) {
+  background: rgba(71, 158, 245, 0.14);
+  border-color: rgba(71, 158, 245, 0.30);
+  color: #62ABF5;
+}
+:global(body.dark-mode .task-stats-capsules .stat-capsule.invest:not(.is-zero)),
+:global(body.dark-mode .task-stats-capsules .stat-capsule.wih:not(.is-zero)) {
+  background: rgba(139, 143, 245, 0.14);
+  border-color: rgba(139, 143, 245, 0.30);
+  color: #9DA0F8;
+}
+:global(body.dark-mode .task-stats-capsules .stat-capsule.site:not(.is-zero)) {
+  background: rgba(79, 209, 213, 0.14);
+  border-color: rgba(79, 209, 213, 0.30);
+  color: #4FD1D5;
+}
+:global(body.dark-mode .task-stats-capsules .stat-capsule.ip:not(.is-zero)) {
+  background: rgba(84, 176, 84, 0.14);
+  border-color: rgba(84, 176, 84, 0.30);
+  color: #5EC05E;
+}
+:global(body.dark-mode .task-stats-capsules .stat-capsule.vuln) {
   background: rgba(241, 112, 123, 0.14);
   border-color: rgba(241, 112, 123, 0.28);
   color: #F1707B;
 }
-:global(body.dark-mode) .stat-capsule.nuclei {
+:global(body.dark-mode .task-stats-capsules .stat-capsule.nuclei) {
   background: rgba(242, 201, 76, 0.14);
   border-color: rgba(242, 201, 76, 0.28);
   color: #F2C94C;
+}
+
+/* 自定义壁纸模式：加固彩色胶囊底衬不透明度，防止背景纹理穿透降低可读性 */
+:global(body.has-bg-image:not(.dark-mode) .task-stats-capsules .stat-capsule:not(.is-zero)) {
+  background: color-mix(in srgb, currentColor 10%, rgba(255, 255, 255, 0.92));
+  border-color: color-mix(in srgb, currentColor 28%, transparent);
+}
+:global(body.has-bg-image.dark-mode .task-stats-capsules .stat-capsule:not(.is-zero)) {
+  background: color-mix(in srgb, currentColor 16%, rgba(36, 36, 36, 0.88));
+  border-color: color-mix(in srgb, currentColor 34%, transparent);
 }
 
 .stat-lbl { opacity: 0.85; font-weight: 400; }
