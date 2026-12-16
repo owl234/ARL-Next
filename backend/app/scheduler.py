@@ -1147,6 +1147,346 @@ def reconcile_task_queues(window_seconds=1800, waiting_grace_seconds=None, max_r
         _exclude_task_keys=recovered_keys,
     )
     return stats
+
+
+_REVERSE_ZOMBIE_TRACKER = {}
+_QUEUE_STALL_TRACKER = {}
+_SCAN_CELERY_TASK_SUFFIXES = ("arl_task", "arl_github")
+
+
+def _is_scan_celery_task_name(task_name):
+    name = str(task_name or "").strip()
+    if not name:
+        return True
+    return any(name == suffix or name.endswith("." + suffix) for suffix in _SCAN_CELERY_TASK_SUFFIXES)
+
+
+def _lookup_task_doc_for_active(business_task_id, celery_id):
+    if business_task_id and ObjectId.is_valid(str(business_task_id)):
+        oid = ObjectId(str(business_task_id))
+        for col_name in ("task", "github_task"):
+            col = conn(col_name)
+            if col and hasattr(col, "find_one"):
+                doc = col.find_one({"_id": oid})
+                if isinstance(doc, dict):
+                    return col_name, doc
+    if celery_id:
+        for col_name in ("task", "github_task"):
+            col = conn(col_name)
+            if col and hasattr(col, "find_one"):
+                doc = col.find_one({"celery_id": str(celery_id)})
+                if isinstance(doc, dict):
+                    return col_name, doc
+    return None, None
+
+
+def evict_reverse_zombie_slots(
+    active_tasks,
+    celery_app,
+    *,
+    grace_seconds=60.0,
+    sigkill_delay_seconds=30.0,
+    now=None,
+    tracker=None,
+):
+    """反向槽位巡检：检测 Celery 仍占槽执行、但 MongoDB 已是终态或已删除的幽灵任务并两阶段驱逐。
+
+    策略：
+    - 豁免 DOMAIN_TASK_SYNC_TASK（合法在 DONE 后执行）及无业务 task_id 的系统级周期任务；
+    - 超出安全宽限窗（默认 60s）后首轮补发 SIGTERM revoke；
+    - 下一轮（默认 >= 30s 后）同一 celery_id 仍占槽时升级为 SIGKILL，并清理发包租约与临时文件。
+    """
+    ts = float(now if now is not None else time.time())
+    state = _REVERSE_ZOMBIE_TRACKER if tracker is None else tracker
+    summary = {"checked": 0, "deferred": 0, "sigterm_sent": 0, "sigkill_sent": 0}
+    seen_cids = set()
+
+    for item in active_tasks or ():
+        if not isinstance(item, dict):
+            continue
+        celery_id = str(item.get("celery_id") or "").strip()
+        if not celery_id:
+            continue
+        seen_cids.add(celery_id)
+
+        task_name = str(item.get("task_name") or "")
+        if not _is_scan_celery_task_name(task_name):
+            continue
+
+        celery_action = str(item.get("celery_action") or "")
+        if celery_action == CeleryAction.DOMAIN_TASK_SYNC_TASK:
+            state.pop(celery_id, None)
+            continue
+
+        business_task_id = str(item.get("business_task_id") or "").strip()
+        worker_node = str(item.get("worker_node") or "").strip()
+        col_name, doc = _lookup_task_doc_for_active(business_task_id, celery_id)
+
+        has_valid_bid = bool(business_task_id and ObjectId.is_valid(business_task_id))
+        is_deleted = (doc is None and has_valid_bid)
+        doc_status = doc.get("status") if isinstance(doc, dict) else None
+        is_terminal = doc_status in (TaskStatus.STOP, TaskStatus.ERROR, TaskStatus.DONE)
+
+        if not (is_deleted or is_terminal):
+            state.pop(celery_id, None)
+            continue
+
+        summary["checked"] += 1
+        entry = state.setdefault(
+            celery_id,
+            {"first_seen": ts, "sigterm_sent_at": None, "sigkill_sent_at": None},
+        )
+
+        ref_ts = entry["first_seen"]
+        if is_terminal and isinstance(doc, dict):
+            parsed_end = _parse_task_timestamp(doc.get("end_time"))
+            if parsed_end is not None:
+                ref_ts = parsed_end
+
+        if (ts - ref_ts) < float(grace_seconds):
+            summary["deferred"] += 1
+            continue
+
+        control = getattr(celery_app, "control", None) if celery_app else None
+        revoke_fn = getattr(control, "revoke", None) if control else None
+        if not callable(revoke_fn):
+            continue
+
+        resolved_task_id = str(doc["_id"]) if isinstance(doc, dict) and doc.get("_id") is not None else business_task_id
+        reason_tag = "deleted" if is_deleted else f"terminal:{doc_status}"
+        revoke_kwargs = {"terminate": True}
+        if worker_node:
+            revoke_kwargs["destination"] = [worker_node]
+
+        if entry["sigterm_sent_at"] is None:
+            try:
+                revoke_fn(celery_id, signal="SIGTERM", **revoke_kwargs)
+                entry["sigterm_sent_at"] = ts
+                summary["sigterm_sent"] += 1
+                logger.warning(
+                    f"Reverse zombie slot detected ({reason_tag}): celery_id={celery_id}, "
+                    f"task_id={resolved_task_id or '-'}, worker={worker_node or '-'}, "
+                    f"sent stage-1 SIGTERM revoke."
+                )
+            except Exception as exc:
+                logger.warning(f"Failed to send SIGTERM revoke for reverse zombie {celery_id}: {exc}")
+        elif entry["sigkill_sent_at"] is None and (ts - float(entry["sigterm_sent_at"])) >= float(sigkill_delay_seconds):
+            try:
+                revoke_fn(celery_id, signal="SIGKILL", **revoke_kwargs)
+                entry["sigkill_sent_at"] = ts
+                summary["sigkill_sent"] += 1
+                logger.error(
+                    f"Reverse zombie slot persisted after SIGTERM ({reason_tag}): celery_id={celery_id}, "
+                    f"task_id={resolved_task_id or '-'}, worker={worker_node or '-'}, "
+                    f"escalated to stage-2 SIGKILL revoke."
+                )
+                if resolved_task_id:
+                    try:
+                        from app.utils.packet_lease import release_task_packet_slots
+                        release_task_packet_slots(resolved_task_id, collection=conn('packet_phase_lease'))
+                    except Exception:
+                        pass
+                    try:
+                        utils.clean_task_tmp_files(resolved_task_id)
+                    except Exception:
+                        pass
+                    if isinstance(doc, dict):
+                        _write_task_syslog(
+                            resolved_task_id,
+                            f"【🛡️ 反向槽位强制回收】检测到任务已处于终态 ({doc_status}) 但 Worker 槽位仍被占用，"
+                            f"已升级 SIGKILL 强制释放槽位并清理残留租约。",
+                            level="WARNING",
+                        )
+            except Exception as exc:
+                logger.error(f"Failed to send SIGKILL revoke for reverse zombie {celery_id}: {exc}")
+
+    # 清理已经释放出 active() 的历史跟踪条目
+    for stale_cid in [cid for cid in list(state.keys()) if cid not in seen_cids]:
+        state.pop(stale_cid, None)
+
+    return summary
+
+
+def _collect_queue_progress_markers():
+    """收集各队列在 MongoDB 中的 waiting 数量、队首工单 ID 与终态总数，用于判定队列是否真实推进。"""
+    from app.helpers.task_recovery import infer_target_queue
+    from app.utils.worker_health import MANAGED_QUEUE_ORDER
+
+    waiting_counts = {q: 0 for q in MANAGED_QUEUE_ORDER}
+    oldest_waiting = {q: "" for q in MANAGED_QUEUE_ORDER}
+    terminal_counts = {"task": 0, "github_task": 0}
+    terminal_statuses = [TaskStatus.DONE, TaskStatus.ERROR, TaskStatus.STOP]
+
+    for col_name in ("task", "github_task"):
+        col = conn(col_name)
+        if not col or not hasattr(col, "find"):
+            continue
+        docs = _iter_sorted_docs(col, {"status": TaskStatus.WAITING}, limit=500)
+        for doc in docs:
+            if not isinstance(doc, dict):
+                continue
+            q = infer_target_queue(doc, collection=col_name)
+            if q == CeleryRoutingKey.ASSET_TASK:
+                q = CeleryRoutingKey.ASSET_TASK_HEAVY
+            if q in waiting_counts:
+                waiting_counts[q] += 1
+                if not oldest_waiting[q]:
+                    oldest_waiting[q] = str(doc.get("_id", ""))
+        try:
+            if hasattr(col, "count_documents"):
+                terminal_counts[col_name] = int(col.count_documents({"status": {"$in": terminal_statuses}}))
+            else:
+                terminal_counts[col_name] = len(list(col.find({"status": {"$in": terminal_statuses}})))
+        except Exception:
+            terminal_counts[col_name] = 0
+
+    return waiting_counts, oldest_waiting, terminal_counts
+
+
+def monitor_worker_queue_health(
+    *,
+    now=None,
+    stall_threshold=None,
+    reverse_grace_seconds=60.0,
+    reverse_sigkill_delay_seconds=30.0,
+    control_dir=None,
+    lock_path=None,
+    marker_path=None,
+    stall_tracker=None,
+    reverse_tracker=None,
+    perf_cfg=None,
+):
+    """综合巡检 Worker 队列健康：反向幽灵槽位驱逐、零消费者/持续停滞检测、定向重启与快照落库。"""
+    from app.helpers.task_recovery import (
+        collect_worker_inspect_snapshot,
+        evaluate_queue_group,
+        probe_broker_queues,
+    )
+    from app.utils.worker_health import (
+        MANAGED_QUEUE_ORDER,
+        evaluate_worker_health,
+        get_expected_worker_queues,
+        get_stall_threshold,
+        is_restore_pause_active,
+        read_restore_dirty_marker,
+        request_worker_restart,
+        save_queue_health_snapshot,
+    )
+
+    ts = float(now if now is not None else time.time())
+    threshold = get_stall_threshold() if stall_threshold is None else max(1, int(stall_threshold))
+    s_tracker = _QUEUE_STALL_TRACKER if stall_tracker is None else stall_tracker
+
+    celery_mod = _get_celery_module()
+    celery_app = getattr(celery_mod, "celery", None)
+
+    expected_queues = get_expected_worker_queues(perf_cfg=perf_cfg)
+    restore_active = is_restore_pause_active(lock_path=lock_path)
+    dirty_marker = read_restore_dirty_marker(marker_path=marker_path)
+    queue_stats, queue_probe_status = probe_broker_queues(celery_app, logger=logger)
+
+    snap = collect_worker_inspect_snapshot(None, logger=logger)
+    runtime_stats = None
+    ping_map = None
+    try:
+        inspector = celery_app.control.inspect(timeout=5.0) if celery_app else None
+        if inspector:
+            snap = collect_worker_inspect_snapshot(inspector, logger=logger)
+            stats_fn = getattr(inspector, "stats", None)
+            if callable(stats_fn):
+                runtime_stats = stats_fn()
+            if not isinstance(runtime_stats, dict):
+                ping_fn = getattr(inspector, "ping", None)
+                if callable(ping_fn):
+                    ping_map = ping_fn()
+            else:
+                ping_map = {k: {"ok": "pong"} for k in runtime_stats.keys()}
+    except Exception as exc:
+        logger.warning(f"monitor_worker_queue_health inspect failed: {exc}")
+
+    reverse_summary = evict_reverse_zombie_slots(
+        snap.get("active_tasks", []),
+        celery_app,
+        grace_seconds=reverse_grace_seconds,
+        sigkill_delay_seconds=reverse_sigkill_delay_seconds,
+        now=ts,
+        tracker=reverse_tracker,
+    )
+
+    waiting_counts, oldest_waiting, terminal_counts = _collect_queue_progress_markers()
+    broker_ok = queue_probe_status == "ok" and isinstance(queue_stats, dict)
+
+    # 统计连续停滞轮次：存在积压（Broker ready > 0 或 DB waiting > 0）但消费中活跃与预取均为 0 且无进度推进
+    from app.utils.worker_health import _count_map_items_for_queue
+    for q in MANAGED_QUEUE_ORDER:
+        target = int(expected_queues.get(q, 1) or 0)
+        qinfo = evaluate_queue_group(queue_stats, q) if broker_ok else {"known": False, "ready": 0, "consuming": 0}
+        consuming = int(qinfo["consuming"]) if qinfo["known"] else 0
+        ready = int(qinfo["ready"]) if qinfo["known"] else 0
+        waiting_db = int(waiting_counts.get(q, 0) or 0)
+        active_cnt = _count_map_items_for_queue(snap.get("active_map"), q)
+        reserved_cnt = _count_map_items_for_queue(snap.get("reserved_map"), q)
+        term_cnt = terminal_counts["github_task"] if q == CeleryRoutingKey.GITHUB_TASK else terminal_counts["task"]
+
+        if (
+            target > 0
+            and broker_ok
+            and consuming > 0
+            and (ready > 0 or waiting_db > 0)
+            and active_cnt == 0
+            and reserved_cnt == 0
+            and not restore_active
+            and not dirty_marker
+        ):
+            sig = (waiting_db, oldest_waiting.get(q, ""), term_cnt)
+            prev = s_tracker.get(q)
+            if isinstance(prev, dict) and prev.get("signature") == sig:
+                prev["streak"] = int(prev.get("streak", 0)) + 1
+            else:
+                s_tracker[q] = {
+                    "streak": 1,
+                    "first_stalled_at": ts,
+                    "signature": sig,
+                }
+        else:
+            s_tracker[q] = {"streak": 0, "first_stalled_at": 0.0, "signature": None}
+
+    report = evaluate_worker_health(
+        expected_queues,
+        ping_map=ping_map,
+        queue_stats=queue_stats,
+        queue_probe_status=queue_probe_status,
+        restore_active=restore_active,
+        dirty_marker=dirty_marker,
+        runtime_stats=runtime_stats,
+        active_map=snap.get("active_map"),
+        reserved_map=snap.get("reserved_map"),
+        waiting_counts=waiting_counts,
+        stall_info=s_tracker,
+        stall_threshold=threshold,
+        now=ts,
+    )
+    report["reverse_zombies"] = reverse_summary
+    restart_requested = []
+
+    if not restore_active and not dirty_marker:
+        for anomaly in report.get("anomalies", []):
+            code = anomaly.get("code")
+            q = anomaly.get("queue")
+            if code in ("zero_consumers", "stalled") and q in MANAGED_QUEUE_ORDER:
+                reason = (
+                    f"{code}: ready={anomaly.get('ready', 0)}, "
+                    f"waiting_db={anomaly.get('waiting_db', 0)}, "
+                    f"consuming={anomaly.get('consuming', 0)}, "
+                    f"streak={anomaly.get('stall_streak', 0)}"
+                )
+                logger.error(f"Worker queue anomaly detected on '{q}' ({reason}), requesting targeted restart.")
+                if request_worker_restart(q, reason=reason, control_dir=control_dir, now=ts):
+                    restart_requested.append(q)
+
+    report["restart_requested"] = restart_requested
+    save_queue_health_snapshot(report, conn_db_fn=conn)
+    return report
         
 def reconcile_worker_concurrency():
     """
@@ -1319,6 +1659,10 @@ def run_forever():
                 reconcile_task_queues(window_seconds=1800)
             except Exception as z_err:
                 logger.warning(f"reconcile_task_queues tick error: {z_err}")
+            try:
+                monitor_worker_queue_health()
+            except Exception as h_err:
+                logger.warning(f"monitor_worker_queue_health tick error: {h_err}")
             last_zombie_clean = curr_time
 
         # logger.debug(time.time())

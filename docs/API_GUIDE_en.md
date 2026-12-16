@@ -499,7 +499,7 @@ Unreachable workers, missing control acknowledgements or a stop timeout abort re
 
 `running_tasks` now counts unfinished scan and GitHub tasks, including queued tasks.
 
-- Restoration checks that broker consumer counts reach zero and the original pool children exit, in addition to Celery acknowledgements. Backup and restore share an operation lock in their persistent directory.
+- Restoration checks that broker consumer counts reach zero and the original pool children exit, in addition to Celery acknowledgements. Backup and restore share an operation lock in their persistent directory; the restore pause lock and post-drop failure marker also reside in the backup volume shared by `arl-web` and `arl-worker`, allowing worker health probes to distinguish active/locked restores from unexpected consumer loss.
 - `force` must be a JSON boolean; the string `"false"` is rejected. Unfinished enterprise recon cannot be terminated through Celery and blocks restoration.
 - Use a maintenance window with external database writers, new submissions and schedulers paused. This workflow does not isolate external writers or promise distributed consistency across node restarts or network partitions.
 
@@ -647,3 +647,19 @@ Passive subdomain query plugin settings (`query_plugin_config`) and search engin
   - **Zero-cost account endpoints first**: `fofa` (`/api/v1/info/my`), `quake_360` (`/api/v3/user/info`), `securitytrails` (`/v1/account/usage`), and `zoomeye` (`POST /v2/userinfo`) verify credentials and return quota summaries without consuming search credits.
   - **Minimal single-request queries**: `zerozone`, `hunter_qax` (using compliant `page_size=10` against reserved `nonexistent-arl-probe.invalid`), `virustotal`, `chaos`, `alienvault` (with a free `X-OTX-API-KEY`), and the remaining credential-free public sources (`anubis`, `certspotter`, `crtsh` querying `nonexistent-arl-probe.invalid` to avoid large-domain timeouts, `hackertarget`, `rapiddns`, `wayback`) execute a single minimal lookup; API keys, tokens, and credential query parameters are sanitized from all error messages.
 - **ZeroZone Compatibility & Migration**: `POST /api/system_config/test_zerozone` retains its original response format (`code: 200` with `quota.domain`, `quota.site`, `today_api_search_count`; `code: 400` on failure). At runtime the plugin merges the `domain` module (`url=$.<target>`) with the optional `site` module (`url==<target>`, extracting `url`, `redirect_url`, `hostname`, `ssl_hostname`, and certificate CN/SAN domains), and existing installations receive default `query_plugin_config.zerozone` entries idempotently via `arlupdate.py` without overwriting existing settings.
+
+## 13. Task Queue Health Diagnostics
+
+To diagnose offline per-queue workers, zero-consumer queues, stalled consumption, or failed-restore locks, the backend exposes the following read-only endpoints (administrator `Token` required):
+
+| Method | Endpoint | Purpose |
+| :--- | :--- | :--- |
+| `GET` | `/api/system_config/queue_health` | Returns consumption health for managed queues (`arltask_heavy`, `arltask_light`, `arlgithub`); reads the scheduler-persisted snapshot (`system_config._id="queue_health"`) overlaid with live restore lock state by default, or runs a live Celery/RabbitMQ probe when `?live=1` is passed |
+| `GET` | `/api/system_config/performance` | Extends the existing concurrency response with an additive `data.queue_health` live diagnostic object (backwards compatible) |
+
+- **`queue_health` Key Fields**:
+  - `status`: `healthy`, `paused` (consumers paused during an active database restore), or `degraded` (one or more anomalies present);
+  - `healthy`: boolean matching the container healthcheck contract (`false` when an enabled queue worker is offline, the broker probe fails, or `consuming == 0` outside a restore pause/lock; remains `true` during active restore or post-drop failure lock to prevent unintended `autoheal` restarts);
+  - `restore_paused` / `restore_dirty_paused` / `restore_dirty_reason`: cross-container restore pause lock and dirty-restore lock state;
+  - `queues.<queue>`: per-queue details including `enabled`, `target_concurrency`, `runtime_concurrency`, `online`, `consuming`, `ready`, `active`, `reserved`, `waiting_db`, `stall_streak`, and `status` (`healthy`, `disabled`, `restore_paused`, `restore_dirty_paused`, `worker_offline`, `zero_consumers`, `stalled`, `broker_error`);
+  - `anomalies`: list of active anomaly items containing `queue`, `code`, `ready`, `waiting_db`, `consuming`, and `detected_at`.

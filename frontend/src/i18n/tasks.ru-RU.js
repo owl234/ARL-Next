@@ -899,5 +899,18 @@ export default {
   "excelSheetFileleak": "Утечки файлов",
   "excelSheetCert": "SSL-сертификаты",
   "excelSheetUrl": "URL",
-  "excelSheetCip": "Подсети /24"
+  "excelSheetCip": "Подсети /24",
+  "queueLabelHeavy": "Очередь тяжёлых задач",
+  "queueLabelLight": "Очередь лёгких задач",
+  "queueLabelGithub": "Очередь мониторинга GitHub",
+  "queueLabelAll": "Все очереди сканирования",
+  "queueAnomalyBannerPrefix": "Обнаружена аномалия обработки очередей: {details}. Задачи могут оставаться в очереди; проверьте состояние воркера и брокера.",
+  "queueAnomalyBrokerError": "Ошибка подключения или проверки брокера RabbitMQ",
+  "queueAnomalyWorkerOffline": "Узел {label} не в сети",
+  "queueAnomalyZeroConsumers": "{label}: нет активных обработчиков (готово: {ready} / в очереди: {waiting})",
+  "queueAnomalyStalled": "{label}: нет прогресса в течение {streak} проверок подряд (готово: {ready} / в очереди: {waiting})",
+  "queueAnomalyRestoreDirtyPaused": "Восстановление БД прервано с ошибкой, очереди заблокированы (причина: {reason}). Проверьте данные перед перезапуском воркера.",
+  "queueAnomalyRestoreDirtyFallback": "сбой восстановления",
+  "recheckQueueHealth": "Проверить снова",
+  "openQueueSettings": "Настройки производительности"
 };

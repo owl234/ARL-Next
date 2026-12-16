@@ -139,6 +139,7 @@ class Performance(ARLResource):
         runtime_light = None
         runtime_github = None
 
+        stats = None
         try:
             from app.celerytask import celery as celery_app
             stats = celery_app.control.inspect(timeout=1.0).stats()
@@ -155,6 +156,20 @@ class Performance(ARLResource):
                         runtime_github = (runtime_github or 0) + concurrency
         except Exception:
             pass
+
+        queue_health = None
+        try:
+            from app.utils.worker_health import probe_live_worker_health
+            queue_health = probe_live_worker_health(
+                timeout=1.0,
+                include_broker=True,
+                perf_cfg=config,
+                runtime_stats=stats if isinstance(stats, dict) else {},
+                include_waiting_db=True,
+                include_persisted_stall=True,
+            )
+        except Exception:
+            queue_health = None
 
         target_heavy = config.get("celery_heavy_concurrency", 1)
         target_light = config.get("celery_light_concurrency", 1)
@@ -180,7 +195,8 @@ class Performance(ARLResource):
                 "runtime_light_concurrency": runtime_light,
                 "runtime_github_concurrency": runtime_github,
                 "pending_convergence": len(pending_items) > 0,
-                "pending_nodes": pending_items
+                "pending_nodes": pending_items,
+                "queue_health": queue_health,
             }
         }
 
@@ -359,6 +375,75 @@ class Performance(ARLResource):
                 "osint_concurrency": new_osint,
                 "github_concurrency": new_github if new_github is not None else old_config.get("github_concurrency", 1),
             }
+        }
+
+
+_QUEUE_HEALTH_STALE_SECONDS = 240.0
+
+
+@ns.route('/queue_health')
+class QueueHealth(ARLResource):
+    @auth
+    def get(self):
+        """
+        获取 Celery 队列消费健康快照（默认优先读取调度器落库快照，支持 ?live=1 实时探测）。
+        """
+        import time
+        from flask import request
+        from app.utils.worker_health import (
+            is_restore_pause_active,
+            load_persisted_queue_health,
+            probe_live_worker_health,
+            read_restore_dirty_marker,
+            save_queue_health_snapshot,
+        )
+
+        force_live = str(request.args.get("live", "0")).strip().lower() in ("1", "true", "yes")
+        now = time.time()
+        snapshot = None
+
+        if not force_live:
+            cached = load_persisted_queue_health()
+            if isinstance(cached, dict):
+                updated_at = float(cached.get("updated_at") or 0.0)
+                if updated_at > 0 and (now - updated_at) <= _QUEUE_HEALTH_STALE_SECONDS:
+                    snapshot = cached
+                    # 叠加实时恢复暂停态，避免快照延迟导致误判
+                    restore_active = is_restore_pause_active()
+                    dirty_marker = read_restore_dirty_marker()
+                    snapshot["restore_paused"] = bool(restore_active)
+                    snapshot["restore_dirty_paused"] = bool(dirty_marker)
+                    if isinstance(dirty_marker, dict):
+                        snapshot["restore_dirty_reason"] = str(dirty_marker.get("reason") or "")
+                        if not any(
+                            isinstance(a, dict) and a.get("code") == "restore_dirty_paused"
+                            for a in (snapshot.get("anomalies") or [])
+                        ):
+                            snapshot.setdefault("anomalies", []).append({
+                                "queue": "all",
+                                "code": "restore_dirty_paused",
+                                "ready": 0,
+                                "waiting_db": 0,
+                                "consuming": 0,
+                                "reason": snapshot["restore_dirty_reason"],
+                                "detected_at": float(dirty_marker.get("paused_at") or now),
+                            })
+                            snapshot["status"] = "degraded"
+
+        if snapshot is None:
+            snapshot = probe_live_worker_health(
+                timeout=1.5,
+                include_broker=True,
+                include_waiting_db=True,
+                include_persisted_stall=True,
+            )
+            if snapshot.get("broker_status") == "ok":
+                save_queue_health_snapshot(snapshot)
+
+        return {
+            "code": 200,
+            "message": "success",
+            "data": snapshot,
         }
 
 

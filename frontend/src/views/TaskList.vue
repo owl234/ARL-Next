@@ -168,6 +168,31 @@
         </div>
       </div>
 
+      <!-- 队列消费健康异常横幅（仅在检测到零消费者 / 持续停滞 / 恢复脏库锁定时渲染，正常态零噪音） -->
+      <a-alert
+        v-if="activeMainTab === 'task' && hasTaskQueueAnomaly"
+        :type="taskQueueAnomalySeverity"
+        show-icon
+        class="task-queue-health-alert"
+        :message="taskQueueAnomalyText"
+      >
+        <template #action>
+          <a-space size="small">
+            <a-button
+              size="small"
+              type="link"
+              :loading="taskQueueHealthChecking"
+              @click="fetchTaskQueueHealth({ force: true, live: true })"
+            >
+              {{ taskText('tasks.recheckQueueHealth') }}
+            </a-button>
+            <a-button size="small" type="link" @click="goToQueueSettings">
+              {{ taskText('tasks.openQueueSettings') }}
+            </a-button>
+          </a-space>
+        </template>
+      </a-alert>
+
       <!-- 下层：常驻核心检索栏 + 可折叠高级筛选 -->
       <div class="task-filter-container">
         <!-- 1. 企业测绘任务检索栏 -->
@@ -1385,6 +1410,13 @@ import AssetScopeSelect from '../components/AssetScopeSelect.vue';
 import { getTaskAssetGroupState, hasSyncSummary } from '../utils/taskAssetGroups';
 import { buildNucleiConfigFromScope } from '../utils/nucleiHelpers';
 import { classifyAssetDictionaries } from '../utils/dictHelpers';
+import {
+  normalizeQueueHealth,
+  hasQueueAnomalies,
+  getQueueAnomalySeverity,
+  formatQueueAnomalyMessage,
+  shouldPollQueueHealth,
+} from '../utils/queueHealth';
 
 const { t: taskText, locale: taskLocale } = useI18n({ useScope: 'global' });
 
@@ -3178,6 +3210,55 @@ onDeactivated(() => {
 onUnmounted(() => {
   stopSmartPolling();
 });
+
+// ==========================================
+// 🩺 任务队列健康异常观测（仅在异常时渲染横幅，默认读取调度器落库快照）
+// ==========================================
+const taskQueueHealth = ref(normalizeQueueHealth(null));
+const taskQueueHealthChecking = ref(false);
+let taskQueueHealthLastAt = 0;
+
+const hasTaskQueueAnomaly = computed(() => hasQueueAnomalies(taskQueueHealth.value));
+const taskQueueAnomalySeverity = computed(() => getQueueAnomalySeverity(taskQueueHealth.value));
+const taskQueueAnomalyText = computed(() => formatQueueAnomalyMessage(taskQueueHealth.value, taskText, 'tasks'));
+
+const fetchTaskQueueHealth = async ({ force = false, live = false } = {}) => {
+  const now = Date.now();
+  if (!shouldPollQueueHealth({
+    activeMainTab: activeMainTab.value,
+    lastFetchedAt: taskQueueHealthLastAt,
+    now,
+    force,
+  })) {
+    return;
+  }
+  taskQueueHealthLastAt = now;
+  if (live) taskQueueHealthChecking.value = true;
+  try {
+    const res = await request.get('/api/system_config/queue_health', live ? { params: { live: 1 } } : undefined);
+    if (res && res.code === 200 && res.data) {
+      taskQueueHealth.value = normalizeQueueHealth(res.data);
+    }
+  } catch (error) {
+    console.error('获取队列健康状态失败:', error);
+  } finally {
+    if (live) taskQueueHealthChecking.value = false;
+  }
+};
+
+const goToQueueSettings = () => {
+  router.push({ path: '/systemSettings', query: { tab: 'performance' } });
+};
+
+watch(
+  [activeMainTab, lastRefreshTime],
+  ([tab]) => {
+    if (tab === 'task') {
+      fetchTaskQueueHealth({ force: taskQueueHealthLastAt === 0 });
+    }
+  },
+  { immediate: true },
+);
 </script>
 
 <style scoped>
@@ -3190,6 +3271,11 @@ onUnmounted(() => {
   color: var(--arl-text-secondary);
   line-height: 1.5;
   word-break: break-all;
+}
+
+.task-queue-health-alert {
+  margin: 0 0 12px;
+  border-radius: 6px;
 }
 
 .arl-hero-title .title-text {

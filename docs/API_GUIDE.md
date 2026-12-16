@@ -501,7 +501,7 @@ Worker 不可达、控制指令没有完整确认或停止超时，均中止恢�
 
 `running_tasks` 统计扫描与 GitHub 任务中的未完成项，包含排队中的任务。
 
-- 恢复前除 Celery 确认外，还核对 broker 消费者为零、原任务子进程已退出；无法确认时不执行数据库覆盖。备份与恢复共用持久目录内的跨进程操作锁。
+- 恢复前除 Celery 确认外，还核对 broker 消费者为零、原任务子进程已退出；无法确认时不执行数据库覆盖。备份与恢复共用持久目录内的跨进程操作锁；恢复暂停锁同样落盘在 `arl-web` 与 `arl-worker` 共享的备份持久化卷中，供 Worker 健康探针识别恢复暂停态与清库失败后的只读锁定标记。
 - `force` 必须为 JSON 布尔值，字符串 `"false"` 不被接受；未结束的企业测绘任务不能由 Celery 强制恢复中断，必须先结束这些任务。
 - 恢复须在维护窗口暂停外部数据库写入、任务提交和计划调度。本流程不代替对外部写入者的维护隔离，也不保证在节点重启或网络分区下的分布式一致性。
 
@@ -649,3 +649,19 @@ Worker 不可达、控制指令没有完整确认或停止超时，均中止恢�
   - **免扣额度账号接口优先**：`fofa`（`/api/v1/info/my`）、`quake_360`（`/api/v3/user/info`）、`securitytrails`（`/v1/account/usage`）、`zoomeye`（`POST /v2/userinfo`）均走账号/配额校验接口并返回余量摘要，不消耗搜索积分。
   - **单次最小查询**：`zerozone`、`hunter_qax`（使用官方合规 `page_size=10` 查保留域 `nonexistent-arl-probe.invalid`）、`virustotal`、`chaos`、`alienvault`（携带免费 `X-OTX-API-KEY`）与其余免凭据公网源（`anubis`、`certspotter`、`crtsh`（查 `nonexistent-arl-probe.invalid` 规避大域超时）、`hackertarget`、`rapiddns`、`wayback`）均执行单次最小请求；所有异常文案均对 API Key / Token 及 URL 查询参数做脱敏处理。
 - **零零信安兼容与演进**：`POST /api/system_config/test_zerozone` 仍保持原有响应契约（成功 `code: 200` 含 `quota.domain`/`quota.site`/`today_api_search_count`，失败 `code: 400`）；插件运行期融合 `domain` 模块（`url=$.<target>`）与可选 `site` 模块（`url==<target>`，提取 `url`、`redirect_url`、`hostname`、`ssl_hostname` 及证书 CN/SAN），存量环境升级时由 `arlupdate.py` 幂等补齐 `query_plugin_config.zerozone` 默认结构且不覆盖既有插件配置。
+
+## 13. 任务队列健康诊断接口
+
+为定位单队列 Worker 离线、无消费者、队列持续停滞或备份恢复异常锁定等场景，系统提供以下只读诊断接口（需管理员 `Token`）：
+
+| 方法 | 路径 | 用途 |
+| :--- | :--- | :--- |
+| `GET` | `/api/system_config/queue_health` | 返回各托管队列（`arltask_heavy` / `arltask_light` / `arlgithub`）的消费健康快照；默认优先读取调度器落库快照（`system_config._id="queue_health"`）并叠加实时恢复锁状态，支持 `?live=1` 触发实时 Broker 与 Celery 探测 |
+| `GET` | `/api/system_config/performance` | 在原有目标并发与运行进程数响应基础上，增量附带 `data.queue_health` 实时诊断对象（保持向后兼容） |
+
+- **`queue_health` 关键字段**：
+  - `status`：`healthy`（正常）/ `paused`（数据库恢复正常暂停消费中）/ `degraded`（存在异常项）；
+  - `healthy`：布尔值，与容器健康检查口径一致（任一已启用队列离线、Broker 探测异常或非恢复暂停态下 `consuming == 0` 时为 `false`；数据库恢复进行中或清库失败锁定期间为 `true`，规避 `autoheal` 误重启）；
+  - `restore_paused` / `restore_dirty_paused` / `restore_dirty_reason`：跨容器共享卷锁与脏库锁定状态；
+  - `queues.<queue>`：单队列明细，含 `enabled`、`target_concurrency`、`runtime_concurrency`、`online`、`consuming`、`ready`、`active`、`reserved`、`waiting_db`、`stall_streak` 与 `status`（`healthy` / `disabled` / `restore_paused` / `restore_dirty_paused` / `worker_offline` / `zero_consumers` / `stalled` / `broker_error`）；
+  - `anomalies`：当前异常数组，每项包含 `queue`、`code`、`ready`、`waiting_db`、`consuming` 与 `detected_at`。

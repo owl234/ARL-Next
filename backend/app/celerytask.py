@@ -18,6 +18,9 @@ celery.conf.update(
     task_acks_late=True,
     worker_max_tasks_per_child=50,
     broker_connection_retry_on_startup=True,
+    broker_connection_max_retries=None,
+    broker_heartbeat=30,
+    worker_cancel_long_running_tasks_on_connection_loss=True,
     task_soft_time_limit=2592000,
     task_time_limit=2592300,
     worker_prefetch_multiplier=1,
@@ -387,11 +390,13 @@ def nuclei_template_sync_task(zip_file_path=None, target_version=None):
 def sigterm_handler(signum, frame):
     if not current_task:
         return
-    celery_id = current_task.request.id
-    routing_key = current_task.request.delivery_info['routing_key']
+    req = getattr(current_task, "request", None)
+    celery_id = getattr(req, "id", "") or ""
+    delivery_info = getattr(req, "delivery_info", None)
+    routing_key = delivery_info.get("routing_key", "unknown") if isinstance(delivery_info, dict) else "unknown"
     logger.info(f"Caught signal {signum}, celery_id:{celery_id} terminating {routing_key}...")
 
-    logger.info(f"{current_task.request}")
+    logger.info(f"{req}")
     # Removed writing TaskStatus.STOP to database so that interrupted tasks remain RUNNING
     # and can be automatically resumed/re-executed when RabbitMQ requeues them.
 
@@ -619,6 +624,28 @@ def _run_task_with_managed_signal(options):
                         })
                 except Exception:
                     pass
+
+            # 任务通过终态、世代与原生重投校验后，立即在清理与首阶段执行前原子脱离 waiting，
+            # 规避前置清理或首阶段同步 I/O 阻塞时出现“槽位已占满但库中仍显示排队中”的盲区。
+            if (
+                item
+                and not is_terminal
+                and action != CeleryAction.DOMAIN_TASK_SYNC_TASK
+                and item.get("status") == TaskStatus.WAITING
+            ):
+                curr_d = utils.curr_date()
+                set_running = {
+                    "status": TaskStatus.RUNNING,
+                    "last_updated": time.time(),
+                    "update_date": curr_d,
+                }
+                if item.get("start_time") in (None, "", "-"):
+                    set_running["start_time"] = curr_d
+                utils.conn_db(item_col_name).update_one(
+                    {"_id": item["_id"], "status": TaskStatus.WAITING},
+                    {"$set": set_running},
+                )
+                item["status"] = TaskStatus.RUNNING
 
             # 如果任务被系统中断后重试，清除上次产生的任务级残余数据（不影响资产组主表）
             # 终态任务严禁触发 clean_task_data，防止重复投递误清已完成/已停止任务结果

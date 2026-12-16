@@ -899,5 +899,18 @@ export default {
   "excelSheetFileleak": "File Leaks",
   "excelSheetCert": "SSL Certificates",
   "excelSheetUrl": "URLs",
-  "excelSheetCip": "C-Class Subnets"
+  "excelSheetCip": "C-Class Subnets",
+  "queueLabelHeavy": "Heavy task queue",
+  "queueLabelLight": "Light task queue",
+  "queueLabelGithub": "GitHub monitor queue",
+  "queueLabelAll": "All scan queues",
+  "queueAnomalyBannerPrefix": "Task queue consumption anomaly detected: {details}. Tasks may remain queued; inspect worker and broker status.",
+  "queueAnomalyBrokerError": "RabbitMQ broker connection or queue probe failed",
+  "queueAnomalyWorkerOffline": "{label} worker node is offline",
+  "queueAnomalyZeroConsumers": "{label} has no active consumers (ready: {ready} / queued: {waiting})",
+  "queueAnomalyStalled": "{label} made no progress for {streak} consecutive checks (ready: {ready} / queued: {waiting})",
+  "queueAnomalyRestoreDirtyPaused": "Database restoration failed midway and scan queues remain locked (reason: {reason}); verify data before restarting the worker container.",
+  "queueAnomalyRestoreDirtyFallback": "restoration interrupted",
+  "recheckQueueHealth": "Re-check",
+  "openQueueSettings": "Performance Settings"
 };

@@ -1,14 +1,67 @@
 """Keep Celery consumers paused while a database backup is restored."""
 
 import fcntl
+import json
 import os
+import tempfile
 import time
 
 from app import utils
 
-RESTORE_LOCK = '/tmp/arl_restore.lock'
+_LEGACY_DEFAULT_RESTORE_LOCK = '/tmp/arl_restore.lock'
+RESTORE_LOCK = _LEGACY_DEFAULT_RESTORE_LOCK
 SCAN_QUEUES = frozenset(('arltask', 'arltask_heavy', 'arltask_light', 'arlgithub'))
 TERMINAL = ('done', 'error', 'stop')
+
+
+def _resolve_restore_lock_path():
+    if RESTORE_LOCK and RESTORE_LOCK != _LEGACY_DEFAULT_RESTORE_LOCK:
+        return RESTORE_LOCK
+    try:
+        from app.utils.worker_health import get_restore_lock_path
+        return get_restore_lock_path()
+    except Exception:
+        return RESTORE_LOCK or _LEGACY_DEFAULT_RESTORE_LOCK
+
+
+def _resolve_dirty_marker_path(lock_path):
+    try:
+        from app.utils.worker_health import get_restore_dirty_marker_path
+        return get_restore_dirty_marker_path(lock_path=lock_path)
+    except Exception:
+        parent = os.path.dirname(os.path.abspath(lock_path or _LEGACY_DEFAULT_RESTORE_LOCK))
+        return os.path.join(parent, '.restore_dirty_pause.json')
+
+
+def _write_dirty_marker(reason, marker_path):
+    try:
+        from app.utils.worker_health import write_restore_dirty_marker
+        write_restore_dirty_marker(reason=reason, marker_path=marker_path)
+        return
+    except Exception:
+        pass
+    try:
+        parent = os.path.dirname(os.path.abspath(marker_path))
+        os.makedirs(parent, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(prefix='.restore_dirty_', suffix='.tmp', dir=parent)
+        with os.fdopen(fd, 'w', encoding='utf-8') as fh:
+            json.dump({'paused_at': time.time(), 'reason': str(reason or '')[:300]}, fh, ensure_ascii=False)
+        os.replace(tmp_path, marker_path)
+    except OSError:
+        pass
+
+
+def _clear_dirty_marker(marker_path):
+    try:
+        from app.utils.worker_health import clear_restore_dirty_marker
+        clear_restore_dirty_marker(marker_path=marker_path)
+        return
+    except Exception:
+        pass
+    try:
+        os.unlink(marker_path)
+    except OSError:
+        pass
 
 
 class BackupOperationLock:
@@ -54,6 +107,8 @@ class RestoreWorkers:
         self.paused: list[tuple[str, str]] = []
         self.workers: list[str] = []
         self.lock_fd: int | None = None
+        self.lock_path: str = ''
+        self.dirty_marker_path: str = ''
         self.restore_started = False
 
     def _acknowledged(self, replies, workers):
@@ -133,7 +188,10 @@ class RestoreWorkers:
             self.lock_fd = None
 
     def __enter__(self):
-        self.lock_fd = os.open(RESTORE_LOCK, os.O_CREAT | os.O_RDWR, 0o600)
+        self.lock_path = _resolve_restore_lock_path()
+        self.dirty_marker_path = _resolve_dirty_marker_path(self.lock_path)
+        os.makedirs(os.path.dirname(os.path.abspath(self.lock_path)), exist_ok=True)
+        self.lock_fd = os.open(self.lock_path, os.O_CREAT | os.O_RDWR, 0o600)
         try:
             if utils.conn_db('icp_task').count_documents({'status': {'$nin': list(TERMINAL)}}):
                 raise RuntimeError('企业测绘任务未完成；请先等待 OSINT 任务结束，不能强制覆盖恢复')
@@ -223,6 +281,7 @@ class RestoreWorkers:
     def __exit__(self, exc_type, exc, tb):
         try:
             if exc_type and self.restore_started:
+                _write_dirty_marker(str(exc), self.dirty_marker_path)
                 raise RuntimeError('恢复未完成，扫描队列保持暂停；修复并确认数据后再重启 Worker') from exc
             if not exc_type:
                 # Discard jobs published against the old database while the
@@ -230,5 +289,7 @@ class RestoreWorkers:
                 self._queue_operation(purge=True)
                 self._mark_stopped()
             self._resume()
+            if not exc_type:
+                _clear_dirty_marker(self.dirty_marker_path)
         finally:
             self._unlock()

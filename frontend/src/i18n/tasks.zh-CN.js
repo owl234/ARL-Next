@@ -899,5 +899,18 @@ export default {
   "excelSheetFileleak": "文件泄露",
   "excelSheetCert": "SSL 证书",
   "excelSheetUrl": "URL",
-  "excelSheetCip": "C段"
+  "excelSheetCip": "C段",
+  "queueLabelHeavy": "重任务队列",
+  "queueLabelLight": "轻任务队列",
+  "queueLabelGithub": "GitHub 监控队列",
+  "queueLabelAll": "全部扫描队列",
+  "queueAnomalyBannerPrefix": "检测到任务队列消费异常：{details}。任务可能滞留在排队中，请核查 Worker 与消息队列状态。",
+  "queueAnomalyBrokerError": "消息队列（RabbitMQ）连接或探测异常",
+  "queueAnomalyWorkerOffline": "{label} Worker 节点离线",
+  "queueAnomalyZeroConsumers": "{label}当前无在线消费者（待消费 {ready} / 排队中 {waiting}）",
+  "queueAnomalyStalled": "{label}已连续 {streak} 轮巡检无推进（待消费 {ready} / 排队中 {waiting}）",
+  "queueAnomalyRestoreDirtyPaused": "数据库恢复中途失败，扫描队列已锁定暂停（原因：{reason}），请核验数据后重启 Worker 容器。",
+  "queueAnomalyRestoreDirtyFallback": "恢复流程异常中断",
+  "recheckQueueHealth": "重新检测",
+  "openQueueSettings": "查看性能配置"
 };

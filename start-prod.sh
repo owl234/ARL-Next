@@ -1556,7 +1556,7 @@ wait_worker_ready() {
     local elapsed=0
 
     while true; do
-        if docker exec arl-worker-prod bash -c "cd /code/backend && /code/backend/.venv-docker/bin/celery -A app.celerytask.celery inspect -t 5 ping" > /dev/null 2>&1; then
+        if docker exec arl-worker-prod bash -c "cd /code/backend && /code/backend/.venv-docker/bin/python3 -m app.utils.worker_health --timeout 5" > /dev/null 2>&1; then
             elapsed=$((SECONDS - start_sec))
             echo "✅ 扫描任务 Worker 消费者已就绪 (耗时 ${elapsed} 秒)"
             return 0

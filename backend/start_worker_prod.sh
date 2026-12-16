@@ -70,34 +70,27 @@ OOM_ADJ_SCAN=500        # 扫描队列（heavy / light）：保持容器基线�
 OOM_ADJ_GITHUB=700      # GitHub 队列：优先被牺牲（失败重试代价低）
 OOM_ADJ_WRAPPER="python3 /code/backend/run_worker_with_oom_adj.py"
 
-if [ "$HEAVY" -gt 0 ] || [ "$LIGHT" -gt 0 ]; then
-    echo "Starting HEAVY workers: $HEAVY, LIGHT workers: $LIGHT"
+export ARL_HEAVY_CONCURRENCY="$HEAVY"
+export ARL_LIGHT_CONCURRENCY="$LIGHT"
+export ARL_GITHUB_CONCURRENCY="$GITHUB"
 
-    if [ "$LIGHT" -gt 0 ]; then
-        # 后台启动轻任务队列，并给它更大的 tasks-per-child 与 300MB 内存熔断
-        $OOM_ADJ_WRAPPER "$OOM_ADJ_SCAN" python3 /code/backend/.venv-docker/bin/celery -A app.celerytask.celery worker -Q arltask_light -n arltask_light -c "$LIGHT" --max-tasks-per-child=50 --max-memory-per-child=300000 -l info &
-    fi
-    
-    if [ "$HEAVY" -gt 0 ]; then
-        # 后台启动重任务队列，并且严格限制 max-tasks-per-child=5 与 500MB 内存优雅熔断（任务执行后回收）
-        $OOM_ADJ_WRAPPER "$OOM_ADJ_SCAN" python3 /code/backend/.venv-docker/bin/celery -A app.celerytask.celery worker -Q arltask,arltask_heavy -n arltask_heavy -c "$HEAVY" --max-tasks-per-child=5 --max-memory-per-child=500000 -l info &
-    fi
-else
-    echo "Both Concurrency is 0, sleep"
-    sleep 3600000000
+if [ "$LIGHT" -gt 0 ]; then
+    export ARL_CMD_LIGHT="$OOM_ADJ_WRAPPER $OOM_ADJ_SCAN python3 /code/backend/.venv-docker/bin/celery -A app.celerytask.celery worker -Q arltask_light -n arltask_light -c $LIGHT --max-tasks-per-child=50 --max-memory-per-child=300000 -l info"
 fi
 
-# 后台启动 GitHub 扫描 Celery worker (配置 300MB 内存熔断)
-# 并发数由系统设置统一控制（github_concurrency），不再硬编码，避免该队列游离于治理之外
+if [ "$HEAVY" -gt 0 ]; then
+    export ARL_CMD_HEAVY="$OOM_ADJ_WRAPPER $OOM_ADJ_SCAN python3 /code/backend/.venv-docker/bin/celery -A app.celerytask.celery worker -Q arltask,arltask_heavy -n arltask_heavy -c $HEAVY --max-tasks-per-child=5 --max-memory-per-child=500000 -l info"
+fi
+
 if [ "$GITHUB" -gt 0 ]; then
-    echo "Starting GitHub workers: $GITHUB"
-    $OOM_ADJ_WRAPPER "$OOM_ADJ_GITHUB" python3 /code/backend/.venv-docker/bin/celery -A app.celerytask.celery worker -Q arlgithub -n arlgithub -c "$GITHUB" --max-tasks-per-child=100 --max-memory-per-child=300000 -l info &
+    export ARL_CMD_GITHUB="$OOM_ADJ_WRAPPER $OOM_ADJ_GITHUB python3 /code/backend/.venv-docker/bin/celery -A app.celerytask.celery worker -Q arlgithub -n arlgithub -c $GITHUB --max-tasks-per-child=100 --max-memory-per-child=300000 -l info"
 else
     # 允许通过配置为 0 显式停用 GitHub 扫描，避免在内存紧张时占用常驻进程
     echo "GitHub worker disabled (github_concurrency=0)"
 fi
-# 后台启动 Celery 定时任务调度器 (Scheduler)
-python3 /code/backend/.venv-docker/bin/celery -A app.celerytask.celery beat -l info &
 
-echo "🚀 正在前台拉起 ARL 监控任务调度引擎..."
-python3 -m app.scheduler
+export ARL_CMD_BEAT="python3 /code/backend/.venv-docker/bin/celery -A app.celerytask.celery beat -l info"
+export ARL_CMD_SCHEDULER="python3 -m app.scheduler"
+
+echo "🚀 正在拉起 ARL Worker 进程守护器 (heavy=$HEAVY, light=$LIGHT, github=$GITHUB)..."
+exec python3 /code/backend/worker_supervisor.py

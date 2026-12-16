@@ -640,6 +640,21 @@
               :message="pendingConvergenceText"
             />
 
+            <a-alert
+              v-if="hasQueueHealthAnomaly"
+              :type="queueAnomalySeverity"
+              show-icon
+              class="performance-pending-alert"
+              :message="queueAnomalyText"
+            />
+            <a-alert
+              v-else-if="queueHealth.restore_paused"
+              type="info"
+              show-icon
+              class="performance-pending-alert"
+              :message="pageText('pages.queueRestorePausedNotice')"
+            />
+
             <a-row :gutter="16">
               <a-col :xs="24" :lg="12">
                 <a-card data-setting-anchor="performance" :title="pageText('pages.heavyTaskScheduling')" size="small" class="page-config-card-danger">
@@ -650,6 +665,9 @@
                         {{ pageText('pages.runningProcessesCount', { count: runtimePerformance.runtime_heavy_concurrency }) }}
                       </a-tag>
                       <a-tag v-else color="default" class="page-choice-gap">{{ pageText('pages.workerOffline') }}</a-tag>
+                      <a-tag v-if="heavyQueueTag" :color="heavyQueueTag.color" class="page-choice-gap">
+                        {{ pageText(`pages.${heavyQueueTag.key}`) }}
+                      </a-tag>
                       <a-popover placement="right">
                         <template #content>
                           <div style="max-width: 320px;">
@@ -702,6 +720,9 @@
                         {{ pageText('pages.runningProcessesCount', { count: runtimePerformance.runtime_light_concurrency }) }}
                       </a-tag>
                       <a-tag v-else color="default" class="page-choice-gap">{{ pageText('pages.workerOffline') }}</a-tag>
+                      <a-tag v-if="lightQueueTag" :color="lightQueueTag.color" class="page-choice-gap">
+                        {{ pageText(`pages.${lightQueueTag.key}`) }}
+                      </a-tag>
                       <a-popover placement="right">
                         <template #content>
                           <div style="max-width: 320px;">
@@ -773,6 +794,9 @@
                         {{ pageText('pages.runningProcessesCount', { count: runtimePerformance.runtime_github_concurrency }) }}
                       </a-tag>
                       <a-tag v-else color="default" class="page-choice-gap">{{ pageText('pages.workerOffline') }}</a-tag>
+                      <a-tag v-if="githubQueueTag" :color="githubQueueTag.color" class="page-choice-gap">
+                        {{ pageText(`pages.${githubQueueTag.key}`) }}
+                      </a-tag>
                       <a-popover placement="right">
                         <template #content>
                           <div style="max-width: 320px;">
@@ -1586,6 +1610,13 @@ import CdnRulePanel from '@/components/settings/CdnRulePanel.vue';
 import ProxyManagePanel from '@/components/settings/ProxyManagePanel.vue';
 import BackupRestorePanel from '@/components/settings/BackupRestorePanel.vue';
 import SystemUpdatePanel from '@/components/settings/SystemUpdatePanel.vue';
+import {
+  normalizeQueueHealth,
+  hasQueueAnomalies,
+  getQueueAnomalySeverity,
+  getQueueStatusTag,
+  formatQueueAnomalyMessage,
+} from '@/utils/queueHealth';
 
 const { t: pageText, locale: pageLocale } = useI18n({ useScope: 'global' });
 
@@ -3814,6 +3845,13 @@ const performanceForm = ref({
   github_concurrency: 1,
 });
 const runtimePerformance = ref({ runtime_heavy_concurrency: null, runtime_light_concurrency: null, runtime_github_concurrency: null });
+const queueHealth = ref(normalizeQueueHealth(null));
+const hasQueueHealthAnomaly = computed(() => hasQueueAnomalies(queueHealth.value));
+const queueAnomalySeverity = computed(() => getQueueAnomalySeverity(queueHealth.value));
+const queueAnomalyText = computed(() => formatQueueAnomalyMessage(queueHealth.value, pageText, 'pages'));
+const heavyQueueTag = computed(() => getQueueStatusTag(queueHealth.value.queues?.arltask_heavy));
+const lightQueueTag = computed(() => getQueueStatusTag(queueHealth.value.queues?.arltask_light));
+const githubQueueTag = computed(() => getQueueStatusTag(queueHealth.value.queues?.arlgithub));
 const pendingConvergence = ref(false);
 const pendingNodes = ref([]);
 const performanceLoading = ref(false);
@@ -3853,6 +3891,7 @@ const fetchPerformanceConfig = async () => {
       runtimePerformance.value.runtime_github_concurrency = res.data.runtime_github_concurrency ?? null;
       pendingConvergence.value = Boolean(res.data.pending_convergence);
       pendingNodes.value = Array.isArray(res.data.pending_nodes) ? res.data.pending_nodes : [];
+      queueHealth.value = normalizeQueueHealth(res.data.queue_health);
       performanceBaseline.value = cloneDeep(performanceForm.value);
     } else {
       message.error(res.message || pageText('pages.failedToLoadPerformanceSettings'));

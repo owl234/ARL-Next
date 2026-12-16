@@ -9,6 +9,7 @@
    配合 Worker 侧 `celery_id` 世代校验消除重复投递竞态；Broker 派发异常时回滚状态。
 """
 
+import ast
 import os
 import re
 import time
@@ -174,11 +175,52 @@ def count_responding_workers_for_queue(responding_workers, target_queue):
     return sum(1 for w in responding_workers if _worker_matches_queue(w, target_queue))
 
 
+def _parse_celery_payload(raw_value):
+    if isinstance(raw_value, (dict, list, tuple)):
+        return raw_value
+    if isinstance(raw_value, str) and raw_value.strip():
+        try:
+            return ast.literal_eval(raw_value)
+        except Exception:
+            return None
+    return None
+
+
+def extract_active_task_meta(task_entry):
+    """从 Celery inspect.active() 单条记录中提取 (business_task_id, celery_action)。"""
+    if not isinstance(task_entry, dict):
+        return "", ""
+    options = None
+    kwargs_obj = _parse_celery_payload(task_entry.get("kwargs"))
+    if isinstance(kwargs_obj, dict) and isinstance(kwargs_obj.get("options"), dict):
+        options = kwargs_obj.get("options")
+    if options is None:
+        args_obj = _parse_celery_payload(task_entry.get("args"))
+        if isinstance(args_obj, (list, tuple)) and args_obj and isinstance(args_obj[0], dict):
+            options = args_obj[0]
+
+    if not isinstance(options, dict):
+        return "", ""
+
+    action = str(options.get("celery_action") or "")
+    business_task_id = ""
+    data = options.get("data")
+    if isinstance(data, dict):
+        business_task_id = str(data.get("task_id") or data.get("_id") or "")
+    elif options.get("task_id"):
+        business_task_id = str(options.get("task_id") or "")
+    elif options.get("_id"):
+        business_task_id = str(options.get("_id") or "")
+    return business_task_id, action
+
+
 def collect_worker_inspect_snapshot(inspector, logger=None):
     """采集 Celery `active()` 与 `reserved()` 的完整在途快照。
 
     字段说明：
     - `active_ids` / `reserved_ids`: 各自成功采集到的任务 ID 集合（即便另一方失败也保留，保护在途任务）；
+    - `active_tasks`: 从 `active()` 归一化提取的活跃任务明细列表（供反向僵尸槽位核验）；
+    - `active_map` / `reserved_map`: 原始按 Worker 节点分组的任务映射；
     - `active_workers` / `reserved_workers`: 各自返回任务列表的在线 Worker 节点集合；
     - `active_ok` / `reserved_ok`: 对应 `inspect` 调用是否成功返回 `dict`；
     - `inspect_ok`: 仅当 `active_ok and reserved_ok` 时为 `True`；
@@ -187,6 +229,9 @@ def collect_worker_inspect_snapshot(inspector, logger=None):
     """
     active_ids = set()
     reserved_ids = set()
+    active_tasks = []
+    active_map_out = {}
+    reserved_map_out = {}
     active_workers = set()
     reserved_workers = set()
     active_ok = False
@@ -195,6 +240,9 @@ def collect_worker_inspect_snapshot(inspector, logger=None):
         return {
             "active_ids": active_ids,
             "reserved_ids": reserved_ids,
+            "active_tasks": active_tasks,
+            "active_map": active_map_out,
+            "reserved_map": reserved_map_out,
             "active_workers": active_workers,
             "reserved_workers": reserved_workers,
             "verified_workers": set(),
@@ -209,10 +257,23 @@ def collect_worker_inspect_snapshot(inspector, logger=None):
             active_ok = True
             for worker_name, tasks in active_map.items():
                 if isinstance(tasks, list):
-                    active_workers.add(str(worker_name))
+                    wnode = str(worker_name)
+                    active_workers.add(wnode)
+                    active_map_out[wnode] = list(tasks)
                     for t in tasks:
                         if isinstance(t, dict) and t.get("id"):
-                            active_ids.add(str(t["id"]))
+                            cid = str(t["id"])
+                            active_ids.add(cid)
+                            bid, action = extract_active_task_meta(t)
+                            active_tasks.append({
+                                "celery_id": cid,
+                                "worker_node": wnode,
+                                "worker_pid": t.get("worker_pid"),
+                                "task_name": str(t.get("name") or ""),
+                                "business_task_id": bid,
+                                "celery_action": action,
+                                "time_start": t.get("time_start"),
+                            })
     except Exception as exc:
         if logger:
             logger.warning(f"Failed to inspect celery active tasks: {exc}")
@@ -224,7 +285,9 @@ def collect_worker_inspect_snapshot(inspector, logger=None):
             reserved_ok = True
             for worker_name, tasks in reserved_map.items():
                 if isinstance(tasks, list):
-                    reserved_workers.add(str(worker_name))
+                    wnode = str(worker_name)
+                    reserved_workers.add(wnode)
+                    reserved_map_out[wnode] = list(tasks)
                     for t in tasks:
                         if isinstance(t, dict) and t.get("id"):
                             reserved_ids.add(str(t["id"]))
@@ -237,6 +300,9 @@ def collect_worker_inspect_snapshot(inspector, logger=None):
     return {
         "active_ids": active_ids,
         "reserved_ids": reserved_ids,
+        "active_tasks": active_tasks,
+        "active_map": active_map_out,
+        "reserved_map": reserved_map_out,
         "active_workers": active_workers,
         "reserved_workers": reserved_workers,
         "verified_workers": verified_workers,
