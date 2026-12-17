@@ -26,12 +26,25 @@ class AssetWihMonitor(object):
 
     @staticmethod
     def _scope_domain_array(scope_data) -> list:
-        # 直接使用 domain_array，兼容历史数据则回退至 scope_array
-        if "domain_array" in scope_data:
-            return scope_data.get("domain_array") or []
-        if scope_data.get("scope_type", "") == "domain":
-            return scope_data.get("scope_array") or []
-        return []
+        """
+        提取资产组的域名范围，与 asset_cascade_service._normalize_scope_arrays 口径保持一致：
+        - domain_array 非 None 时直接使用（空列表代表纯 IP 资产组）；
+        - domain_array 缺失或为 None 时，从 scope_array 按 IP/域名分拣回退（兼容历史 domain / ip / mixed 文档）。
+        """
+        if not scope_data:
+            return []
+        domain_array = scope_data.get("domain_array")
+        if domain_array is not None:
+            return list(domain_array)
+        scope_type = scope_data.get("scope_type", "")
+        scope_array = scope_data.get("scope_array") or []
+        domains = []
+        for item in scope_array:
+            if utils.is_vaild_ip_target(item):
+                continue
+            if utils.is_valid_domain(item) or scope_type != "ip":
+                domains.append(item)
+        return domains
 
     def _need_domain_target_check(self) -> bool:
         """
@@ -160,7 +173,11 @@ def asset_wih_monitor(scope_id: str, task_id: str = None):
 
 
 def domain_in_scope_domain(domain: str, scope_domain: list):
+    domain_clean = (domain or "").strip().lower()
+    if not domain_clean:
+        return False
     for scope in scope_domain:
-        if domain == scope or domain.endswith("." + scope):
+        scope_clean = (scope or "").strip().lower()
+        if scope_clean and (domain_clean == scope_clean or domain_clean.endswith("." + scope_clean)):
             return True
     return False

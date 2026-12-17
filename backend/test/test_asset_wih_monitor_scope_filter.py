@@ -16,9 +16,14 @@ backend_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if backend_dir not in sys.path:
     sys.path.insert(0, backend_dir)
 
+import app.config  # noqa: E402
+app.config._config_cache["data"] = {}
+app.config._config_cache["last_update"] = 9999999999
+
 import app.utils as app_utils  # noqa: E402
 from app.modules import WihRecord  # noqa: E402
 from app.services.asset_wih_monitor import AssetWihMonitor  # noqa: E402
+from app.tasks import asset_wih as asset_wih_task  # noqa: E402
 
 IP_SITE = "http://192.0.2.10:8080"
 
@@ -182,6 +187,83 @@ class AssetWihMonitorScopeFilterTests(unittest.TestCase):
         monitor._batch_save_wih_results([domain_record("api.example.com"), ip_record("192.0.2.20")])
 
         self.assertEqual(self._saved(scope_id), [("ip", "192.0.2.20")])
+
+    # 历史 / domain_array=None 资产组回退分拣
+
+    def test_legacy_mixed_scope_without_domain_array_filters_out_of_scope_domains(self):
+        scope_id = self._insert_scope(scope_type="mixed", scope_array=["example.com", "192.0.2.0/24"])
+        monitor = self._monitor(scope_id)
+
+        monitor._batch_save_wih_results([
+            domain_record("api.example.com"),
+            domain_record("other.example.net"),
+            ip_record("192.0.2.20"),
+        ])
+
+        self.assertEqual(self._saved(scope_id), [("domain", "api.example.com"), ("ip", "192.0.2.20")])
+
+    def test_scope_with_explicit_none_domain_array_falls_back_to_scope_array(self):
+        scope_id = self._insert_scope(
+            scope_type="domain",
+            scope_array=["example.com"],
+            domain_array=None,
+        )
+        monitor = self._monitor(scope_id)
+
+        monitor._batch_save_wih_results([
+            domain_record("api.example.com", site="https://www.example.com"),
+            domain_record("other.example.net", site="https://www.example.com"),
+        ])
+
+        self.assertEqual(self._saved(scope_id), [("domain", "api.example.com")])
+
+    # 跨阶段竞态：run_wih_domain_update 按最新范围二次核验
+
+    def test_run_wih_domain_update_blocks_out_of_scope_domains_when_root_added_after_monitor(self):
+        scope_id = self._insert_ip_scope()
+        monitor = self._monitor(scope_id)
+        wih_results = monitor._batch_save_wih_results([
+            domain_record("thirdparty.example.net"),
+            domain_record("api.corp.example.com"),
+        ])
+        # 监控刚结束、子域名入库前，资产组新增了根域名 corp.example.com
+        self._update_scope(
+            scope_id,
+            scope_array=["192.0.2.0/24", "corp.example.com"],
+            domain_array=["corp.example.com"],
+        )
+
+        task = asset_wih_task.AssetWihUpdateTask(task_id=str(ObjectId()), scope_id=str(scope_id))
+        task.wih_results = wih_results
+        with mock.patch.object(asset_wih_task, "domain_site_update") as mock_update, \
+             mock.patch.object(asset_wih_task, "sync_asset") as mock_sync:
+            task.run_wih_domain_update()
+
+        mock_update.assert_called_once_with(task.task_id, ["api.corp.example.com"], "wih")
+        mock_sync.assert_called_once_with(task_id=task.task_id, scope_id=str(scope_id))
+
+    def test_run_wih_domain_update_blocks_removed_root_and_deduplicates_domains(self):
+        scope_id = self._insert_scope(
+            scope_type="domain",
+            scope_array=["example.com", "example.org"],
+            domain_array=["example.com", "example.org"],
+            ip_array=[],
+        )
+        # 监控完成后、子域名入库前移除 example.com
+        self._update_scope(scope_id, scope_array=["example.org"], domain_array=["example.org"])
+
+        task = asset_wih_task.AssetWihUpdateTask(task_id=str(ObjectId()), scope_id=str(scope_id))
+        task.wih_results = [
+            domain_record("api.example.com", site="https://www.example.org"),
+            domain_record("api.example.org", site="https://www.example.org"),
+            domain_record("api.example.org", site="https://portal.example.org"),
+        ]
+        with mock.patch.object(asset_wih_task, "domain_site_update") as mock_update, \
+             mock.patch.object(asset_wih_task, "sync_asset") as mock_sync:
+            task.run_wih_domain_update()
+
+        mock_update.assert_called_once_with(task.task_id, ["api.example.org"], "wih")
+        mock_sync.assert_called_once_with(task_id=task.task_id, scope_id=str(scope_id))
 
 
 if __name__ == "__main__":

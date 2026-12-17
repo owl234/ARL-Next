@@ -5,7 +5,11 @@ from app.modules import TaskStatus
 from app.utils import get_logger
 from app.services.commonTask import CommonTask, TaskHeartbeat
 from app.services import BaseUpdateTask, domain_site_update, sync_asset
-from app.services.asset_wih_monitor import asset_wih_monitor
+from app.services.asset_wih_monitor import (
+    AssetWihMonitor,
+    asset_wih_monitor,
+    domain_in_scope_domain,
+)
 from app.helpers.asset_domain import find_domain_by_scope_id
 from app.helpers.scope import get_scope_by_scope_id
 
@@ -128,24 +132,23 @@ class AssetWihUpdateTask(CommonTask):
         if not scope_data:
             return
 
-        if "domain_array" in scope_data:
-            domain_array = scope_data.get("domain_array", [])
-        else:
-            if scope_data.get("scope_type") == "domain":
-                domain_array = scope_data.get("scope_array", [])
-            else:
-                return
-
+        domain_array = AssetWihMonitor._scope_domain_array(scope_data)
         if not domain_array:
             return
 
         domains = []
+        seen_domains = set()
         for item in self.wih_results:
             if item.recordType == "domain":
-                # 由于这些记录在入库前的 asset_wih_monitor 阶段已做过强校验（范围与黑名单），此处只需校验是否为新子域名即可
-                if item.content in self.scope_sub_domains:
+                # 按资产组最新域名范围二次核验，收口监控结束与子域名入库之间范围变更的竞态窗口
+                if not domain_in_scope_domain(item.content, domain_array):
+                    continue
+                if utils.check_domain_black(item.content) or utils.is_forbidden_domain(item.content):
+                    continue
+                if item.content in self.scope_sub_domains or item.content in seen_domains:
                     continue
 
+                seen_domains.add(item.content)
                 domains.append(item.content)
 
         if domains:
