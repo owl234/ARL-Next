@@ -1,4 +1,20 @@
 import re
+import threading
+import time
+from contextlib import contextmanager
+from functools import lru_cache
+try:
+    from re import _parser as _sre_parse
+except ImportError:  # pragma: no cover - Python < 3.11 fallback
+    import sre_parse as _sre_parse
+
+try:
+    import regex as _regex_engine
+    HAS_REGEX_TIMEOUT = True
+except ImportError:  # pragma: no cover - fallback when regex package is absent
+    _regex_engine = re
+    HAS_REGEX_TIMEOUT = False
+
 from app.utils import get_logger
 from pyparsing import CaselessLiteral, Word, alphas,\
     nums, QuotedString, Group,ParserElement, infixNotation, opAssoc, ParseException
@@ -7,6 +23,8 @@ ParserElement.enablePackrat()
 
 
 logger = get_logger()
+if not HAS_REGEX_TIMEOUT:
+    logger.warning("Optional 'regex' package not installed; falling back to stdlib 're' without per-match timeout.")
 
 # 定义操作符
 equals = CaselessLiteral("=")
@@ -45,18 +63,122 @@ bool_expr = infixNotation(
 )
 
 
-from functools import lru_cache
+# 正则安全与预算边界常量（用于规避超大正文下的回溯耗时失控）
+# 200ms 单次硬超时兼顾低配多核多线程 GIL 调度抖动（避免正常短正则误超时）与恶意回溯硬截断
+REGEX_MATCH_TIMEOUT_SECONDS = 0.2
+FINGERPRINT_REGEX_BUDGET_SECONDS = 1.5
+REGEX_MAX_BODY_CHARS = 512 * 1024
+REGEX_BODY_HEAD_CHARS = 384 * 1024
+REGEX_BODY_TAIL_CHARS = 128 * 1024
+
+_regex_budget_local = threading.local()
+
+
+class RegexBudget:
+    """线程隔离的单站点正则执行预算与文本窗口缓存。"""
+
+    def __init__(self, budget_seconds: float = FINGERPRINT_REGEX_BUDGET_SECONDS,
+                 per_match_timeout: float = REGEX_MATCH_TIMEOUT_SECONDS):
+        self.budget_seconds = max(0.01, float(budget_seconds))
+        self.per_match_timeout = max(0.005, float(per_match_timeout))
+        self.elapsed = 0.0
+        self.exhausted = False
+        self.current_rule = ""
+        self.timeout_count = 0
+        self.timed_out_rules = []
+        self._slice_cache_id = None
+        self._slice_cache_text = None
+
+    def get_sliced_text(self, text: str) -> str:
+        if len(text) <= REGEX_MAX_BODY_CHARS:
+            return text
+        tid = id(text)
+        if self._slice_cache_id == tid and self._slice_cache_text is not None:
+            return self._slice_cache_text
+        sliced = slice_regex_text(text)
+        self._slice_cache_id = tid
+        self._slice_cache_text = sliced
+        return sliced
+
+    def record_timeout(self, pattern: str):
+        self.timeout_count += 1
+        label = self.current_rule or pattern[:60]
+        if label not in self.timed_out_rules and len(self.timed_out_rules) < 10:
+            self.timed_out_rules.append(label)
+
+
+def slice_regex_text(
+    text: str,
+    max_chars: int = REGEX_MAX_BODY_CHARS,
+    head_chars: int = REGEX_BODY_HEAD_CHARS,
+    tail_chars: int = REGEX_BODY_TAIL_CHARS,
+) -> str:
+    """超大正文送入正则前取头尾双端窗口，保留 <head> 与 </body> 尾部脚本/页脚特征。"""
+    if not isinstance(text, str):
+        text = str(text)
+    if len(text) <= max_chars:
+        return text
+    if tail_chars <= 0:
+        return text[:head_chars]
+    return text[:head_chars] + "\n" + text[-tail_chars:]
+
+
+@contextmanager
+def regex_budget_scope(
+    budget_seconds: float = FINGERPRINT_REGEX_BUDGET_SECONDS,
+    per_match_timeout: float = REGEX_MATCH_TIMEOUT_SECONDS,
+):
+    prev = getattr(_regex_budget_local, "budget", None)
+    budget = RegexBudget(budget_seconds=budget_seconds, per_match_timeout=per_match_timeout)
+    _regex_budget_local.budget = budget
+    try:
+        yield budget
+    finally:
+        _regex_budget_local.budget = prev
+
 
 @lru_cache(maxsize=150000)
 def get_compiled_pattern(pattern):
-    return re.compile(pattern, re.IGNORECASE)
+    return _regex_engine.compile(pattern, _regex_engine.IGNORECASE)
+
 
 # 定义操作符
 def safe_regex_match(pattern, text):
+    budget = getattr(_regex_budget_local, "budget", None)
+    if budget is not None and budget.exhausted:
+        return False
+
     try:
         clean_pat = str(pattern).strip('"')
         compiled_pat = get_compiled_pattern(clean_pat)
-        return bool(compiled_pat.search(str(text)))
+        raw_text = text if isinstance(text, str) else str(text)
+        target_text = budget.get_sliced_text(raw_text) if budget is not None else slice_regex_text(raw_text)
+
+        if budget is not None:
+            remaining = budget.budget_seconds - budget.elapsed
+            if remaining <= 0:
+                budget.exhausted = True
+                return False
+            timeout_sec = min(budget.per_match_timeout, remaining)
+        else:
+            timeout_sec = REGEX_MATCH_TIMEOUT_SECONDS
+
+        t0 = time.perf_counter()
+        try:
+            if HAS_REGEX_TIMEOUT:
+                matched = bool(compiled_pat.search(target_text, timeout=timeout_sec))
+            else:
+                matched = bool(compiled_pat.search(target_text))
+        except TimeoutError:
+            if budget is not None:
+                budget.record_timeout(clean_pat)
+            matched = False
+        finally:
+            if budget is not None:
+                budget.elapsed += time.perf_counter() - t0
+                if budget.elapsed >= budget.budget_seconds:
+                    budget.exhausted = True
+        return matched
     except Exception:
         return False
 
@@ -105,7 +227,108 @@ def unquote_string(s):
     return s
 
 
-REGEX_INDICATOR = re.compile(r"(\(\?:|\[[a-zA-Z0-9_\-\\\\.]{3,}\]|\\[dws]\+|\.\*|\.\+|\\\b|\(\?[iIsSmMxX]\))")
+REGEX_INDICATOR = re.compile(r"(\(\?:|\[[a-zA-Z0-9_\-\\\\.]{3,}\]|\\[dws]\+|\.\*|\.\+|\\b|\(\?[iIsSmMxX]\))")
+
+# 过于高频的通用网页片段，不作为正则 AC 预筛锚点，避免高频误唤醒
+_GENERIC_REGEX_ANCHORS = frozenset({
+    "http", "https", "http://", "https://", "www.", ".js", ".css", ".png",
+    ".jpg", ".svg", ".ico", ".php", ".html", ".htm", ".min.js", ".com", ".net",
+    ".org", "script", "meta", "link", "href", "src", "content", "type", "name",
+    "class", "style", "div", "span", "body", "head", "title", "html", "text",
+    "/wp-content/", "/wp-content/plugins/", "/wp-content/themes/", "/assets/",
+    "/static/", "/js/", "/css/", "cdn.", "version", "ver=", "jquery",
+})
+
+
+_HTML_BOILERPLATE_RE = re.compile(
+    r'^[\s<>/="\'\-.,:;?]*'
+    r'(?:(?:div|span|script|link|meta|ul|li|ol|a|p|img|svg|html|head|body|form|input|button|style|'
+    r'class|id|href|src|rel|type|name|content|value|title|data|alt|lang|charset|http|https|www|text|css|js|min|ver)'
+    r'[\s<>/="\'\-.,:;?]*)+$'
+)
+
+
+def _is_good_regex_anchor(anchor: str) -> bool:
+    if len(anchor) < 3:
+        return False
+    if anchor in _GENERIC_REGEX_ANCHORS:
+        return False
+    if not any(ch.isalnum() for ch in anchor):
+        return False
+    return True
+
+
+def _anchor_priority_key(alts):
+    """优先选单分支、非纯 HTML 模板骨架词（如 `<div class=`）、且最短锚点最长的候选。"""
+    boilerplate_penalty = 1 if any(_HTML_BOILERPLATE_RE.match(a) for a in alts) else 0
+    return (boilerplate_penalty, len(alts), -min(len(a) for a in alts))
+
+
+def _extract_subpat_anchors(subpat):
+    """从正则 AST 中提取保守的必要字面量析取集（列表内任意一个未出现则正则必不匹配）。"""
+    candidates = []
+    lit_buf = []
+
+    def flush_lit():
+        nonlocal lit_buf
+        if lit_buf:
+            s = "".join(lit_buf).lower()
+            lit_buf = []
+            if _is_good_regex_anchor(s):
+                candidates.append([s])
+
+    for op, av in subpat:
+        op_name = str(op).split(".")[-1]
+        if op_name == "LITERAL":
+            lit_buf.append(chr(av))
+        else:
+            flush_lit()
+            if op_name == "SUBPATTERN":
+                inner = _extract_subpat_anchors(av[3])
+                if inner:
+                    candidates.append(inner)
+            elif op_name in ("MAX_REPEAT", "MIN_REPEAT"):
+                min_c, _max_c, item = av
+                if min_c >= 1:
+                    inner = _extract_subpat_anchors(item)
+                    if inner:
+                        candidates.append(inner)
+            elif op_name == "BRANCH":
+                _, branches = av
+                merged = []
+                ok = True
+                for branch in branches:
+                    b_anchors = _extract_subpat_anchors(branch)
+                    if not b_anchors:
+                        ok = False
+                        break
+                    merged.extend(b_anchors)
+                if ok and merged:
+                    uniq = list(dict.fromkeys(merged))
+                    if len(uniq) <= 8:
+                        candidates.append(uniq)
+            elif op_name == "ASSERT":
+                inner = _extract_subpat_anchors(av[1])
+                if inner:
+                    candidates.append(inner)
+    flush_lit()
+
+    if not candidates:
+        return None
+    candidates.sort(key=_anchor_priority_key)
+    return candidates[0]
+
+
+@lru_cache(maxsize=150000)
+def extract_required_literals(pattern: str):
+    """提取正则匹配的必现小写字面量元组（OR 关系）；无法安全提取时返回 None。"""
+    try:
+        clean_pat = str(pattern).strip('"')
+        parsed = _sre_parse.parse(clean_pat, re.IGNORECASE)
+        anchors = _extract_subpat_anchors(parsed)
+        return tuple(anchors) if anchors else None
+    except Exception:
+        return None
 
 
 def preprocess_expression(expr: str) -> str:
@@ -274,6 +497,12 @@ def evaluate_expression(parsed, variables):
         var = parsed[0]
         op = parsed[1]
         val = parsed[2]
+        if op == '&&':
+            left_val = evaluate_expression(var, variables)
+            return bool(left_val) and bool(evaluate_expression(val, variables))
+        if op == '||':
+            left_val = evaluate_expression(var, variables)
+            return bool(left_val) or bool(evaluate_expression(val, variables))
         # 引擎层安全防御：若原子条件为泛化停用词或极短无意义词，直接判定不匹配
         if op in ('=', '==', '~=', '~') and is_bad_clause_content(var, val):
             return False
@@ -282,6 +511,10 @@ def evaluate_expression(parsed, variables):
         val = evaluate_expression(parsed[0], variables)
         for i in range(1, len(parsed), 2):
             op = parsed[i]
+            if op == '&&' and not val:
+                return False
+            if op == '||' and val:
+                return True
             next_val = evaluate_expression(parsed[i+1], variables)
             val = operators[op](val, next_val)
         return val
@@ -319,7 +552,15 @@ def _check_expression(expression):
             all_bad = all(is_bad_clause_content(a[0], a[2]) for a in atoms)
             if all_bad:
                 raise ValueError(f"规则包含高危泛化词/无意义原子条件，已拦截: {expression}")
-                
+            for _, op, val in atoms:
+                if op in ('~=', '~'):
+                    raw_pat = unquote_string(val) if isinstance(val, str) and val.startswith('"') and val.endswith('"') else str(val)
+                    clean_pat = str(raw_pat).strip('"')
+                    try:
+                        get_compiled_pattern(clean_pat)
+                    except Exception as re_err:
+                        raise ValueError(f"Invalid regex pattern '{clean_pat}': {re_err}")
+
         return evaluate_expression(parsed, variables)
     except ParseException as e:
         raise ValueError(f"Invalid expression: {expression}  exception: {e}")

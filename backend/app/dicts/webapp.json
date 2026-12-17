@@ -6728,7 +6728,7 @@
         "title": [],
         "icon": "default.png",
         "website": "",
-        "fofa_rule": "body=\"-1474875778\" || body=\"//.*glpi.+common\\.min\\.js\\?v=(\\d+\\.\\d+\\.\\d+)\" || body=\"glpi:csrf_token\" || body=\"glpiUnsavedFormChanges\""
+        "fofa_rule": "body=\"-1474875778\" || (body=\"common.min.js\" && body~=\"//[^\\\"'<>\\s]{0,160}glpi[^\\\"'<>\\s]{1,120}common\\.min\\.js\\?v=\\d+\\.\\d+\\.\\d+\") || body=\"glpi:csrf_token\" || body=\"glpiUnsavedFormChanges\""
     },
     "Netcom Technology": {
         "cats": [
@@ -42096,7 +42096,7 @@
         "title": [],
         "icon": "default.png",
         "website": "",
-        "fofa_rule": "body=\".+/scripts/aem\\.js\" || body=\"hlx.RUM_MANUAL_ENHANCE\" || body=\".+/scripts/lib-franklin\\.js\""
+        "fofa_rule": "body=\"/scripts/aem.js\" || body=\"hlx.RUM_MANUAL_ENHANCE\" || body=\"/scripts/lib-franklin.js\""
     },
     "Adobe Experience Platform Identity Service": {
         "cats": [
@@ -44258,7 +44258,7 @@
         "title": [],
         "icon": "default.png",
         "website": "",
-        "fofa_rule": "body=\"<(?:div|html)[>]+ng-app=\" || body=\"<ng-app\" || body=\"(?!angular\\.io)\\bangular.{0,32}\\.js\" || body=\"/([\\d.]+(?:-?rc[.\\d]*)*)/angular(?:\\.min)?\\.js\" || body=\"angular[.-]([\\d.]*\\d)[/]*\\.js\" || body=\"angular\" || body=\"angular.version.full\""
+        "fofa_rule": "body~=\"<(?:div|html)[^>]{1,120}ng-app=\" || body=\"<ng-app\" || body~=\"(?!angular\\.io)\\bangular[^\\\"'<>\\s]{0,32}\\.js\" || body~=\"/[\\d.]{1,24}(?:-?rc[.\\d]{0,16})?/angular(?:\\.min)?\\.js\" || body~=\"angular[.-][\\d\\.]{0,24}\\d[^\\\"'<>\\s]{0,32}\\.js\" || body=\"angular\" || body=\"angular.version.full\""
     },
     "Anima": {
         "cats": [
@@ -44323,7 +44323,7 @@
         "title": [],
         "icon": "default.png",
         "website": "",
-        "fofa_rule": "body=\"(?!.*player).*aniview\\.com/\""
+        "fofa_rule": "body=\"aniview.com/\" && body!=\"player.aniview.com/\""
     },
     "Aniview Video Ad Player": {
         "cats": [
@@ -46381,7 +46381,7 @@
         "title": [],
         "icon": "default.png",
         "website": "",
-        "fofa_rule": "body=\"cdn/shop/.*awtomic.*\\.js\\?v=\\d+\""
+        "fofa_rule": "body~=\"cdn/shop/[^\\\"'<>\\s]{0,160}awtomic[^\\\"'<>\\s]{0,80}\\.js\\?v=\\d+\""
     },
     "Axeptio": {
         "cats": [
@@ -48351,7 +48351,7 @@
         "title": [],
         "icon": "default.png",
         "website": "",
-        "fofa_rule": "body=\"<[>]+/binaries/(?:[/]+/)*content/gallery/\""
+        "fofa_rule": "body~=\"/binaries/(?:[^\\\"'<>\\s/]{1,64}/){0,6}content/gallery/\""
     },
     "Bloomreach Discovery": {
         "cats": [
@@ -57520,7 +57520,7 @@
         "title": [],
         "icon": "default.png",
         "website": "",
-        "fofa_rule": "body=\"https?://(?:[/]+/.*)?datastar\\.js(?:\\?.*)?\""
+        "fofa_rule": "body~=\"https?://[^\\\"'<>\\s]{0,200}datastar\\.js\""
     },
     "Datatrics": {
         "cats": [
@@ -59420,7 +59420,7 @@
         "title": [],
         "icon": "default.png",
         "website": "",
-        "fofa_rule": "body=\"/sites/(?!(?:default|all)/).*/(?:files|themes|modules)/\""
+        "fofa_rule": "body~=\"/sites/(?!(?:default|all)/)[^\\\"'<>\\s/]{1,120}/(?:files|themes|modules)/\""
     },
     "Duda": {
         "cats": [
@@ -59608,7 +59608,7 @@
         "title": [],
         "icon": "default.png",
         "website": "",
-        "fofa_rule": "body=\"/ruxitagentjs_(?:.+)_(?:.+)\\.js\""
+        "fofa_rule": "body~=\"/ruxitagentjs_[^\\\"'<>\\s_]{1,64}_[^\\\"'<>\\s]{1,64}\\.js\""
     },
     "Dyte": {
         "cats": [
@@ -62517,7 +62517,7 @@
         "title": [],
         "icon": "default.png",
         "website": "",
-        "fofa_rule": "body=\"/focus_webwall/.*?/focus-webwall\\.js\""
+        "fofa_rule": "body~=\"/focus_webwall/[^\\\"'<>\\s]{0,120}/focus-webwall\\.js\""
     },
     "FUDforum": {
         "cats": [
@@ -70223,7 +70223,7 @@
         "title": [],
         "icon": "default.png",
         "website": "",
-        "fofa_rule": "body=\"<svg[>]*><desc>created with highstock ([\\d.]*)\" || body=\"highstock[.-]?([\\d\\.]*\\d).*\\.js\""
+        "fofa_rule": "body~=\"<svg[^>]{0,120}><desc>created with highstock [\\d.]{0,32}\" || body~=\"highstock[.-]?[\\d\\.]{0,32}\\d[^\\\"'<>\\s]{0,64}\\.js\""
     },
     "HikaShop": {
         "cats": [
@@ -70302,7 +70302,7 @@
         "title": [],
         "icon": "default.png",
         "website": "",
-        "fofa_rule": "body=\"/(?:[\\w\\-/]+)?hitmall\\.js(?:\\?.*)?\""
+        "fofa_rule": "body=\"/hitmall.js\" || (body=\"hitmall.js\" && body~=\"/[^\\\"'<>\\s]{0,160}hitmall\\.js\")"
     },
     "Hiver": {
         "cats": [
@@ -70972,7 +70972,7 @@
         "title": [],
         "icon": "default.png",
         "website": "",
-        "fofa_rule": "body=\"/.*\\.humanpresence\\.(?:io|app)/\""
+        "fofa_rule": "body=\".humanpresence.io/\" || body=\".humanpresence.app/\""
     },
     "Humblytics": {
         "cats": [
@@ -72562,7 +72562,7 @@
         "title": [],
         "icon": "default.png",
         "website": "",
-        "fofa_rule": "body=\"/assets/(?:.+)?intersection-observer\\.[\\d\\w\\.]+\\.js\" || body=\"cdn\\.jsdelivr\\.net/npm/intersection-observer@([\\d\\.]+)\""
+        "fofa_rule": "body~=\"/assets/[^\\\"'<>\\s]{0,160}intersection-observer\\.[\\d\\w\\.]{1,32}\\.js\" || body~=\"cdn\\.jsdelivr\\.net/npm/intersection-observer@[\\d\\.]{1,32}\""
     },
     "Intershop": {
         "cats": [
@@ -76711,7 +76711,7 @@
         "title": [],
         "icon": "default.png",
         "website": "",
-        "fofa_rule": "body=\"leaflet.{0,32}\\.js(?!.+shopify)\" || body=\"L.DistanceGrid\" || body=\"L.PosAnimation\" || body=\"L.version\""
+        "fofa_rule": "body~=\"leaflet[^\\\"'<>\\s]{0,32}\\.js(?!.{0,200}shopify)\" || body=\"L.DistanceGrid\" || body=\"L.PosAnimation\" || body=\"L.version\""
     },
     "Leaflet platform": {
         "cats": [
@@ -79722,7 +79722,7 @@
         "title": [],
         "icon": "default.png",
         "website": "",
-        "fofa_rule": "body=\"\\w+.mangeznotez\\.\\w+(?:.*\\?ver=([\\d.]+))?\" || body=\"www\\.mangeznotez\\.\\w+\""
+        "fofa_rule": "body~=\"\\w\\.mangeznotez\\.\\w\""
     },
     "Mangomint": {
         "cats": [
@@ -81753,7 +81753,7 @@
         "title": [],
         "icon": "default.png",
         "website": "",
-        "fofa_rule": "body=\"\\w+\\.healcode\\.com\" || body=\"HealcodeWidget\""
+        "fofa_rule": "body~=\"\\w\\.healcode\\.com\" || body=\"HealcodeWidget\""
     },
     "MindStudio": {
         "cats": [
@@ -82324,7 +82324,7 @@
         "title": [],
         "icon": "default.png",
         "website": "",
-        "fofa_rule": "header=\"moin_session=\" || body=\"moin(?:_static(\\d)(\\d)(\\d)|.+)/common/js/common\\.js\" || body=\"show_switch2gui\""
+        "fofa_rule": "header=\"moin_session=\" || body~=\"moin(?:_static\\d{3}|[^\\\"'<>\\s]{1,80})/common/js/common\\.js\" || body=\"show_switch2gui\""
     },
     "Mojo": {
         "cats": [
@@ -83908,7 +83908,7 @@
         "title": [],
         "icon": "default.png",
         "website": "",
-        "fofa_rule": "body=\".*/navidium-extension-checker\\.js\" || body=\"nvdShop\""
+        "fofa_rule": "body=\"/navidium-extension-checker.js\" || body=\"nvdShop\""
     },
     "Naviga": {
         "cats": [
@@ -86213,7 +86213,7 @@
         "title": [],
         "icon": "default.png",
         "website": "",
-        "fofa_rule": "body=\"(/.*onsen.*min\\.js|.*angular-onsenui\\.min\\.js)\""
+        "fofa_rule": "body=\"angular-onsenui.min.js\" || (body=\"onsen\" && body~=\"/[^\\\"'<>\\s]{0,160}onsen[^\\\"'<>\\s]{0,80}min\\.js\")"
     },
     "Onsite Support": {
         "cats": [
@@ -87016,7 +87016,7 @@
         "title": [],
         "icon": "default.png",
         "website": "",
-        "fofa_rule": "body=\"atgsvcs.+atgsvcs\\.js\""
+        "fofa_rule": "body~=\"atgsvcs[^\\\"'<>\\s]{1,160}atgsvcs\\.js\""
     },
     "Oracle Web Cache": {
         "cats": [
@@ -92522,7 +92522,7 @@
         "title": [],
         "icon": "default.png",
         "website": "",
-        "fofa_rule": "body=\"pubtech-cmp-v(.+?)(?:-esm)?\\.js;version:\\1\" || body=\"__pub_tech_cmp_config\""
+        "fofa_rule": "body~=\"pubtech-cmp-v[^\\\"'<>\\s]{1,32}(?:-esm)?\\.js\" || body=\"__pub_tech_cmp_config\""
     },
     "Pubble": {
         "cats": [
@@ -92645,7 +92645,7 @@
         "title": [],
         "icon": "default.png",
         "website": "",
-        "fofa_rule": "body=\"/pulsecms/.*?/tracker\\.php\""
+        "fofa_rule": "body~=\"/pulsecms/[^\\\"'<>\\s]{0,120}/tracker\\.php\""
     },
     "Pulse Insights": {
         "cats": [
@@ -97645,7 +97645,7 @@
         "title": [],
         "icon": "default.png",
         "website": "",
-        "fofa_rule": "header=\"_hybris=\" || body=\"<[>]+/(?:sys_master|hybr|_ui/(?:.*responsive/)?(?:desktop|common(?:/images|/img|/css|ico)?))/\" || body=\"<script[>].*hybris.*.js\" || body=\"ACC.config.commonResourcePath\" || body=\"ACC.config.rootPath\" || body=\"ACC.config.themeResourcePath\" || body=\"getProductAttrFromHybris\" || body=\"getProductAvailabilityHybris\" || body=\"hybrisId\" || body=\"passLgDataToHybris\" || body=\"smartedit\""
+        "fofa_rule": "header=\"_hybris=\" || body~=\"/(?:sys_master|hybr|_ui/(?:[^\\\"'<>\\s]{0,80}responsive/)?(?:desktop|common(?:/images|/img|/css|ico)?))/\" || body~=\"<script[^>]{0,200}hybris[^\\\"'<>\\s]{0,120}\\.js\" || body=\"ACC.config.commonResourcePath\" || body=\"ACC.config.rootPath\" || body=\"ACC.config.themeResourcePath\" || body=\"getProductAttrFromHybris\" || body=\"getProductAvailabilityHybris\" || body=\"hybrisId\" || body=\"passLgDataToHybris\" || body=\"smartedit\""
     },
     "SAP Customer Data Cloud Sign-in": {
         "cats": [
@@ -107661,7 +107661,7 @@
         "title": [],
         "icon": "default.png",
         "website": "",
-        "fofa_rule": "body=\"/static/.*npm\\.tanstack.*\\.js\""
+        "fofa_rule": "body~=\"/static/[^\\\"'<>\\s]{0,160}npm\\.tanstack[^\\\"'<>\\s]{0,80}\\.js\""
     },
     "Tangiblee": {
         "cats": [
@@ -111139,7 +111139,7 @@
         "title": [],
         "icon": "default.png",
         "website": "",
-        "fofa_rule": "header=\"server: twicpics/\\d+\\.\\d+\\.\\d+\" || body=\".+\\.twic\\.pics\""
+        "fofa_rule": "header~=\"server: twicpics/\\d+\\.\\d+\\.\\d+\" || body~=\"[^\\r\\n]\\.twic\\.pics\""
     },
     "Twik": {
         "cats": [

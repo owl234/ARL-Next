@@ -123,11 +123,7 @@ class FetchSite(BaseThread):
 
         if conn is None:
             return
-        try:
-            import simhash
-            body_simhash = str(simhash.Simhash(conn.text).value)
-        except Exception:
-            body_simhash = ""
+        body_simhash = utils.compute_body_simhash(conn.text)
 
         skip_favicon = is_gateway_reject and len(conn.content or b"") == 0
         item = {

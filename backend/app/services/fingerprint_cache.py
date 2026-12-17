@@ -240,26 +240,54 @@ def finger_db_identify(variables: dict) -> [str]:
     eval_vars = dict(variables)
     eval_vars.update(scan_vars)
 
-    for finger in finger_list:
-        try:
-            if finger_db_cache.has_ahocorasick and not finger.has_not_or_regex:
-                has_any_literals = False
-                found_any_match = False
-                
-                for key in ['body', 'header', 'title']:
-                    if finger.literals[key]:
-                        has_any_literals = True
-                        if finger.literals[key] & matched_literals[key]:
-                            found_any_match = True
-                            break
-                            
-                if has_any_literals and not found_any_match:
-                    continue  # Short circuit!
+    from .expr import regex_budget_scope
 
-            if finger.identify(eval_vars):
-                finger_name_list.append(finger.app_name)
-        except Exception as e:
-            logger.warning("error on identify {} {}".format(finger.app_name, e))
+    with regex_budget_scope() as budget:
+        for finger in finger_list:
+            try:
+                if finger.parsed is None:
+                    finger.build_parsed()
+
+                if not finger.has_not_or_regex:
+                    has_any_literals = False
+                    found_any_match = False
+
+                    if finger_db_cache.has_ahocorasick:
+                        for key in ('body', 'header', 'title'):
+                            if finger.literals[key]:
+                                has_any_literals = True
+                                if finger.literals[key] & matched_literals[key]:
+                                    found_any_match = True
+                                    break
+                    else:
+                        # 无 pyahocorasick 时同样使用 C 级子串查找完成必现字面量预筛
+                        for key in ('body', 'header', 'title'):
+                            if finger.literals[key]:
+                                has_any_literals = True
+                                haystack = scan_vars[key]
+                                if haystack and any(lit in haystack for lit in finger.literals[key]):
+                                    found_any_match = True
+                                    break
+
+                    if has_any_literals and not found_any_match:
+                        continue  # Short circuit!
+
+                budget.current_rule = finger.app_name
+                if finger.identify(eval_vars):
+                    finger_name_list.append(finger.app_name)
+            except Exception as e:
+                logger.warning("error on identify {} {}".format(finger.app_name, e))
+
+        if budget.timeout_count > 0 or budget.exhausted:
+            logger.warning(
+                "fingerprint regex guard triggered: body_len=%d, elapsed=%.3fs, timeouts=%d, "
+                "budget_exhausted=%s, sample_rules=%s",
+                len(scan_vars['body']),
+                budget.elapsed,
+                budget.timeout_count,
+                budget.exhausted,
+                budget.timed_out_rules[:5],
+            )
 
     return finger_name_list
 

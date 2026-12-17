@@ -743,12 +743,7 @@ class WebSiteFetch(object):
             return None
 
         content = conn.content or b""
-        body_simhash = ""
-        if simhash:
-            try:
-                body_simhash = str(simhash.Simhash(conn.text).value)
-            except Exception:
-                body_simhash = ""
+        body_simhash = utils.compute_body_simhash(conn.text)
 
         return {
             "status": conn.status_code,

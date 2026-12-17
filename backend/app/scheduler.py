@@ -1,4 +1,5 @@
 import datetime
+import os
 import sys
 from bson import ObjectId
 from bson.errors import InvalidId
@@ -584,6 +585,75 @@ def _get_waiting_reference_timestamp(task):
     return _get_task_latest_activity(task)
 
 
+_INFLIGHT_STALL_ALERT_TRACKER = {}
+DEFAULT_INFLIGHT_STALL_ALERT_SECONDS = 3600
+DEFAULT_INFLIGHT_STALL_ALERT_COOLDOWN_SECONDS = 1800
+
+
+def _get_inflight_stall_alert_seconds():
+    raw = os.environ.get("ARL_INFLIGHT_STALL_ALERT_SECONDS")
+    if raw is None or str(raw).strip() == "":
+        return DEFAULT_INFLIGHT_STALL_ALERT_SECONDS
+    try:
+        val = int(str(raw).strip())
+        if val <= 0:
+            return 0
+        return max(300, val)
+    except (TypeError, ValueError):
+        return DEFAULT_INFLIGHT_STALL_ALERT_SECONDS
+
+
+def _check_inflight_heartbeat_stall(
+    col_name,
+    task,
+    *,
+    celery_id,
+    active_celery_ids,
+    now,
+    threshold_seconds,
+    cooldown_seconds=DEFAULT_INFLIGHT_STALL_ALERT_COOLDOWN_SECONDS,
+    tracker=None,
+):
+    """对仍在 Celery active 槽位但心跳长期停滞的任务发出限频诊断告警（不自动终止任务）。"""
+    state = _INFLIGHT_STALL_ALERT_TRACKER if tracker is None else tracker
+    task_id = str(task["_id"])
+    if threshold_seconds <= 0 or celery_id not in active_celery_ids:
+        return False
+
+    raw_last_updated = task.get("last_updated")
+    if not isinstance(raw_last_updated, (int, float)) or raw_last_updated <= 0:
+        return False
+
+    stalled_seconds = now - float(raw_last_updated)
+    if stalled_seconds < threshold_seconds:
+        state.pop(task_id, None)
+        return False
+
+    last_alert_at = state.get(task_id)
+    if last_alert_at is not None and (now - last_alert_at) < cooldown_seconds:
+        return False
+
+    state[task_id] = now
+    stalled_minutes = int(stalled_seconds // 60)
+    phase = str(task.get("status") or "unknown")
+    worker_node = str(task.get("worker_node") or "-")
+    logger.warning(
+        f"In-flight heartbeat stall detected (alert only, no auto-kill): "
+        f"{col_name}/{task_id} (celery_id={celery_id}, worker={worker_node}, "
+        f"phase={phase}, stalled={stalled_minutes}m)."
+    )
+    _write_task_syslog(
+        task_id,
+        (
+            f"【⚠️ 执行心跳停滞告警】任务仍在执行节点 ({worker_node}) 活跃槽位中，"
+            f"但心跳已连续 {stalled_minutes} 分钟未更新（当前记录阶段: {phase}），"
+            f"可能存在执行进程阻塞。为避免误杀超长扫描任务，系统不会自动强制终止，请按需人工核查或手动停止。"
+        ),
+        level="WARNING",
+    )
+    return True
+
+
 def _write_task_syslog(task_id, message, level="INFO", time_str=None):
     try:
         syslog_col = conn('syslog')
@@ -682,7 +752,10 @@ def cleanup_zombie_tasks(
     now = time.time()
     converged_count = 0
     recovered_count = 0
+    inflight_stall_alerts = 0
     recovered_task_keys = set()
+    stall_alert_threshold = _get_inflight_stall_alert_seconds()
+    active_task_ids = set()
 
     for col_name, task in candidates:
         col = conn(col_name)
@@ -690,8 +763,20 @@ def cleanup_zombie_tasks(
         celery_id = str(task.get("celery_id", "") or "")
         old_status = task.get("status")
 
-        # a. 若任务的 celery_id 仍在 active 或 reserved 队列中，严禁收敛或补发
+        # a. 若任务的 celery_id 仍在 active 或 reserved 队列中，严禁收敛或补发；
+        #    若在 active 中但心跳连续停滞超阈值，仅发出限频可观测告警供人工核查。
         if celery_id and celery_id in in_flight_ids:
+            if celery_id in active_celery_ids:
+                active_task_ids.add(task_id)
+                if _check_inflight_heartbeat_stall(
+                    col_name,
+                    task,
+                    celery_id=celery_id,
+                    active_celery_ids=active_celery_ids,
+                    now=now,
+                    threshold_seconds=stall_alert_threshold,
+                ):
+                    inflight_stall_alerts += 1
             logger.info(f"Task {col_name}/{task_id} (celery_id: {celery_id}) is in-flight in Celery, skipping.")
             continue
 
@@ -895,9 +980,13 @@ def cleanup_zombie_tasks(
 
         converged_count += 1
 
+    for stale_tid in [tid for tid in list(_INFLIGHT_STALL_ALERT_TRACKER.keys()) if tid not in active_task_ids]:
+        _INFLIGHT_STALL_ALERT_TRACKER.pop(stale_tid, None)
+
     if isinstance(_stats_out, dict):
         _stats_out["recovered"] = recovered_count
         _stats_out["converged"] = converged_count
+        _stats_out["inflight_stall_alerts"] = inflight_stall_alerts
         _stats_out["recovered_task_keys"] = recovered_task_keys
 
     if recovered_count > 0 or converged_count > 0:
@@ -1141,6 +1230,7 @@ def reconcile_task_queues(window_seconds=1800, waiting_grace_seconds=None, max_r
         _snapshot=snapshot,
     )
     recovered_keys = stats.pop("recovered_task_keys", set())
+    stats.pop("inflight_stall_alerts", None)
     stats["requeued_waiting"] = reconcile_orphan_waiting_tasks(
         grace_seconds=waiting_grace_seconds,
         _snapshot=snapshot,

@@ -30,6 +30,7 @@ from app.services.github_templates import (
     parse_exclude_keywords,
 )
 from app.modules import TaskStatus
+from app.services.commonTask import TaskHeartbeat
 from app import utils
 from app.config import Config
 
@@ -736,7 +737,8 @@ def github_task_task(
             task.set_end_time()
             return
 
-        task.run()
+        with TaskHeartbeat(task_id, interval=60):
+            task.run()
     except Exception as e:
         logger.exception(e)
         task.set_error_msg(str(e))
@@ -782,7 +784,8 @@ def github_task_monitor(
             task.set_end_time()
             return
 
-        task.run()
+        with TaskHeartbeat(task_id, interval=60):
+            task.run()
     except Exception as e:
         logger.exception(e)
         task.set_error_msg(str(e))

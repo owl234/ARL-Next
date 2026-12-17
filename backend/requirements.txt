@@ -24,4 +24,5 @@ requests_ntlm
 dnslib
 pycryptodomex
 pyahocorasick
+regex>=2024.11.6
 simhash==2.1.2

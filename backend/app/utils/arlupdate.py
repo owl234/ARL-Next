@@ -897,6 +897,116 @@ def ensure_dnsserver_dict(dict_dir=None):
         return {"action": "error", "removed": []}
 
 
+# 内置 ReDoS / 坏语法指纹平滑修复映射：rule_name -> (旧版待修复规则集合, 安全新规则)
+# 仅在存量库中 human_rule 仍精确命中旧值且未在删除黑名单时原地替换，绝不覆盖用户手动定制
+REDOS_REMEDIATION_RULES = {
+    "Aniview Ad Server": (
+        ('body="(?!.*player).*aniview\\.com/"',),
+        'body="aniview.com/" && body!="player.aniview.com/"',
+    ),
+    "Adobe Experience Manager Franklin": (
+        ('body=".+/scripts/aem\\.js" || body="hlx.RUM_MANUAL_ENHANCE" || body=".+/scripts/lib-franklin\\.js"',),
+        'body="/scripts/aem.js" || body="hlx.RUM_MANUAL_ENHANCE" || body="/scripts/lib-franklin.js"',
+    ),
+    "Onsen UI": (
+        ('body="(/.*onsen.*min\\.js|.*angular-onsenui\\.min\\.js)"',),
+        'body="angular-onsenui.min.js" || (body="onsen" && body~="/[^\\"\'<>\\s]{0,160}onsen[^\\"\'<>\\s]{0,80}min\\.js")',
+    ),
+    "Mangeznotez": (
+        ('body="\\w+.mangeznotez\\.\\w+(?:.*\\?ver=([\\d.]+))?" || body="www\\.mangeznotez\\.\\w+"',),
+        'body~="\\w\\.mangeznotez\\.\\w"',
+    ),
+    "Hit-Mall": (
+        ('body="/(?:[\\w\\-/]+)?hitmall\\.js(?:\\?.*)?"',),
+        'body="/hitmall.js" || (body="hitmall.js" && body~="/[^\\"\'<>\\s]{0,160}hitmall\\.js")',
+    ),
+    "MindBody": (
+        ('body="\\w+\\.healcode\\.com" || body="HealcodeWidget"',),
+        'body~="\\w\\.healcode\\.com" || body="HealcodeWidget"',
+    ),
+    "Navidium Shipping Protection": (
+        ('body=".*/navidium-extension-checker\\.js" || body="nvdShop"',),
+        'body="/navidium-extension-checker.js" || body="nvdShop"',
+    ),
+    "TwicPics": (
+        ('header="server: twicpics/\\d+\\.\\d+\\.\\d+" || body=".+\\.twic\\.pics"',),
+        'header~="server: twicpics/\\d+\\.\\d+\\.\\d+" || body~="[^\\r\\n]\\.twic\\.pics"',
+    ),
+    "Human Presence": (
+        ('body="/.*\\.humanpresence\\.(?:io|app)/"',),
+        'body=".humanpresence.io/" || body=".humanpresence.app/"',
+    ),
+    "Dynatrace RUM": (
+        ('body="/ruxitagentjs_(?:.+)_(?:.+)\\.js"',),
+        'body~="/ruxitagentjs_[^\\"\'<>\\s_]{1,64}_[^\\"\'<>\\s]{1,64}\\.js"',
+    ),
+    "PubTech": (
+        ('body="pubtech-cmp-v(.+?)(?:-esm)?\\.js;version:\\1" || body="__pub_tech_cmp_config"',),
+        'body~="pubtech-cmp-v[^\\"\'<>\\s]{1,32}(?:-esm)?\\.js" || body="__pub_tech_cmp_config"',
+    ),
+    "Intersection Observer": (
+        ('body="/assets/(?:.+)?intersection-observer\\.[\\d\\w\\.]+\\.js" || body="cdn\\.jsdelivr\\.net/npm/intersection-observer@([\\d\\.]+)"',),
+        'body~="/assets/[^\\"\'<>\\s]{0,160}intersection-observer\\.[\\d\\w\\.]{1,32}\\.js" || body~="cdn\\.jsdelivr\\.net/npm/intersection-observer@[\\d\\.]{1,32}"',
+    ),
+    "GLPI": (
+        ('body="-1474875778" || body="//.*glpi.+common\\.min\\.js\\?v=(\\d+\\.\\d+\\.\\d+)" || body="glpi:csrf_token" || body="glpiUnsavedFormChanges"',),
+        'body="-1474875778" || (body="common.min.js" && body~="//[^\\"\'<>\\s]{0,160}glpi[^\\"\'<>\\s]{1,120}common\\.min\\.js\\?v=\\d+\\.\\d+\\.\\d+") || body="glpi:csrf_token" || body="glpiUnsavedFormChanges"',
+    ),
+    "MoinMoin": (
+        ('header="moin_session=" || body="moin(?:_static(\\d)(\\d)(\\d)|.+)/common/js/common\\.js" || body="show_switch2gui"',),
+        'header="moin_session=" || body~="moin(?:_static\\d{3}|[^\\"\'<>\\s]{1,80})/common/js/common\\.js" || body="show_switch2gui"',
+    ),
+    "Oracle Recommendations On Demand": (
+        ('body="atgsvcs.+atgsvcs\\.js"',),
+        'body~="atgsvcs[^\\"\'<>\\s]{1,160}atgsvcs\\.js"',
+    ),
+    "Drupal Multisite": (
+        ('body="/sites/(?!(?:default|all)/).*/(?:files|themes|modules)/"',),
+        'body~="/sites/(?!(?:default|all)/)[^\\"\'<>\\s/]{1,120}/(?:files|themes|modules)/"',
+    ),
+    "Pulse CMS": (
+        ('body="/pulsecms/.*?/tracker\\.php"',),
+        'body~="/pulsecms/[^\\"\'<>\\s]{0,120}/tracker\\.php"',
+    ),
+    "Highstock": (
+        ('body="<svg[>]*><desc>created with highstock ([\\d.]*)" || body="highstock[.-]?([\\d\\.]*\\d).*\\.js"',),
+        'body~="<svg[^>]{0,120}><desc>created with highstock [\\d.]{0,32}" || body~="highstock[.-]?[\\d\\.]{0,32}\\d[^\\"\'<>\\s]{0,64}\\.js"',
+    ),
+    "TanStack": (
+        ('body="/static/.*npm\\.tanstack.*\\.js"',),
+        'body~="/static/[^\\"\'<>\\s]{0,160}npm\\.tanstack[^\\"\'<>\\s]{0,80}\\.js"',
+    ),
+    "Awtomic": (
+        ('body="cdn/shop/.*awtomic.*\\.js\\?v=\\d+"',),
+        'body~="cdn/shop/[^\\"\'<>\\s]{0,160}awtomic[^\\"\'<>\\s]{0,80}\\.js\\?v=\\d+"',
+    ),
+    "FOCUS WebWall": (
+        ('body="/focus_webwall/.*?/focus-webwall\\.js"',),
+        'body~="/focus_webwall/[^\\"\'<>\\s]{0,120}/focus-webwall\\.js"',
+    ),
+    "SAP Commerce Cloud": (
+        ('header="_hybris=" || body="<[>]+/(?:sys_master|hybr|_ui/(?:.*responsive/)?(?:desktop|common(?:/images|/img|/css|ico)?))/" || body="<script[>].*hybris.*.js" || body="ACC.config.commonResourcePath" || body="ACC.config.rootPath" || body="ACC.config.themeResourcePath" || body="getProductAttrFromHybris" || body="getProductAvailabilityHybris" || body="hybrisId" || body="passLgDataToHybris" || body="smartedit"',),
+        'header="_hybris=" || body~="/(?:sys_master|hybr|_ui/(?:[^\\"\'<>\\s]{0,80}responsive/)?(?:desktop|common(?:/images|/img|/css|ico)?))/" || body~="<script[^>]{0,200}hybris[^\\"\'<>\\s]{0,120}\\.js" || body="ACC.config.commonResourcePath" || body="ACC.config.rootPath" || body="ACC.config.themeResourcePath" || body="getProductAttrFromHybris" || body="getProductAvailabilityHybris" || body="hybrisId" || body="passLgDataToHybris" || body="smartedit"',
+    ),
+    "Datastar": (
+        ('body="https?://(?:[/]+/.*)?datastar\\.js(?:\\?.*)?"',),
+        'body~="https?://[^\\"\'<>\\s]{0,200}datastar\\.js"',
+    ),
+    "Bloomreach": (
+        ('body="<[>]+/binaries/(?:[/]+/)*content/gallery/"',),
+        'body~="/binaries/(?:[^\\"\'<>\\s/]{1,64}/){0,6}content/gallery/"',
+    ),
+    "AngularJS": (
+        ('body="<(?:div|html)[>]+ng-app=" || body="<ng-app" || body="(?!angular\\.io)\\bangular.{0,32}\\.js" || body="/([\\d.]+(?:-?rc[.\\d]*)*)/angular(?:\\.min)?\\.js" || body="angular[.-]([\\d.]*\\d)[/]*\\.js" || body="angular" || body="angular.version.full"',),
+        'body~="<(?:div|html)[^>]{1,120}ng-app=" || body="<ng-app" || body~="(?!angular\\.io)\\bangular[^\\"\'<>\\s]{0,32}\\.js" || body~="/[\\d.]{1,24}(?:-?rc[.\\d]{0,16})?/angular(?:\\.min)?\\.js" || body~="angular[.-][\\d\\.]{0,24}\\d[^\\"\'<>\\s]{0,32}\\.js" || body="angular" || body="angular.version.full"',
+    ),
+    "Leaflet": (
+        ('body="leaflet.{0,32}\\.js(?!.+shopify)" || body="L.DistanceGrid" || body="L.PosAnimation" || body="L.version"',),
+        'body~="leaflet[^\\"\'<>\\s]{0,32}\\.js(?!.{0,200}shopify)" || body="L.DistanceGrid" || body="L.PosAnimation" || body="L.version"',
+    ),
+}
+
+
 def fingerprint_info_update():
     """
     增量平滑同步内置 webapp.json 指纹到 MongoDB fingerprint 集合
@@ -998,9 +1108,41 @@ def fingerprint_info_update():
                 upsert=True
             ))
 
+        # 存量高危 ReDoS / 坏语法内置规则平滑替换（仅命中旧内置值且未删除时原地更新，保留用户自定义）
+        remediated_count = 0
+        remediation_candidates = [
+            name for name in REDOS_REMEDIATION_RULES
+            if name not in deleted_names and name not in updated_core_rules and name in existing_names
+        ]
+        if remediation_candidates:
+            existing_docs = db.find(
+                {"name": {"$in": remediation_candidates}},
+                {"name": 1, "human_rule": 1}
+            )
+            for doc in existing_docs:
+                rname = doc.get("name")
+                cur_rule = doc.get("human_rule")
+                if rname not in REDOS_REMEDIATION_RULES:
+                    continue
+                legacy_rules, fallback_new = REDOS_REMEDIATION_RULES[rname]
+                target_new = (
+                    web_app_rules.get(rname, {}).get("fofa_rule")
+                    or fallback_new
+                )
+                if cur_rule in legacy_rules and target_new and cur_rule != target_new:
+                    operations.append(UpdateOne(
+                        {"name": rname, "human_rule": cur_rule},
+                        {"$set": {"human_rule": target_new, "update_date": now_date}},
+                        upsert=False
+                    ))
+                    remediated_count += 1
+
         if operations:
             db.bulk_write(operations, ordered=False)
-            logger.info(f"Smoothly synced {len(operations)} fingerprint rules (new: {len(missing_rules)}) to MongoDB.")
+            logger.info(
+                f"Smoothly synced {len(operations)} fingerprint rules "
+                f"(new: {len(missing_rules)}, remediated: {remediated_count}) to MongoDB."
+            )
 
         if operations or getattr(del_res, "deleted_count", 0) > 0:
             bump_fingerprint_cache_version()
