@@ -6,6 +6,29 @@
 
 ---
 
+## [v1.6.1] - 2026-12-18
+
+> 特别感谢社区师傅 **淡墨**（Nginx Basic Auth 挂载权限报错排查与修复灵感）、**Dong**（指纹正则 ReDoS 扫描卡死排查与防护灵感）以及社区贡献者 **@WeilianC**（PR #105 IP 类型资产组 WIH 域名监控修复）对本版本稳定性与安全加固的贡献与启发。
+
+### 🚀 新增功能
+- **Worker PID-1 进程守护、逐队列健康探针与异常诊断提示**：新增纯标准库守护器 `backend/worker_supervisor.py`（接管 `arltask_light`、`arltask_heavy`、`arlgithub`、`celery_beat` 与 `scheduler`，保留扫描队列 `500` / GitHub 队列 `700` OOM 优先级分层，支持指数退避自动拉起、高频崩溃熔断退出、冷却限频单队列定向重启与 `SIGTERM`/`SIGINT` 有序优雅停机）及 `backend/app/utils/worker_health.py`（按 MongoDB 并发配置逐一校验已启用队列的 Celery inspect 与 RabbitMQ `consuming > 0` 状态，替换 `docker-compose.prod.yml` 中的单节点 ping 探针，并经共享备份卷文件锁 `.restore_pause.lock` 与脏库标记 `.restore_dirty_pause.json` 对齐备份恢复暂停态以规避 `autoheal` 误重启）；新增 `GET /api/system_config/queue_health`（支持 `?live=1` 实时探测）并在 `GET /api/system_config/performance` 增量返回 `data.queue_health`；前端新增 `frontend/src/utils/queueHealth.js`，在 `TaskList.vue` 与 `SystemSettings.vue` 按需展示队列异常/恢复锁定诊断提示并同步中/英/俄三语文案与双语 `docs/API_GUIDE*.md` 第 13 节。
+- **在途扫描任务心跳停滞限频告警**（排查与防护灵感致谢：**Dong**）：`backend/app/scheduler.py` 新增 `_check_inflight_heartbeat_stall`（可配 `ARL_INFLIGHT_STALL_ALERT_SECONDS`，默认 3600s、冷却 30 分钟），对仍处于 Celery `active` 槽位但心跳长期未更新的任务写入 `syslog` 诊断告警供人工核查（不自动强制终止超长扫描任务）；`backend/app/tasks/github.py` 为 `github_task_task` 与 `github_task_monitor` 接入 `TaskHeartbeat(interval=60)` 保活。
+
+### 🛠️ 性能与重构
+- **指纹预检锚点扩展与零截断全文 Simhash 优化**（排查与优化灵感致谢：**Dong**）：`fingerprint_cache.py` 扩展 Aho-Corasick 预筛提取逻辑，支持从正则子句（`~=`/`~`）提取正向必现字面量锚点并择优选择 `&&`/`||` 必要析取分支（保证不误短路）；新增 `backend/app/utils/simhash_helper.py`（`compute_body_simhash`，供 `fetchSite.py` 与 `commonTask.py` 共用），`<= 256 KiB` 正文沿用既有 `simhash.Simhash` 保持存量兼容，`> 256 KiB` 超大正文切换为零截断全文 8 字节直方图 64-bit Simhash，缓解超大页面计算耗时抖动并保留中间正文变更检测能力。
+- **任务列表核心/投资与资产统计胶囊多主题配色重构**：`TaskList.vue` 拆分企业测绘「核心/投资」独立语义类名，为 6 维资产统计胶囊补充 Fluent 2 浅色/深色/壁纸多主题语义配色与 0 值视觉降噪（`is-zero`），并修复 scoped 样式中 `:global(body.dark-mode ...)` 选择器截断泄漏问题。
+
+### 🐛 问题修复与加固
+- **Nginx Basic Auth（`.htpasswd`）挂载权限自愈、容器可读预检熔断与前端错误透传**（排查与修复灵感致谢：**淡墨**）：加固 `start-prod.sh`（新增 `ensure_frontend_htpasswd`、`ensure_frontend_nginx_conf`、`verify_frontend_basic_auth_readability` 以 `nginx` uid 101 核验容器可读性，并确保 `./certs` 权限 `0755`）与 `updater/updater.py`（新增 `_ensure_dir_traversable` 与 `_has_valid_htpasswd_entry`，显式收敛 `./frontend` 目录 `0755`、`.htpasswd` 与 `default.conf.prod` 文件 `0644`，开启前增加容器内可读性预检熔断并在 `nginx -t` 或 `nginx -s reload` 失败时原地回滚），规避严格 `umask` 或存量 `0600` 权限引发的 HTTP 500；`Layout.vue` 透传后端具体错误原因，开启失败时保留配置弹窗便于修正重试。
+- **指纹正则 ReDoS 超时预算防护与 26 条内置高危规则平滑清洗**（排查与防护灵感致谢：**Dong**）：在 `backend/requirements.txt` 引入 `regex>=2024.11.6`（缺失时安全回退标准库 `re`），在 `backend/app/services/expr.py` 与 `fingerprint.py` 新增 `RegexBudget`、`regex_budget_scope` 与 `slice_regex_text`（单次匹配 `200ms` 硬超时、单站点正则总预算 `1.5s`、超大正文 `512 KiB` 头尾 `384+128 KiB` 双端窗口），缓解恶意或复杂正则灾难性回溯导致的 Worker 卡死；在 `backend/app/dicts/webapp.json` 清洗 26 条内置高危/坏语法规则，并在 `backend/app/utils/arlupdate.py` 补充幂等原地修复映射 `REDOS_REMEDIATION_RULES`（仅在存量规则精确命中旧内置值且未删除时替换，保留用户手动定制）。
+- **反向僵尸槽位驱逐、队列停滞自愈与入槽即时脱离 `waiting`**：`scheduler.py` 新增 `evict_reverse_zombie_slots`（自动驱逐数据库已终态或已删除但仍占据 Celery `active` 槽位的孤儿任务）与 `monitor_worker_queue_health`（落库队列健康快照，并在确认零消费者或连续零推进停滞达到阈值后向 PID-1 守护器下发冷却限频的单队列定向重启）；`celerytask.py` 补充 `broker_connection_max_retries=None`、`broker_heartbeat=30`、`worker_cancel_long_running_tasks_on_connection_loss=True`、空安全 `sigterm_handler` 及清理前原子 `waiting -> running` 状态切换；`task_recovery.py` 补充活跃任务元数据提取，`backup_workers.py` 将恢复暂停锁与脏库标记统一落盘至共享备份卷。
+- **IP 类型资产组 WIH 域名恢复保存与范围回退二次核验加固**（代码贡献致谢：**@WeilianC**，PR #105）：合入 PR #105，修复 IP 类型资产组在 `domain_array` 为空时 WIH 发现的域名记录被误丢弃的问题（保留资产组存活、站点与黑名单校验）；跟进加固将 `AssetWihMonitor._scope_domain_array` 与 `asset_cascade_service._normalize_scope_arrays` 口径对齐（兼容历史 mixed 资产组 `domain_array` 为 `None` 或缺失时的 IP/域名分拣回退），统一 `domain_in_scope_domain` 大小写与空白归一化，并在 `AssetWihUpdateTask.run_wih_domain_update` 增加最新域名范围二次核验、黑名单过滤与去重。
+
+### 🛡️ 安全与配置
+- **持久化卷兼容、依赖增量与回归验证**：`docker-compose.prod.yml` 仅调整 `arl-worker` 入口（追加 `exec`）与健康检查命令（切换为 `python3 -m app.utils.worker_health`），全部持久化卷名称与挂载路径保持不变；`backend/requirements.txt` 增量引入 `regex>=2024.11.6`；`arlupdate.py` 内置指纹规则清洗迁移幂等且不覆盖用户定制；双语 `README*.md` 归档并补充社区贡献者致谢（**淡墨**、**Dong**、**WeilianC**），全量 282 项前端单测与 55 项本次变更后端回归测试全部通过。
+
+---
+
 ## [v1.6.0] - 2026-12-15
 
 > 特别感谢社区师傅 **彼岸花**（站点时间线笔记灵感）、**H0ng**（任务 Excel 导出弹窗排版校正建议）与 **Felix**（一键系统更新异常排查与修复灵感）对本版本演进提供的启发与反馈，同时感谢社区赞助者 **Black Man** 的支持。
