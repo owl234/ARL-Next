@@ -602,7 +602,7 @@ graph TD
 
 ### 💡 社区灵感与共建致谢
 
-感谢以下社区师傅在功能演进、交互体验与问题排查中提供的宝贵灵感与反馈：
+感谢以下社区师傅在功能演进、代码共建、交互体验与问题排查中提供的宝贵贡献与灵感：
 
 <table align="center">
   <tr>
@@ -620,6 +620,25 @@ graph TD
       <img src="./img/contributor_felix.jpg" width="48" height="48" style="border-radius: 50%;" alt="Felix" title="感谢 Felix 提供一键系统更新异常排查与修复灵感！"/><br/>
       <b>Felix</b><br/>
       <sub>一键系统更新异常排查与修复</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" style="padding: 10px 24px;">
+      <img src="./img/contributor_danmo.jpg" width="48" height="48" style="border-radius: 50%;" alt="淡墨" title="感谢 淡墨 提供 Basic Auth 挂载权限报错排查与修复灵感！"/><br/>
+      <b>淡墨</b><br/>
+      <sub>Basic Auth 挂载权限报错排查与修复</sub>
+    </td>
+    <td align="center" style="padding: 10px 24px;">
+      <img src="./img/contributor_dong.jpg" width="48" height="48" style="border-radius: 50%;" alt="Dong" title="感谢 Dong 提供指纹正则 ReDoS 扫描卡死排查与防护灵感！"/><br/>
+      <b>Dong</b><br/>
+      <sub>指纹正则 ReDoS 扫描卡死排查与防护</sub>
+    </td>
+    <td align="center" style="padding: 10px 24px;">
+      <a href="https://github.com/WeilianC" target="_blank">
+        <img src="https://github.com/WeilianC.png" width="48" height="48" style="border-radius: 50%;" alt="WeilianC" title="感谢 WeilianC 参与多项核心 PR 共建与 WIH 监控修复！"/>
+      </a><br/>
+      <b><a href="https://github.com/WeilianC" target="_blank">WeilianC</a></b><br/>
+      <sub>多项核心 PR 共建与 WIH 监控修复</sub>
     </td>
   </tr>
 </table>

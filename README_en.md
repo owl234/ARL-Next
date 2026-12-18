@@ -600,7 +600,7 @@ ARL-Next benefits from the open-source security community. Special thanks to:
 
 ### 💡 Community Inspiration & Contributors
 
-Special thanks to the following community members for feature inspiration, UX polish, and troubleshooting insights:
+Special thanks to the following community members for feature inspiration, code contributions, UX polish, and troubleshooting insights:
 
 <table align="center">
   <tr>
@@ -618,6 +618,25 @@ Special thanks to the following community members for feature inspiration, UX po
       <img src="./img/contributor_felix.jpg" width="48" height="48" style="border-radius: 50%;" alt="Felix" title="Thanks to Felix for one-click updater troubleshooting insights!"/><br/>
       <b>Felix</b><br/>
       <sub>One-click updater troubleshooting &amp; fix</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" style="padding: 10px 24px;">
+      <img src="./img/contributor_danmo.jpg" width="48" height="48" style="border-radius: 50%;" alt="淡墨" title="Thanks to 淡墨 for Basic Auth mount permission troubleshooting &amp; fix insights!"/><br/>
+      <b>淡墨</b><br/>
+      <sub>Basic Auth mount permission troubleshooting &amp; fix</sub>
+    </td>
+    <td align="center" style="padding: 10px 24px;">
+      <img src="./img/contributor_dong.jpg" width="48" height="48" style="border-radius: 50%;" alt="Dong" title="Thanks to Dong for fingerprint regex ReDoS stall troubleshooting &amp; fix insights!"/><br/>
+      <b>Dong</b><br/>
+      <sub>Fingerprint regex ReDoS stall troubleshooting &amp; fix</sub>
+    </td>
+    <td align="center" style="padding: 10px 24px;">
+      <a href="https://github.com/WeilianC" target="_blank">
+        <img src="https://github.com/WeilianC.png" width="48" height="48" style="border-radius: 50%;" alt="WeilianC" title="Thanks to WeilianC for core PR contributions &amp; WIH monitor fixes!"/>
+      </a><br/>
+      <b><a href="https://github.com/WeilianC" target="_blank">WeilianC</a></b><br/>
+      <sub>Core PR contributions &amp; WIH monitor fixes</sub>
     </td>
   </tr>
 </table>
