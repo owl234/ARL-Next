@@ -86,6 +86,36 @@
 | **重启任务** | `POST /api/task/restart/` | JSON：`{"task_id": ["<task_id>"]}` | 仅允许重启已结束的任务 |
 | **立即执行计划任务** | `POST /api/task_schedule/run/` | JSON：`{"_id": ["<schedule_id>"]}` | 立即将所选扫描计划任务派发进入调度队列（不限当前计划状态），派发成功后原子递增 `run_number` 并刷新 `last_run_date`（周期计划处于 `scheduled` 时同步重算 `next_run_date`）；空列表或非法 ID 返回业务错误 |
 
+### 任务目标格式 (`target`)
+
+`POST /api/task/` 的 `target` 字段可一次提交多个目标，用逗号、空格或换行分隔，支持以下格式：
+
+| 格式 | 示例 | 处理方式 |
+| :--- | :--- | :--- |
+| 域名 | `example.com` | 每个域名单独创建一个域名任务 |
+| IPv4 / CIDR / IP 段 | `192.0.2.1`、`192.0.2.0/24`、`192.0.2.1-20` | 同一批的 IP 目标合并为一个 IP 任务 |
+| http / https URL | `https://a.example.com:8090/abc?q=123` | 只提取主机名 `a.example.com`，再按域名或 IP 处理 |
+
+URL 的解析规则：
+
+- 只接受 `http://` 和 `https://`（不区分大小写），其他 scheme（如 `ftp://`、`file://`）按无效目标拒绝；
+- 去掉用户信息、端口、路径、查询参数和片段。端口和路径**不会保留**，任务按所选策略扫描该主机；
+- IPv6 地址的方括号会被去掉，但现有流程只支持 IPv4 目标，因此 `http://[2001:db8::1]/` 与直接输入 IPv6 地址一样返回无效目标；
+- 提取出的主机名与直接输入的目标走同样的检查：IP 黑名单、禁止域名、系统黑名单，关联资产组时还会校验范围；任务记录的 `target` 保存主机名；
+- 同一批目标按主机名去重，例如 `example.com` 与 `https://example.com/login` 只创建一个任务；
+- 任一目标无效时整批拒绝，不创建任何任务；
+- 逗号是目标分隔符，查询参数中含逗号的 URL 会被切开，提交前请删去这部分查询参数。
+
+示例：
+
+```json
+{"name": "URL 目标示例", "target": "https://a.example.com:8090/abc?q=123\nhttp://192.0.2.10:8080/x\nexample.com"}
+```
+
+上例创建 3 个任务：`a.example.com` 和 `example.com` 两个域名任务，以及包含 `192.0.2.10` 的 1 个 IP 任务。
+
+同样的规则适用于 `POST /api/task/policy/`（`task_tag` 为 `task`）、`POST /api/task_schedule/`（`task_tag` 为 `task`）、`POST /api/asset_domain/` 的 `domain` 字段以及 MCP 工具 `create_scan_task`。风险巡航任务和添加站点接口原本就接受完整 URL，行为不变；资产组范围（`/api/asset_scope/`）的新建和追加仍只接受域名或 IP 段。
+
 ### 新建任务关联资产组
 
 新建资产侦查任务时，可选择一个已有资产组，也可保持不关联。资产组选项支持名称搜索和分页加载；选择后，任务完成会通过现有资产同步流程将结果同步到该组，不创建周期监控，也不自动扩展资产组范围。
