@@ -7,7 +7,6 @@ const taskText = (key, params) => i18n.global.t(key, params);
  *
  * 后端下发规则：
  *   - 所有目标按「逗号或任意空白符」切分、去空、去重；
- *   - http / https URL 只保留主机名，端口、路径、查询参数和片段都会去掉；
  *   - 同一批目标中，所有 IP / IP 掩码段会被合并为【1 个】任务；
  *   - 其余每个域名【各自建立 1 个独立任务】。
  * 因此「探测目标」文本框的输入行数与实际创建的任务数并非一一对应，
@@ -30,13 +29,6 @@ export function splitTargets(target) {
   return Array.from(new Set(parts));
 }
 
-/**
- * 把 http / https URL 还原为主机名（IPv6 去掉方括号），规则与后端 url_target_to_host 相同：
- * scheme://[用户信息@]主机[:端口][/路径][?查询][#片段]，只用线性的字符串切分，输入很长时也不会卡顿。
- * 不是 URL 或 URL 无效时返回 null，由后端在提交时给出具体错误。
- * @param {string} item 单个已转小写的目标
- * @returns {string|null} 主机名
- */
 export function urlTargetToHost(item) {
   const sep = item.indexOf('://');
   if (sep < 0 || !URL_TARGET_SCHEMES.includes(item.slice(0, sep).toLowerCase())) return null;
@@ -68,12 +60,11 @@ export function urlTargetToHost(item) {
 /**
  * 预估该目标串将创建的任务数量与构成，不发起任何请求。
  * @param {string} target 用户输入的原始目标
- * @returns {{ipCount: number, domainCount: number, taskCount: number, total: number, urlCount: number}}
+ * @returns {{ipCount: number, domainCount: number, taskCount: number, total: number}}
  *   ipCount: 归并进同一个任务的 IP / CIDR 目标数
  *   domainCount: 将各自建任务的域名数
  *   taskCount: 实际将创建的任务总数（IP 段非空时 +1）
- *   total: URL 还原为主机名并去重后的目标总数
- *   urlCount: 被还原为主机名的 URL 数
+ *   total: 去重后的目标总数
  */
 export function estimateTaskFanout(target) {
   const hosts = new Set();
