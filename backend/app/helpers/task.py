@@ -49,7 +49,6 @@ def url_target_to_host(item):
     if scheme.lower() not in URL_TARGET_SCHEMES:
         raise Exception("{} 无效的目标，URL 仅支持 http 和 https".format(item))
 
-    # 主机部分到第一个 / ? # 为止，其中最后一个 @ 之前是用户信息
     authority = re.split(r"[/?#]", rest, maxsplit=1)[0]
     host_port = authority.rpartition("@")[2]
     if host_port.startswith("["):
@@ -92,7 +91,6 @@ def get_ip_domain_list(target):
         if not item:
             continue
 
-        # 粘贴的 URL 只保留主机名，之后与直接输入的域名或 IP 走同样的检查
         item = url_target_to_host(item)
 
         # 【安检通道 A：IP 地址】

@@ -94,7 +94,6 @@ class UrlTargetFixture(unittest.TestCase):
 
 class UrlTargetParsingTests(UrlTargetFixture):
     def test_issue_example_with_ip_url_and_plain_domain(self):
-        # 验收样例：2 个域名目标、1 个 IP 目标，与前端预告一致
         self.assertTargets('https://a.b.test.com:8090/abc?q=123\nhttp://1.2.3.4:8080/x\nexample.com',
                            ips=['1.2.3.4'], domains=['a.b.test.com', 'example.com'])
 
@@ -115,13 +114,11 @@ class UrlTargetParsingTests(UrlTargetFixture):
 
     def test_ipv4_url_goes_to_ip_list(self):
         self.assertTargets('http://192.0.2.10:8080/login?next=/', ips=['192.0.2.10'], domains=[])
-        # URL 中的 /24 是路径，不会被当作掩码段
         self.assertTargets('http://192.0.2.0/24', ips=['192.0.2.0'], domains=[])
 
     def test_ipv6_url_brackets_are_removed_and_existing_rule_applies(self):
         self.assertEqual(self.to_host('http://[2001:db8::1]:8080/x'), '2001:db8::1')
         self.assertEqual(self.to_host('https://[2001:db8::1]/'), '2001:db8::1')
-        # 现有流程只支持 IPv4 目标，URL 里的 IPv6 和直接输入 IPv6 一样被拒绝
         from_url = self.assertRejected('http://[2001:db8::1]:8080/x', '无效的目标')
         direct = self.assertRejected('2001:db8::1', '无效的目标')
         self.assertEqual(from_url, direct)
@@ -170,7 +167,6 @@ class UrlTargetParsingTests(UrlTargetFixture):
                 self.assertEqual(self.to_host(target), target)
 
     def test_long_inputs_are_parsed_in_linear_time(self):
-        # 含大量 @ 或超长端口的输入不会让接口卡住，也不会抛出 int 转换的 ValueError
         for target in ('http://' + 'a@' * 50000 + ':x', 'http://www.example.com:' + '9' * 5000 + '/'):
             started = time.perf_counter()
             with self.assertRaises(Exception) as ctx:
@@ -179,7 +175,6 @@ class UrlTargetParsingTests(UrlTargetFixture):
             self.assertLess(time.perf_counter() - started, 1)
 
     def test_target2list_keeps_full_urls_for_risk_cruising_and_site_adding(self):
-        # 风险巡航和添加站点直接使用 target2list 的结果，需要保留完整 URL
         self.assertEqual(self.target2list('https://a.example.com:8443/x?q=1'), ['https://a.example.com:8443/x?q=1'])
 
 

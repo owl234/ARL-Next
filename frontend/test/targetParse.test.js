@@ -97,13 +97,10 @@ test('大网段提醒按 URL 解析后的主机名计数，与裸 IP 一致', ()
   const allPorts = target => estimateDirectScanWarning({
     target, portScanEnabled: true, portScanType: 'port_all.txt', hostDiscoveryMode: 'skip',
   });
-  // URL 形式的 IP 计入提醒，与同样数量的裸 IP 结果相同
   const urls = 'http://192.0.2.1:8080/x\nhttp://192.0.2.2/\nhttps://192.0.2.3:8443/?q=1';
   assert.equal(countExpandedTargetIps(urls), 3);
   assert.deepEqual(allPorts(urls), allPorts('192.0.2.1\n192.0.2.2\n192.0.2.3'));
   assert.equal(allPorts(urls).show, true);
-  // URL 与同一个裸 IP 只计一次
   assert.equal(countExpandedTargetIps('http://192.0.2.1/ 192.0.2.1 HTTP://192.0.2.1:8080/x'), 1);
-  // 域名形式的 URL 不计入 IP 数
   assert.equal(countExpandedTargetIps('https://www.example.com:8443/a https://my-site.example.com/'), 0);
 });

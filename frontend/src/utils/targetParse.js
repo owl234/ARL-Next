@@ -41,7 +41,6 @@ export function urlTargetToHost(item) {
   const sep = item.indexOf('://');
   if (sep < 0 || !URL_TARGET_SCHEMES.includes(item.slice(0, sep).toLowerCase())) return null;
 
-  // 主机部分到第一个 / ? # 为止，其中最后一个 @ 之前是用户信息
   const rest = item.slice(sep + 3);
   const end = rest.search(/[/?#]/);
   const authority = end < 0 ? rest : rest.slice(0, end);
@@ -126,7 +125,6 @@ export function describeTaskFanout(target) {
   }
 
   const params = { total, segments: segments.join(taskText('tasks.listSeparator')), count: taskCount };
-  // 粘贴了 URL 时说明只取主机名，避免用户以为端口和路径会被扫描
   const text = urlCount > 0
     ? taskText('tasks.fanoutSummaryWithUrls', { ...params, urls: urlCount })
     : taskText('tasks.fanoutSummary', params);
@@ -201,7 +199,6 @@ function countSingleExpandedIps(token) {
  * @returns {number} 展开后的 IPv4 数量
  */
 export function countExpandedTargetIps(target) {
-  // 粘贴的 URL 与后端一致，按解析后的主机名计数，同一主机只计一次
   const hosts = new Set(splitTargets(target).map((token) => urlTargetToHost(token) || token));
   return Array.from(hosts).reduce((sum, token) => sum + countSingleExpandedIps(token), 0);
 }
