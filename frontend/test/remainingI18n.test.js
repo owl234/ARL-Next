@@ -407,6 +407,7 @@ test('字典条目删除在两种语言下均等待确认并保留原始文件�
     const calls = [], confirmations = [];
     const page = component('views/SystemSettings.vue', {
       selectedDict: ref('用户字典.txt'), dictApiBase: ref('/api/dictionary'), deleteLoading: ref(false), searchResult: ref(['原始条目', '保留条目']),
+      blacklistTestResult: ref(null),
       fetchDictList() {}, fetchBruteDictList() {}, fetchPreview() {}, createVNode() {}, ExclamationCircleOutlined: {},
       Modal: { confirm: value => confirmations.push(value) },
       request: { async post(url, data) { calls.push({ url, data: plain(data) }); return { code: 200, data: { total_submitted: 1, deleted: 1 } }; } },

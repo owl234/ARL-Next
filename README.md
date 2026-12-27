@@ -606,39 +606,61 @@ graph TD
 
 <table align="center">
   <tr>
-    <td align="center" style="padding: 10px 24px;">
+    <td align="center" style="padding: 10px 16px;">
       <img src="./img/contributor_biananhua.jpg" width="48" height="48" style="border-radius: 50%;" alt="彼岸花" title="感谢 彼岸花 提供站点时间线笔记灵感！"/><br/>
       <b>彼岸花</b><br/>
       <sub>站点时间线笔记功能灵感</sub>
     </td>
-    <td align="center" style="padding: 10px 24px;">
+    <td align="center" style="padding: 10px 16px;">
       <img src="./img/contributor_h0ng.jpg" width="48" height="48" style="border-radius: 50%;" alt="H0ng" title="感谢 H0ng 提供任务 Excel 导出排版校正建议！"/><br/>
       <b>H0ng</b><br/>
       <sub>Excel 导出弹窗排版校正</sub>
     </td>
-    <td align="center" style="padding: 10px 24px;">
+    <td align="center" style="padding: 10px 16px;">
       <img src="./img/contributor_felix.jpg" width="48" height="48" style="border-radius: 50%;" alt="Felix" title="感谢 Felix 提供一键系统更新异常排查与修复灵感！"/><br/>
       <b>Felix</b><br/>
       <sub>一键系统更新异常排查与修复</sub>
     </td>
-  </tr>
-  <tr>
-    <td align="center" style="padding: 10px 24px;">
+    <td align="center" style="padding: 10px 16px;">
       <img src="./img/contributor_danmo.jpg" width="48" height="48" style="border-radius: 50%;" alt="淡墨" title="感谢 淡墨 提供 Basic Auth 挂载权限报错排查与修复灵感！"/><br/>
       <b>淡墨</b><br/>
       <sub>Basic Auth 挂载权限报错排查与修复</sub>
     </td>
-    <td align="center" style="padding: 10px 24px;">
+    <td align="center" style="padding: 10px 16px;">
       <img src="./img/contributor_dong.jpg" width="48" height="48" style="border-radius: 50%;" alt="Dong" title="感谢 Dong 提供指纹正则 ReDoS 扫描卡死排查与防护灵感！"/><br/>
       <b>Dong</b><br/>
       <sub>指纹正则 ReDoS 扫描卡死排查与防护</sub>
     </td>
-    <td align="center" style="padding: 10px 24px;">
+  </tr>
+  <tr>
+    <td align="center" style="padding: 10px 16px;">
       <a href="https://github.com/WeilianC" target="_blank">
         <img src="https://github.com/WeilianC.png" width="48" height="48" style="border-radius: 50%;" alt="WeilianC" title="感谢 WeilianC 参与多项核心 PR 共建与 WIH 监控修复！"/>
       </a><br/>
       <b><a href="https://github.com/WeilianC" target="_blank">WeilianC</a></b><br/>
       <sub>多项核心 PR 共建与 WIH 监控修复</sub>
+    </td>
+    <td align="center" style="padding: 10px 16px;">
+      <img src="./img/contributor_ninaqingcheng.jpg" width="48" height="48" style="border-radius: 50%;" alt="你那倾城" title="感谢 你那倾城 提供策略任务下发与资产组绑定功能灵感！"/><br/>
+      <b>你那倾城</b><br/>
+      <sub>策略任务下发与资产组绑定</sub>
+    </td>
+    <td align="center" style="padding: 10px 16px;">
+      <img src="./img/contributor_qiudongpo_up.jpg" width="48" height="48" style="border-radius: 50%;" alt="湫東坡_UP" title="感谢 湫東坡_UP 提供新建资产组手工录入小范围 IP 网段灵感！"/><br/>
+      <b>湫東坡_UP</b><br/>
+      <sub>新建资产组支持小范围 IP 网段</sub>
+    </td>
+    <td align="center" style="padding: 10px 16px;">
+      <a href="https://github.com/WeilianC" target="_blank">
+        <img src="./img/contributor_weilianc.jpg" width="48" height="48" style="border-radius: 50%;" alt="WeilianC" title="感谢 WeilianC 贡献资产侦查目标支持粘贴 URL 解析主机名（PR #103）！"/>
+      </a><br/>
+      <b><a href="https://github.com/WeilianC" target="_blank">WeilianC</a></b><br/>
+      <sub>资产侦查目标支持粘贴 URL 解析主机名</sub>
+    </td>
+    <td align="center" style="padding: 10px 16px;">
+      <img src="./img/contributor_daniel.jpg" width="48" height="48" style="border-radius: 50%;" alt="Daniel" title="感谢 Daniel 贡献 Web 指纹库规则！"/><br/>
+      <b>Daniel</b><br/>
+      <sub>Web 指纹库规则贡献</sub>
     </td>
   </tr>
 </table>

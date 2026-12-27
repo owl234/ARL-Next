@@ -6,6 +6,28 @@
 
 ---
 
+## [v1.6.2] - 2026-12-27
+
+> 特别感谢社区师傅 **你那倾城**（策略配置任务下发与资产组绑定灵感）、**湫東坡_UP**（新建资产组手工录入小范围 IP 网段灵感）、**Daniel**（Web 指纹库规则贡献）以及社区贡献者 **@WeilianC**（PR #103 资产侦查目标支持粘贴 URL 解析主机名）对本版本演进与共建的支持。
+
+### 🚀 新增功能
+- **策略任务下发与资产组绑定闭环及风险巡航原子同步**（灵感致谢：**你那倾城**）：扩展 `POST /api/task/policy/` 支持 `related_scope_id` 绑定已有资产组，并在风险巡航模式新增 `use_scope_sites: true` 单请求原子打包该组全部 `asset_site` 生成结果集（派发异常自动回滚清理，避免残留孤儿结果集）；`backend/app/helpers/scope.py` 新增 `validate_risk_cruising_targets_format_and_security`、`check_risk_cruising_targets_in_scope`（按 Origin 兼容 `asset_site` 带路径站点及 `asset_ip`，统一拦截 CIDR/IP 区间与黑名单）与 `validate_task_doc_scope` 统一手动/自动同步归属校验；前端新增 `frontend/src/utils/scopeTargetCheck.js`，升级 `Policy.vue` 下发弹窗支持结果集/手工模式切换、快捷范围筛选、实时越界告警一键移除与策略风险能力摘要，`TaskList.vue` 同步失败标签支持点击重试。
+- **全链路 IPv4 区间录入、并集范围判定与 Nmap 透明 CIDR 展开**（灵感致谢：**湫東坡_UP**）：在 `backend/app/utils/ip.py` 新增统一解析器 `_parse_ip_spec`、`parse_ip_interval`、`normalize_ip_target` 与 `expand_ip_target_for_nmap`，覆盖 `POST /api/asset_scope/`（新建/追加/更新）、`POST /api/task/`、`POST /api/task/policy/`、`POST /api/scheduler/` 与资产监控任务，支持全写区间（`192.0.2.1-192.0.2.15`）、跨 C 段区间（`192.0.2.250-192.0.3.5`）及同 C 段简写（`192.0.2.1-15`）；入库统一规整全写并保持区间原貌，范围归属判定统一采用闭区间并集覆盖语义，Nmap 端口扫描前自动透明拆分为精确最少 CIDR；前端 `AssetScope.vue`、`scopeTargetCheck.js` 与 `targetParse.js` 同步适配等价区间去重、展开 IP 计数与并集预检。
+- **资产侦查目标支持粘贴 http/https URL 并提取主机名（#98 第一阶段）及全业务流适配**（代码贡献致谢：**@WeilianC**，PR #103）：在 `backend/app/helpers/task.py` 新增线性字符串切分函数 `url_target_to_host`（规避正则回溯与超长端口溢出），于 `get_ip_domain_list` 中提取小写主机名并按原有顺序执行黑名单、禁止域与资产组范围校验，拒绝非 `http`/`https` 协议及端口 `:0`（保留 RFC 3986 空端口写法），并限定 URL 提取主机仅匹配单 IPv4 或标准域名以拦截 IPv4 区间与 `{fuzz}` 模板穿透；`target2list` 保持不变以隔离风险巡航与添加站点入口；同步覆盖 `POST /api/task/`、`POST /api/task/policy/`、`POST /api/task_schedule/`、`POST /api/asset_domain/` 及 MCP `create_scan_task`（同步三副本 Schema 描述），前端 `TaskList.vue` 与 `Policy.vue` 同步提供 IDN 域名 URL 对齐、去歧义三语派生预告及无效 URL 实时告警与一键移除。
+- **域名/站点黑名单通配符匹配与文件指纹热重载**：新增 `backend/app/utils/blacklist.py`，支持 `blackdomain.txt` 通配符（`*`/`?`）规则与 `blackhexie.txt` 基于文件变更指纹的自动热重载，接入 `domain.py`、`checkHTTP.py`、`fetchSite.py`、`probeHTTP.py` 与 `asset_site_monitor.py`；`dictionary.py` 与 `SystemSettings.vue` 补齐字典保存实时刷新及前端回归测试（`blacklistDictUI.test.js`）。
+
+### 🛠️ 性能与重构
+- **企业全景测绘 TYC/ICP 双轨解耦与全出口封禁探活自愈**：重构 `backend/osint_service/clients/job_runner.py`、`proxy_router.py`、`backend/app/routes/icp.py` 与 `icp_sync_service.py`，将天眼查快轨主任务与独立 `icp_enrich` 慢轨子任务解耦（新增 `icp_task.parent_task_id` 索引），引入 `miit`/`tyc` 出口作用域隔离、约 10 分钟抖动周期探活、代理配置变更 5 秒热重载唤醒、`done` + `is_partial` 精确断点续跑及 `osint_egress_alert` 封禁/超时推送；前端 `EnterpriseTaskDetailPanel.vue`、`ProxyManagePanel.vue`、`TaskList.vue` 与 `SystemSettings.vue` 补齐父子双轨联动跳转、种子企业进度页签、全封禁探活倒计时告警栏及探活间隔/最大等待时长配置。
+
+### 🐛 问题修复与加固
+- **Issue #110 fuzz 域名黑名单绕过修复、MassDNS 发包前过滤与禁止域尾随点加固**：收紧 `backend/app/utils/domain.py` 中 `is_valid_domain` 与 `is_valid_fuzz_domain` 的 RFC 标签及字符边界，新增 `extract_fuzz_parent_domain` 与 `build_domain_block_checker`，并为 `is_forbidden_domain` 补齐协议/路径/尾随点归一化；在 `get_ip_domain_list` 的 fuzz 分支补齐父域与双中性探针黑名单/禁止域校验，在 `restart_task` 对常规域名/IP 任务重启前复核当前黑名单与禁止域策略；在 `massdns.py`（`domain_write`）与 `tasks/domain.py`（泛解析探针、单目标查询与 `_resolver`）实现发包前批次快照过滤（0 剩余直接跳过 MassDNS 执行）。
+- **URL 目标周边业务流错误回显与路由边界修复**：`POST /api/asset_domain/` 显式拦截 IP 与 IP-URL 目标并返回明确报错，避免静默丢弃或误报未找到新域名；`POST /api/task_schedule/` 规整任务目标拼接以消除纯域名/纯 IP 计划任务落库首尾空格；修复 `PlanningTasks.vue` 与 `GroupAssetsDetail.vue` 仅读取 `res.message` 而吞掉后端 `res.data.error` 具体原因的问题；修正前端 `targetParse.js` 将非法 URL 误计入有效域名预告的问题并消除 `vue-i18n` 文案字面量插值冲突。
+
+### 🛡️ 安全与配置
+- **持久化卷兼容、平滑数据迁移与社区致谢归档**：`docker-compose.prod.yml`、`Dockerfile.prod` 与既有持久化卷名称/挂载路径保持不变；`backend/app/utils/arlupdate.py` 新增单次哨兵保护的幂等迁移 `migrate_osint_dual_track_and_egress_config`（为存量 `proxy_config.policies.osint` 补齐探活与等待默认值、补充 `osint_egress_alert` 推送选项并容错创建 `icp_task.parent_task_id` 索引）；同步更新中英双语 `docs/API_GUIDE*.md`、三语字典、MCP 三副本脚本及双语 `README*.md` 社区贡献墙（归档 **你那倾城**、**湫東坡_UP**、**WeilianC**、**Daniel** 头像），完成全量前后端回归测试与提交前敏感信息扫描校验。
+
+---
+
 ## [v1.6.1] - 2026-12-18
 
 > 特别感谢社区师傅 **淡墨**（Nginx Basic Auth 挂载权限报错排查与修复灵感）、**Dong**（指纹正则 ReDoS 扫描卡死排查与防护灵感）以及社区贡献者 **@WeilianC**（PR #105 IP 类型资产组 WIH 域名监控修复）对本版本稳定性与安全加固的贡献与启发。
