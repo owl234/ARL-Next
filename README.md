@@ -635,10 +635,10 @@ graph TD
   <tr>
     <td align="center" style="padding: 10px 16px;">
       <a href="https://github.com/WeilianC" target="_blank">
-        <img src="https://github.com/WeilianC.png" width="48" height="48" style="border-radius: 50%;" alt="WeilianC" title="感谢 WeilianC 参与多项核心 PR 共建与 WIH 监控修复！"/>
+        <img src="./img/contributor_weilianc.jpg" width="48" height="48" style="border-radius: 50%;" alt="WeilianC" title="感谢 WeilianC 参与多项核心 PR 共建、WIH 监控修复与 URL 目标解析（PR #103/#105）！"/>
       </a><br/>
       <b><a href="https://github.com/WeilianC" target="_blank">WeilianC</a></b><br/>
-      <sub>多项核心 PR 共建与 WIH 监控修复</sub>
+      <sub>多项核心 PR 共建、WIH 修复与 URL 目标解析</sub>
     </td>
     <td align="center" style="padding: 10px 16px;">
       <img src="./img/contributor_ninaqingcheng.jpg" width="48" height="48" style="border-radius: 50%;" alt="你那倾城" title="感谢 你那倾城 提供策略任务下发与资产组绑定功能灵感！"/><br/>
@@ -651,16 +651,14 @@ graph TD
       <sub>新建资产组支持小范围 IP 网段</sub>
     </td>
     <td align="center" style="padding: 10px 16px;">
-      <a href="https://github.com/WeilianC" target="_blank">
-        <img src="./img/contributor_weilianc.jpg" width="48" height="48" style="border-radius: 50%;" alt="WeilianC" title="感谢 WeilianC 贡献资产侦查目标支持粘贴 URL 解析主机名（PR #103）！"/>
-      </a><br/>
-      <b><a href="https://github.com/WeilianC" target="_blank">WeilianC</a></b><br/>
-      <sub>资产侦查目标支持粘贴 URL 解析主机名</sub>
-    </td>
-    <td align="center" style="padding: 10px 16px;">
       <img src="./img/contributor_daniel.jpg" width="48" height="48" style="border-radius: 50%;" alt="Daniel" title="感谢 Daniel 贡献 Web 指纹库规则！"/><br/>
       <b>Daniel</b><br/>
       <sub>Web 指纹库规则贡献</sub>
+    </td>
+    <td align="center" style="padding: 10px 16px;">
+      <img src="./img/contributor_xiaobinggan.jpg" width="48" height="48" style="border-radius: 50%;" alt="小饼干" title="感谢 小饼干 提供全局黑名单拦截支持通配符功能灵感！"/><br/>
+      <b>小饼干</b><br/>
+      <sub>全局黑名单拦截支持通配符</sub>
     </td>
   </tr>
 </table>

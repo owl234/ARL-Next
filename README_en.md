@@ -633,10 +633,10 @@ Special thanks to the following community members for feature inspiration, code 
   <tr>
     <td align="center" style="padding: 10px 16px;">
       <a href="https://github.com/WeilianC" target="_blank">
-        <img src="https://github.com/WeilianC.png" width="48" height="48" style="border-radius: 50%;" alt="WeilianC" title="Thanks to WeilianC for core PR contributions &amp; WIH monitor fixes!"/>
+        <img src="./img/contributor_weilianc.jpg" width="48" height="48" style="border-radius: 50%;" alt="WeilianC" title="Thanks to WeilianC for core PR contributions, WIH monitor fixes &amp; URL target hostname extraction (PR #103/#105)!"/>
       </a><br/>
       <b><a href="https://github.com/WeilianC" target="_blank">WeilianC</a></b><br/>
-      <sub>Core PR contributions &amp; WIH monitor fixes</sub>
+      <sub>Core PRs, WIH fixes &amp; URL target extraction</sub>
     </td>
     <td align="center" style="padding: 10px 16px;">
       <img src="./img/contributor_ninaqingcheng.jpg" width="48" height="48" style="border-radius: 50%;" alt="你那倾城" title="Thanks to 你那倾城 for inspiring policy task dispatch and asset group binding!"/><br/>
@@ -649,16 +649,14 @@ Special thanks to the following community members for feature inspiration, code 
       <sub>Small IP range input for new asset groups</sub>
     </td>
     <td align="center" style="padding: 10px 16px;">
-      <a href="https://github.com/WeilianC" target="_blank">
-        <img src="./img/contributor_weilianc.jpg" width="48" height="48" style="border-radius: 50%;" alt="WeilianC" title="Thanks to WeilianC for contributing URL target hostname extraction (PR #103)!"/>
-      </a><br/>
-      <b><a href="https://github.com/WeilianC" target="_blank">WeilianC</a></b><br/>
-      <sub>URL target hostname extraction for reconnaissance</sub>
-    </td>
-    <td align="center" style="padding: 10px 16px;">
       <img src="./img/contributor_daniel.jpg" width="48" height="48" style="border-radius: 50%;" alt="Daniel" title="Thanks to Daniel for contributing Web fingerprint rules!"/><br/>
       <b>Daniel</b><br/>
       <sub>Web fingerprint rules contribution</sub>
+    </td>
+    <td align="center" style="padding: 10px 16px;">
+      <img src="./img/contributor_xiaobinggan.jpg" width="48" height="48" style="border-radius: 50%;" alt="小饼干" title="Thanks to 小饼干 for inspiring wildcard support in global blacklist filtering!"/><br/>
+      <b>小饼干</b><br/>
+      <sub>Wildcard support for global blacklist filtering</sub>
     </td>
   </tr>
 </table>
