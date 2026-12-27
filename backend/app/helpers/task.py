@@ -202,9 +202,12 @@ def build_task_data(task_name, task_target, task_type, task_tag, options):
             # pop 提取并删除原字典中的这两个 key
             result_set_id = options.pop("result_set_id")
             result_set_len = options.pop("result_set_len")
+            result_set_scope_id = options.pop("result_set_scope_id", "")
             # 重新拼凑一句话给前端展示
             target_field = "目标：{}， PoC：{}".format(result_set_len, len(poc_config))
             task_data["result_set_id"] = result_set_id
+            if result_set_scope_id:
+                task_data["result_set_scope_id"] = str(result_set_scope_id)
         else:
             # 如果是直接输入目标发起的巡航
             target_field = "目标：{}， PoC：{}".format(len(task_target), len(poc_config))
@@ -230,13 +233,29 @@ def submit_task(task_data):
     target = task_data["target"]
     options = task_data.get("options", {})
     related_scope_id = options.get("related_scope_id")
-    if (related_scope_id and task_data.get("task_tag") == TaskTag.TASK
-            and task_data.get("type") in (TaskType.DOMAIN, TaskType.IP)):
-        from app.helpers.scope import validate_task_scope
-        scope = validate_task_scope(target, related_scope_id)
-        options["related_scope_id"] = str(scope["_id"])
-        task_data["related_scope_name"] = scope.get("name", "")
-        task_data["sync_status"] = TaskSyncStatus.DEFAULT
+    if related_scope_id:
+        if (task_data.get("task_tag") == TaskTag.TASK
+                and task_data.get("type") in (TaskType.DOMAIN, TaskType.IP)):
+            from app.helpers.scope import validate_task_scope
+            scope = validate_task_scope(target, related_scope_id)
+            options["related_scope_id"] = str(scope["_id"])
+            task_data["related_scope_name"] = scope.get("name", "")
+            task_data["sync_status"] = TaskSyncStatus.DEFAULT
+        elif (task_data.get("task_tag") == TaskTag.RISK_CRUISING
+                and task_data.get("type") == TaskType.RISK_CRUISING):
+            from app.helpers.scope import get_scope_by_scope_id, validate_risk_cruising_scope
+            from app.modules import ScopeValidationError
+            if task_data.get("cruising_target"):
+                scope = validate_risk_cruising_scope(task_data["cruising_target"], related_scope_id)
+            else:
+                if not isinstance(related_scope_id, str) or not bson.ObjectId.is_valid(related_scope_id):
+                    raise ScopeValidationError("资产组 ID 格式无效", reason="invalid")
+                scope = get_scope_by_scope_id(related_scope_id)
+                if not scope:
+                    raise ScopeValidationError("所选资产组已不存在，请重新选择", reason="invalid")
+            options["related_scope_id"] = str(scope["_id"])
+            task_data["related_scope_name"] = scope.get("name", "")
+            task_data["sync_status"] = TaskSyncStatus.DEFAULT
 
     # 1. 存档：把刚建好的任务工单先存进 MongoDB 的 'task' 表里
     utils.conn_db('task').insert_one(task_data)
@@ -348,7 +367,7 @@ def submit_task_task(target, name, options):
 
 # 风险巡航任务下发
 def submit_risk_cruising(target, name, options):
-    target_lists = target2list(target)
+    target_lists = target2list(target or "")
     task_data_list = []
     task_data = build_task_data(task_name=name, task_target=target_lists,
                                 task_type=TaskType.RISK_CRUISING, task_tag=TaskTag.RISK_CRUISING,

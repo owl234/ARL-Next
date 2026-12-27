@@ -1004,7 +1004,11 @@
             <template v-else-if="column.key === 'asset_group'">
               <template v-if="getTaskAssetGroupState(record)">
                 <a-tooltip :title="getTaskAssetGroupState(record).error || getTaskAssetGroupState(record).label">
-                  <a-tag :color="getTaskAssetGroupState(record).color">
+                  <a-tag
+                    :color="getTaskAssetGroupState(record).color"
+                    :class="{ 'task-sync-error-retry-tag': record.sync_status === 'error' && ['done', 'stop', 'error'].includes(record.status) }"
+                    @click="record.sync_status === 'error' && ['done', 'stop', 'error'].includes(record.status) ? syncTask(record) : undefined"
+                  >
                     {{ getTaskAssetGroupState(record).text }}
                   </a-tag>
                 </a-tooltip>
@@ -4322,5 +4326,8 @@ watch(
   .page-wide-text .task-metric-cards-row {
     grid-template-columns: 1fr;
   }
+}
+.task-sync-error-retry-tag {
+  cursor: pointer;
 }
 </style>

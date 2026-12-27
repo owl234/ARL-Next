@@ -5,29 +5,295 @@ from app.utils.ip import ip_in_scope
 from app.utils.domain import is_in_scopes
 
 
-def check_target_in_scope(target, scope_data):
-    from .task import get_ip_domain_list
-    ip_list, domain_list = get_ip_domain_list(target)
-
+def _extract_scope_arrays(scope_data):
+    """统一提取资产组的域名与 IP 范围数组（兼容历史 scope_type/scope_array 及 mixed 结构）。"""
     domain_array = scope_data.get("domain_array")
     ip_array = scope_data.get("ip_array")
-    
+
     st = scope_data.get("scope_type", "domain")
-    sa = scope_data.get("scope_array", [])
+    sa = scope_data.get("scope_array", []) or []
+    if domain_array is None and ip_array is None and st not in ("domain", "ip"):
+        d_arr, i_arr = [], []
+        for x in sa:
+            if utils.is_valid_domain(x):
+                d_arr.append(x)
+            else:
+                i_arr.append(x)
+        return d_arr, i_arr
     if domain_array is None:
         domain_array = sa if st == "domain" else []
     if ip_array is None:
         ip_array = sa if st == "ip" else []
+    return list(domain_array or []), list(ip_array or [])
 
-    for ip in ip_list:
+
+def check_target_in_scope(target, scope_data):
+    from .task import get_ip_domain_list
+    ip_list, domain_list = get_ip_domain_list(target)
+    domain_array, ip_array = _extract_scope_arrays(scope_data)
+
+    out_of_scope = []
+    for ip in sorted(ip_list):
         if not ip_in_scope(ip, ip_array):
-            raise ScopeValidationError("{}不在范围{}中".format(ip, ",".join(ip_array)), reason="out_of_scope")
+            out_of_scope.append(ip)
 
-    for domain in domain_list:
-        if not is_in_scopes(domain, domain_array):
-            raise ScopeValidationError("{}不在范围{}中".format(domain, ",".join(domain_array)), reason="out_of_scope")
+    for domain in sorted(domain_list):
+        in_scope = is_in_scopes(domain, domain_array)
+        if not in_scope and "{fuzz}" in domain and hasattr(utils, "extract_fuzz_parent_domain"):
+            parent_domain = utils.extract_fuzz_parent_domain(domain)
+            in_scope = bool(parent_domain and is_in_scopes(parent_domain, domain_array))
+        if not in_scope:
+            out_of_scope.append(domain)
+
+    if out_of_scope:
+        scope_desc = ",".join(domain_array + ip_array)
+        raise ScopeValidationError(
+            "{}不在范围{}中".format(", ".join(out_of_scope), scope_desc),
+            reason="out_of_scope",
+            out_of_scope=out_of_scope,
+        )
 
     return ip_list, domain_list
+
+
+def _is_ip_range_or_cidr(raw_target):
+    """识别不可被 RiskCruising 直接扫描的 CIDR 网段或 IP 区间。"""
+    import re
+    token = str(raw_target or "").strip()
+    if not token or "://" in token:
+        return False
+    if re.match(r"^\d+\.\d+\.\d+\.\d+/\d+$", token):
+        return True
+    if re.match(r"^\d+\.\d+\.\d+\.\d+-(?:\d+|\d+\.\d+\.\d+\.\d+)$", token):
+        return True
+    return False
+
+
+def _extract_risk_origin_and_host(raw_target):
+    """从风险巡航目标提取 Origin 变体集合、主机名以及是否为 IP 主机。"""
+    import ipaddress
+    from urllib.parse import urlparse
+
+    token = str(raw_target or "").strip()
+    if not token:
+        return set(), "", False
+
+    has_scheme = "://" in token
+    candidate = token if has_scheme else f"http://{token}"
+    try:
+        parsed = urlparse(candidate)
+        host = parsed.hostname
+        port = parsed.port
+    except ValueError:
+        return set(), "", False
+
+    if not host:
+        return set(), "", False
+
+    host = host.strip().lower().rstrip(".")
+    if not host:
+        return set(), "", False
+
+    try:
+        ip_obj = ipaddress.ip_address(host)
+        is_ip_host = True
+        host_fmt = f"[{host}]" if ip_obj.version == 6 else host
+    except ValueError:
+        is_ip_host = False
+        host_fmt = host
+
+    origins = set()
+    schemes = [parsed.scheme.lower()] if has_scheme and parsed.scheme else ["http", "https"]
+    for sch in schemes:
+        if sch not in ("http", "https"):
+            continue
+        default_port = 443 if sch == "https" else 80
+        if port is None or port == default_port:
+            origins.add(f"{sch}://{host_fmt}")
+            origins.add(f"{sch}://{host_fmt}:{default_port}")
+        else:
+            origins.add(f"{sch}://{host_fmt}:{port}")
+
+    return origins, host, is_ip_host
+
+
+def validate_risk_cruising_targets_format_and_security(targets):
+    """风险巡航手工目标格式与安全黑名单前置校验（拦截 CIDR/IP 区间、黑名单 IP 与禁止域名）。"""
+    from .task import target2list
+
+    if isinstance(targets, str):
+        target_list = target2list(targets)
+    elif isinstance(targets, (list, tuple, set)):
+        seen = set()
+        target_list = []
+        for item in targets:
+            val = str(item or "").strip()
+            if val and val not in seen:
+                seen.add(val)
+                target_list.append(val)
+    else:
+        target_list = []
+
+    if not target_list:
+        raise ScopeValidationError("任务目标为空", reason="empty")
+
+    range_targets = [item for item in target_list if _is_ip_range_or_cidr(item)]
+    if range_targets:
+        range_targets = sorted(range_targets)
+        raise ScopeValidationError(
+            "风险巡航不支持 CIDR 网段或 IP 区间（{}），请先执行资产侦查发现站点，或输入具体站点 URL / 单 IP / 域名".format(
+                ", ".join(range_targets)
+            ),
+            reason="unsupported_target",
+            out_of_scope=range_targets,
+        )
+
+    for item in target_list:
+        _, host, is_ip_host = _extract_risk_origin_and_host(item)
+        if not host:
+            continue
+        if is_ip_host:
+            if hasattr(utils, "not_in_black_ips") and not utils.not_in_black_ips(host):
+                raise ValueError("{} 在黑名单IP中".format(item))
+        else:
+            domain_mod = getattr(utils, "domain", None)
+            if domain_mod and hasattr(domain_mod, "is_forbidden_domain") and domain_mod.is_forbidden_domain(host):
+                raise ValueError("{} 包含在禁止域名内".format(item))
+            if hasattr(utils, "check_domain_black") and utils.check_domain_black(host):
+                raise ValueError("{} 包含在系统黑名单中".format(item))
+
+    return target_list
+
+
+def _is_risk_target_in_scope_arrays(raw_target, domain_array, ip_array):
+    """按精确主机/单 IP 语义校验单条风险巡航目标是否落在资产组范围内（拒绝 CIDR/区间）。"""
+    if _is_ip_range_or_cidr(raw_target):
+        return False
+
+    _, host, is_ip_host = _extract_risk_origin_and_host(raw_target)
+    if not host:
+        return False
+
+    if is_ip_host:
+        return bool(ip_in_scope(host, ip_array))
+
+    return bool(is_in_scopes(host, domain_array))
+
+
+def check_risk_cruising_targets_in_scope(targets, scope_data):
+    """校验风险巡航目标列表是否全部归属指定资产组（拒绝 CIDR/区间，按 Origin 兼容 asset_site 及 asset_ip）。"""
+    from .task import target2list
+
+    if isinstance(targets, str):
+        target_list = target2list(targets)
+    elif isinstance(targets, (list, tuple, set)):
+        seen = set()
+        target_list = []
+        for item in targets:
+            val = str(item or "").strip()
+            if val and val not in seen:
+                seen.add(val)
+                target_list.append(val)
+    else:
+        target_list = []
+
+    if not target_list:
+        raise ScopeValidationError("任务目标为空", reason="empty")
+
+    range_targets = [item for item in target_list if _is_ip_range_or_cidr(item)]
+    if range_targets:
+        range_targets = sorted(range_targets)
+        raise ScopeValidationError(
+            "风险巡航不支持 CIDR 网段或 IP 区间（{}），请先执行资产侦查发现站点，或输入具体站点 URL / 单 IP / 域名".format(
+                ", ".join(range_targets)
+            ),
+            reason="unsupported_target",
+            out_of_scope=range_targets,
+        )
+
+    domain_array, ip_array = _extract_scope_arrays(scope_data)
+    unmatched = []
+    for item in target_list:
+        if not _is_risk_target_in_scope_arrays(item, domain_array, ip_array):
+            unmatched.append(item)
+
+    # 按 Origin 兼容资产组内已沉淀站点（含带路径 URL 如 /admin、/actuator/env）及已沉淀 IP（asset_ip）
+    scope_oid = scope_data.get("_id")
+    if unmatched and scope_oid is not None:
+        scope_id_str = str(scope_oid)
+        item_origins_map = {}
+        item_ip_map = {}
+        site_query_candidates = set()
+        ip_query_candidates = set()
+
+        for item in unmatched:
+            origins, host, is_ip_host = _extract_risk_origin_and_host(item)
+            item_origins_map[item] = origins
+            for origin in origins:
+                site_query_candidates.add(origin)
+                site_query_candidates.add(origin + "/")
+            if is_ip_host and host:
+                item_ip_map[item] = host
+                ip_query_candidates.add(host)
+
+        known_site_origins = set()
+        if site_query_candidates:
+            variants_list = list(site_query_candidates)
+            for i in range(0, len(variants_list), 500):
+                chunk = variants_list[i:i + 500]
+                for doc in utils.conn_db("asset_site").find(
+                    {"scope_id": scope_id_str, "site": {"$in": chunk}},
+                    {"site": 1},
+                ):
+                    site_val = doc.get("site")
+                    if site_val:
+                        doc_origins, _, _ = _extract_risk_origin_and_host(site_val)
+                        known_site_origins.update(doc_origins)
+
+        known_group_ips = set()
+        if ip_query_candidates:
+            ip_list_cand = list(ip_query_candidates)
+            for i in range(0, len(ip_list_cand), 500):
+                chunk = ip_list_cand[i:i + 500]
+                for doc in utils.conn_db("asset_ip").find(
+                    {"scope_id": scope_id_str, "ip": {"$in": chunk}},
+                    {"ip": 1},
+                ):
+                    ip_val = str(doc.get("ip") or "").strip().lower()
+                    if ip_val:
+                        known_group_ips.add(ip_val)
+
+        if known_site_origins or known_group_ips:
+            still_unmatched = []
+            for item in unmatched:
+                if item_origins_map.get(item, set()) & known_site_origins:
+                    continue
+                if item_ip_map.get(item) in known_group_ips:
+                    continue
+                still_unmatched.append(item)
+            unmatched = still_unmatched
+
+    if unmatched:
+        unmatched = sorted(unmatched)
+        scope_desc = ",".join(domain_array + ip_array)
+        raise ScopeValidationError(
+            "{}不在范围{}中".format(", ".join(unmatched), scope_desc),
+            reason="out_of_scope",
+            out_of_scope=unmatched,
+        )
+
+    return target_list
+
+
+def validate_risk_cruising_scope(targets, scope_id):
+    """校验风险巡航的关联资产组及全部目标。"""
+    if not isinstance(scope_id, str) or not bson.ObjectId.is_valid(scope_id):
+        raise ScopeValidationError("资产组 ID 格式无效", reason="invalid")
+    scope = get_scope_by_scope_id(scope_id)
+    if not scope:
+        raise ScopeValidationError("所选资产组已不存在，请重新选择", reason="invalid")
+    check_risk_cruising_targets_in_scope(targets, scope)
+    return scope
 
 
 def validate_task_scope(target, scope_id):
@@ -45,6 +311,94 @@ def validate_task_scope(target, scope_id):
     if not ips and not domains:
         raise ScopeValidationError("任务目标为空", reason="empty")
     return scope
+
+
+def _collect_risk_task_produced_targets(task_id):
+    """采集结果集已被消费删除后的风险巡航任务已产出目标，用于跨组手动同步二次校验。"""
+    if not task_id:
+        return []
+    seen = set()
+    targets = []
+    sources = (
+        ("site", ("site",)),
+        ("vuln", ("target", "vuln_url")),
+        ("nuclei_result", ("target", "vuln_url")),
+        ("fileleak", ("site", "url")),
+        ("npoc_service", ("target",)),
+    )
+    for col_name, field_names in sources:
+        proj = {f: 1 for f in field_names}
+        try:
+            for doc in utils.conn_db(col_name).find({"task_id": str(task_id)}, proj):
+                for f in field_names:
+                    val = str(doc.get(f) or "").strip()
+                    if val and val not in seen:
+                        seen.add(val)
+                        targets.append(val)
+                        break
+        except Exception:
+            continue
+    return targets
+
+
+def validate_task_doc_scope(task_doc, scope_id):
+    """按任务类型统一校验任务文档与目标资产组的归属关系（覆盖 domain / ip / risk_cruising）。"""
+    if not isinstance(scope_id, str) or not bson.ObjectId.is_valid(scope_id):
+        raise ScopeValidationError("资产组 ID 格式无效", reason="invalid")
+    scope = get_scope_by_scope_id(scope_id)
+    if not scope:
+        raise ScopeValidationError("所选资产组已不存在，请重新选择", reason="invalid")
+
+    norm_scope_id = str(scope["_id"])
+    task_type = task_doc.get("type")
+
+    if task_type in ("domain", "ip"):
+        return validate_task_scope(task_doc.get("target", ""), norm_scope_id)
+
+    if task_type == "risk_cruising":
+        cruising_target = task_doc.get("cruising_target")
+        if cruising_target:
+            check_risk_cruising_targets_in_scope(cruising_target, scope)
+            return scope
+
+        result_set_id = task_doc.get("result_set_id")
+        if result_set_id:
+            rs_doc = None
+            if bson.ObjectId.is_valid(str(result_set_id)):
+                rs_doc = utils.conn_db("result_set").find_one(
+                    {"_id": bson.ObjectId(str(result_set_id))},
+                    {"scope_id": 1, "items": 1},
+                )
+            if rs_doc:
+                rs_scope_id = str(rs_doc.get("scope_id") or "").strip()
+                if rs_scope_id and rs_scope_id != norm_scope_id:
+                    raise ScopeValidationError("所选结果集不属于目标资产组", reason="out_of_scope")
+                if rs_doc.get("items") and not rs_scope_id:
+                    check_risk_cruising_targets_in_scope(rs_doc["items"], scope)
+                return scope
+
+            # result_set 已在 RiskCruising 执行前被消费删除：
+            # 同组同步（result_set_scope_id == 目标资产组）以资产组仍存在与结果集归属为准，
+            # 避免因站点 301 跳转第三方或带路径漏洞产出误杀正常同步；跨组手动同步则严校产出目标。
+            rs_origin_scope_id = str(task_doc.get("result_set_scope_id") or "").strip()
+            if rs_origin_scope_id and rs_origin_scope_id == norm_scope_id:
+                return scope
+
+            task_id = str(task_doc.get("_id") or task_doc.get("task_id") or "")
+            produced = _collect_risk_task_produced_targets(task_id)
+            if produced:
+                check_risk_cruising_targets_in_scope(produced, scope)
+                return scope
+
+            related_scope_id = str((task_doc.get("options") or {}).get("related_scope_id") or "").strip()
+            if related_scope_id and related_scope_id == norm_scope_id:
+                return scope
+
+            raise ScopeValidationError("无法确认该结果集风险巡航任务归属所选资产组", reason="out_of_scope")
+
+        raise ScopeValidationError("任务目标为空", reason="empty")
+
+    raise ScopeValidationError("仅支持域名、IP 和风险巡航任务同步", reason="unsupported")
 
 
 def get_scope_by_scope_id(scope_id):

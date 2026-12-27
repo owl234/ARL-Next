@@ -19,6 +19,10 @@ from .task import (
 from .scope import (
     get_scope_by_scope_id,
     check_target_in_scope,
+    check_risk_cruising_targets_in_scope,
+    validate_risk_cruising_targets_format_and_security,
+    validate_risk_cruising_scope,
+    validate_task_doc_scope,
     update_scope_domain_status,
     get_scope_domain_stat,
     trigger_scope_domain_scan

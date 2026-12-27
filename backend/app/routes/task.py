@@ -7,7 +7,8 @@ from . import base_query_fields, ARLResource, get_arl_parser, conn
 from app import utils
 from app.modules import TaskStatus, ErrorMsg, TaskSyncStatus, CeleryAction, TaskTag, CeleryRoutingKey
 from app.helpers import get_options_by_policy_id, normalize_site_capture, normalize_nuclei_config, submit_task_task,\
-    submit_risk_cruising, get_scope_by_scope_id, check_target_in_scope
+    submit_risk_cruising, get_scope_by_scope_id, check_target_in_scope, check_risk_cruising_targets_in_scope,\
+    validate_risk_cruising_targets_format_and_security, target2list
 from app.helpers.task import get_task_data, restart_task
 from app.services.portScan import normalize_host_discovery_mode
 from app.utils.task_statistics import get_task_statistics, attach_task_statistics, flush_task_statistic_safely
@@ -535,18 +536,23 @@ class SyncTask(ARLResource):
         if not task_data:
             return utils.build_ret(ErrorMsg.NotFoundTask, {"task_id": task_id})
 
-        from app.helpers.scope import validate_task_scope
+        from app.helpers.scope import validate_task_doc_scope
         from app.modules import ScopeValidationError
-        if task_data.get("type") not in ("domain", "ip"):
-            return utils.build_ret("仅支持域名和 IP 扫描任务同步", {})
+        if task_data.get("type") not in ("domain", "ip", "risk_cruising"):
+            return utils.build_ret("仅支持域名、IP 和风险巡航任务同步", {})
         try:
-            asset_scope_data = validate_task_scope(task_data["target"], scope_id)
+            asset_scope_data = validate_task_doc_scope(task_data, scope_id)
             scope_id = str(asset_scope_data["_id"])
         except ScopeValidationError as e:
+            err_payload = {"error": str(e)}
+            if getattr(e, "out_of_scope", None):
+                err_payload["out_of_scope"] = e.out_of_scope
             # 按失败原因返回既有语义的错误码，避免一律退化为 500「系统异常」。
             if e.reason == "invalid":
-                return utils.build_ret(ErrorMsg.NotFoundScopeID, {"error": str(e)})
-            return utils.build_ret(ErrorMsg.TaskTargetNotInScope, {"error": str(e)})
+                return utils.build_ret(ErrorMsg.NotFoundScopeID, err_payload)
+            if e.reason == "unsupported":
+                return utils.build_ret(str(e), {})
+            return utils.build_ret(ErrorMsg.TaskTargetNotInScope, err_payload)
         except Exception as e:
             logger.exception(e)
             return utils.build_ret(ErrorMsg.Error, {"error": str(e)})
@@ -656,7 +662,8 @@ task_by_policy_fields = ns.model('TaskByPolicy', {
     "target": fields.String(description="任务目标", example="", required=False),
     "policy_id": fields.String(description="策略 ID", example="603c65316591e73dd717d176", required=True), # 核心：策略模板的ID
     "result_set_id": fields.String(description="结果集 ID", example="603c65316591e73dd717d176", required=False),
-    "related_scope_id": fields.String(description="可选资产组 ID，任务或风险巡航完成后自动同步结果", example="", required=False)
+    "related_scope_id": fields.String(description="可选资产组 ID，任务或风险巡航完成后自动同步结果", example="", required=False),
+    "use_scope_sites": fields.Boolean(description="风险巡航直接使用关联资产组全部已沉淀站点（单请求原子打包结果集）", default=False, required=False)
 })
 
 
@@ -672,10 +679,11 @@ class TaskByPolicy(ARLResource):
         args = self.parse_args(task_by_policy_fields)
         name = args.pop("name")
         policy_id = args.pop("policy_id")
-        target = args.pop("target")
+        target = args.pop("target") or ""
         task_tag = args.pop("task_tag")
-        result_set_id = args.pop("result_set_id")
+        result_set_id = str(args.pop("result_set_id") or "").strip()
         req_related_scope_id = str(args.pop("related_scope_id", "") or "").strip()
+        use_scope_sites = bool(args.pop("use_scope_sites", False))
         task_tag_enum = task_by_policy_fields["task_tag"].enum
 
         # 安全防御：限制任务类型只能是表单里规定的那两种
@@ -688,26 +696,28 @@ class TaskByPolicy(ARLResource):
         if not options:
             return utils.build_ret(ErrorMsg.PolicyIDNotFound, {"policy_id": policy_id})
 
+        bound_scope_data = None
         if req_related_scope_id:
             if not ObjectId.is_valid(req_related_scope_id):
                 return utils.build_ret(ErrorMsg.NotFoundScopeID, {"scope_id": req_related_scope_id})
-            scope_data = get_scope_by_scope_id(scope_id=req_related_scope_id)
-            if not scope_data:
+            bound_scope_data = get_scope_by_scope_id(scope_id=req_related_scope_id)
+            if not bound_scope_data:
                 return utils.build_ret(ErrorMsg.NotFoundScopeID, {"scope_id": req_related_scope_id})
-            options["related_scope_id"] = str(scope_data["_id"])
+            options["related_scope_id"] = str(bound_scope_data["_id"])
+
+        from app.modules import ScopeValidationError
 
         task_data_list = []
         try:
             # 场景一：普通的资产发现任务
             if task_tag == TaskTag.TASK:
-                # 【越权防御】：有些策略是绑定了特定资产组的，检查用户输入的目标有没有超框！
+                # 【越权防御】：如果绑定了资产组，强校验用户输入的目标是否全部落在范围内
                 related_scope_id = options.get("related_scope_id", "")
                 if related_scope_id:
-                    scope_data = get_scope_by_scope_id(scope_id=related_scope_id)
+                    scope_data = bound_scope_data or get_scope_by_scope_id(scope_id=related_scope_id)
                     if not scope_data:
                         return utils.build_ret(ErrorMsg.NotFoundScopeID, {"scope_id": related_scope_id})
 
-                    # 强行比对：如果你扫的目标不在绑定的资产组里，这里会直接抛出报错中断
                     check_target_in_scope(target=target, scope_data=scope_data)
 
                 # 校验全过，把目标和“套用模板取出来的options”派发给 Celery
@@ -717,10 +727,55 @@ class TaskByPolicy(ARLResource):
 
             # 场景二：高级的风险巡航任务（专门用来打特定漏洞的）
             if task_tag == TaskTag.RISK_CRUISING:
-                # 巡航可以直接打以前扫出来的“结果集(result_set_id)”
-                if result_set_id:
+                related_scope_id = options.get("related_scope_id", "")
+                scope_data = None
+                if related_scope_id:
+                    scope_data = bound_scope_data or get_scope_by_scope_id(scope_id=related_scope_id)
+                    if not scope_data:
+                        return utils.build_ret(ErrorMsg.NotFoundScopeID, {"scope_id": related_scope_id})
+
+                # 方式 A：单请求原子打包关联资产组全部已沉淀站点（校验完策略与资产组后才写库，失败自动回滚不留孤儿）
+                if use_scope_sites:
+                    if scope_data is None:
+                        return utils.build_ret(ErrorMsg.NotFoundScopeID, {"error": "使用资产组站点巡航时必须指定有效的资产组"})
+
+                    norm_scope_id = str(scope_data["_id"])
+                    raw_sites = utils.conn_db('asset_site').distinct("site", {"scope_id": norm_scope_id})
+                    cleaned_sites = list(dict.fromkeys(
+                        utils.url.cut_filename(x) for x in raw_sites if x and str(x).strip()
+                    ))
+                    if not cleaned_sites:
+                        return utils.build_ret(ErrorMsg.ResultSetIsEmpty, {
+                            "scope_id": norm_scope_id,
+                            "error": "所选资产组暂无已沉淀站点",
+                        })
+
+                    rs_doc = {
+                        "items": cleaned_sites,
+                        "type": "asset_site",
+                        "total": len(cleaned_sites),
+                        "scope_id": norm_scope_id,
+                    }
+                    rs_res = utils.conn_db('result_set').insert_one(rs_doc)
+                    auto_rs_id = rs_res.inserted_id
+                    options["result_set_id"] = str(auto_rs_id)
+                    options["result_set_len"] = len(cleaned_sites)
+                    options["result_set_scope_id"] = norm_scope_id
+                    try:
+                        task_data_list = submit_risk_cruising(target="", name=name, options=options)
+                        if not task_data_list:
+                            utils.conn_db('result_set').delete_one({"_id": auto_rs_id})
+                            return utils.build_ret(ErrorMsg.Error, {"scope_id": norm_scope_id})
+                    except Exception:
+                        utils.conn_db('result_set').delete_one({"_id": auto_rs_id})
+                        raise
+
+                # 方式 B：巡航直接打外部已生成的结果集(result_set_id)
+                elif result_set_id:
+                    if not ObjectId.is_valid(result_set_id):
+                        return utils.build_ret(ErrorMsg.ResultSetIDNotFound, {"result_set_id": result_set_id})
                     query = {"_id": ObjectId(result_set_id)}
-                    item = utils.conn_db('result_set').find_one(query, {"total": 1})
+                    item = utils.conn_db('result_set').find_one(query, {"total": 1, "scope_id": 1, "items": 1})
                     if not item:
                         return utils.build_ret(ErrorMsg.ResultSetIDNotFound, {"result_set_id": result_set_id})
 
@@ -728,6 +783,15 @@ class TaskByPolicy(ARLResource):
 
                     if target_len == 0:
                         return utils.build_ret(ErrorMsg.ResultSetIsEmpty, {"result_set_id": result_set_id})
+
+                    if scope_data is not None:
+                        norm_scope_id = str(scope_data["_id"])
+                        rs_scope_id = str(item.get("scope_id") or "").strip()
+                        if rs_scope_id and rs_scope_id != norm_scope_id:
+                            raise ScopeValidationError("所选结果集不属于目标资产组", reason="out_of_scope")
+                        if not rs_scope_id and item.get("items"):
+                            check_risk_cruising_targets_in_scope(item["items"], scope_data)
+                        options["result_set_scope_id"] = norm_scope_id
 
                     options["result_set_id"] = result_set_id
                     options["result_set_len"] = target_len
@@ -737,10 +801,32 @@ class TaskByPolicy(ARLResource):
                         return utils.build_ret(ErrorMsg.Error, {"result_set_id": result_set_id})
 
                 else:
+                    target_list = target2list(target)
+                    if not target_list:
+                        return utils.build_ret(ErrorMsg.TaskTargetIsEmpty, {"target": target})
+                    # 统一拦截 CIDR/IP 区间与黑名单 IP / 禁止域名
+                    validate_risk_cruising_targets_format_and_security(target_list)
+                    if scope_data is not None:
+                        check_risk_cruising_targets_in_scope(target_list, scope_data)
+
                     # 也可以直接打普通的 target
                     task_data_list = submit_risk_cruising(target=target, name=name, options=options)
                     if not task_data_list:
                         return utils.build_ret(ErrorMsg.TaskTargetIsEmpty, {"target": target})
+        except ScopeValidationError as e:
+            err_payload = {"error": str(e)}
+            if getattr(e, "out_of_scope", None):
+                err_payload["out_of_scope"] = e.out_of_scope
+            if e.reason == "invalid":
+                return utils.build_ret(ErrorMsg.NotFoundScopeID, err_payload)
+            if e.reason == "empty":
+                return utils.build_ret(ErrorMsg.TaskTargetIsEmpty, err_payload)
+            if e.reason == "unsupported_target":
+                err_payload["invalid_targets"] = list(getattr(e, "out_of_scope", []) or [])
+                return utils.build_ret({"code": 400, "message": str(e)}, err_payload)
+            return utils.build_ret(ErrorMsg.TaskTargetNotInScope, err_payload)
+        except ValueError as e:
+            return utils.build_ret({"code": 400, "message": str(e)}, {"error": str(e)})
         except Exception as e:
             logger.exception(e)
             return utils.build_ret(ErrorMsg.Error, {"error": str(e)})

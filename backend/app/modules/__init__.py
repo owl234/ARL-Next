@@ -289,10 +289,11 @@ class ScopeValidationError(Exception):
     如实上报，避免把可控的校验失败误报为执行异常。
     """
 
-    def __init__(self, message, reason="invalid"):
+    def __init__(self, message, reason="invalid", out_of_scope=None):
         super().__init__(message)
-        # reason: invalid(资产组不存在或 ID 非法) / out_of_scope(目标越界) / empty(目标为空)
+        # reason: invalid(资产组不存在或 ID 非法) / out_of_scope(目标越界) / empty(目标为空) / unsupported(任务类型不支持)
         self.reason = reason
+        self.out_of_scope = list(out_of_scope) if out_of_scope else []
 
 
 class SchedulerStatus:

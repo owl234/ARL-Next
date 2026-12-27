@@ -188,7 +188,11 @@ class CommonTask(object):
         task = utils.conn_db('task').find_one({"_id": ObjectId(self.task_id)})
         if not task:
             return
-        if task.get("task_tag") == "task" and task.get("type") in ("domain", "ip"):
+        is_guarded_sync = (
+            (task.get("task_tag") == "task" and task.get("type") in ("domain", "ip"))
+            or (task.get("task_tag") == "risk_cruising" and task.get("type") == "risk_cruising")
+        )
+        if is_guarded_sync:
             from app.services.task_scope_sync import sync_task_to_scope
             if push_flag:
                 if not sync_task_to_scope(self.task_id, related_scope_id, push_flag=True):
@@ -204,7 +208,7 @@ class CommonTask(object):
                     "details": details,
                 }
         else:
-            # 添加站点、风险巡航等任务继续使用各自的既有同步行为。
+            # 添加站点、资产组监控等任务继续使用各自的既有同步行为。
             if len(related_scope_id) != 24:
                 if push_flag:
                     self._push_task_result_only()

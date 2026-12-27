@@ -116,21 +116,26 @@ This creates 3 tasks: two domain tasks for `a.example.com` and `example.com`, an
 
 The same rules apply to `POST /api/task/policy/` (with `task_tag` set to `task`), `POST /api/task_schedule/` (with `task_tag` set to `task`), the `domain` field of `POST /api/asset_domain/`, and the MCP tool `create_scan_task`. Risk cruising tasks and the add-site endpoint already accept full URLs and are unchanged. Creating or extending asset group scopes (`/api/asset_scope/`) still accepts only domains or IP ranges.
 
-### Associate New Scan Tasks with Asset Groups
+### Associate New Scan & Policy-Dispatched Tasks with Asset Groups
 
-When creating a reconnaissance task, optionally select an existing asset group. The selector supports name search and pagination. Completed tasks use the existing asset synchronization pipeline; this does not create periodic monitoring or extend the group's configured scope.
+Both direct scan creation (`POST /api/task/`) and policy-based task dispatch (`POST /api/task/policy/`) accept an optional `related_scope_id` to bind a task to a single existing asset group on a per-run basis. Completed tasks use the asset synchronization pipeline; this does not create periodic monitoring or extend the group's configured scope.
 
-`POST /api/task/` accepts an optional JSON field `related_scope_id`, for example:
+Example optional JSON field for `POST /api/task/` and `POST /api/task/policy/`:
 
 ```json
 {"name": "Boundary discovery", "target": "www.example.com", "related_scope_id": "<asset_scope_id>"}
 ```
 
-Before creating any tasks in a batch, the backend checks group existence and verifies that all domain, IP, or CIDR targets belong to its scope. Existing target validation and blacklist checks remain active. Omitting the field preserves ordinary scan behavior. Restarting an associated task retains the group ID, revalidates the current scope, and clears the new task's previous sync outcome.
+- **Scope & Ownership Validation**:
+  - Discovery tasks (`POST /api/task/` and `POST /api/task/policy/` with `task_tag="task"`): Before creating tasks, the backend verifies group existence and checks that all domain, IP, or CIDR targets fall within the group's scope while keeping existing target and blocklist validation. Out-of-scope policy dispatches return `TaskTargetNotInScope` with a structured `data.out_of_scope` list.
+  - Risk cruising tasks (`POST /api/task/policy/` with `task_tag="risk_cruising"`):
+    - Accepts `use_scope_sites: true` (with a valid `related_scope_id`) so the backend atomically packages all `asset_site` entries of that asset group into a result set after policy and group validation (rolling back the created result set on dispatch failure to avoid orphan records). External `result_set_id` dispatches remain supported (`GET` / `POST /api/asset_site/save_result_set/` persists `scope_id`; cross-group result sets are rejected). Task documents record `result_set_scope_id` and `related_scope_name`.
+    - Manual `target` inputs reject CIDR/IP ranges (returning `code: 400` with `data.invalid_targets`, since risk cruising does not expand subnets) as well as blocked IPs and forbidden/blocklisted domains. When `related_scope_id` is set, hosts and single IPs are strictly validated against group scope while matching existing `asset_site` entries by Origin (`scheme://host[:port]`, supporting path URLs) and `asset_ip`, returning `TaskTargetNotInScope` and `data.out_of_scope` on violation.
+  - Restarting an associated task retains the group ID, revalidates the current scope, and clears the new task's previous sync outcome.
 
-The task list distinguishes synchronization after completion, queued synchronization, active synchronization, success, and failure. Failure reasons appear in a tooltip. Scan results and synchronization status are retained independently; selecting a group does not indicate successful synchronization. The group and target scope are checked again before synchronization.
+The task list distinguishes synchronization after completion, queued synchronization, active synchronization, success, and failure (failed badges can be clicked to retry). Scan results and synchronization status are retained independently; selecting a group does not indicate successful synchronization. The group and target scope are checked again before synchronization.
 
-`POST /api/task/sync/` supports finished domain and IP tasks with `task_id` and `scope_id`. Full scope validation still applies. The request records a queued state before dispatch and records dispatch errors. Both automatic and manual synchronization record `synced_scope_id` / `synced_scope_name` along with `sync_summary` (`total_new`, `total_update`, and per-type `new` / `update` breakdowns) on success or `sync_error` on failure, without automatic retries. Partial errors in auxiliary phases preserve discovered assets and record details in `error_msg` and `phase_errors`, while failures in critical discovery phases transition the task to `error`.
+`POST /api/task/sync/` supports finished domain, IP, and risk cruising (`risk_cruising`) tasks with `task_id` and `scope_id`. Full scope and ownership validation still applies (after a cruising `result_set` is consumed during execution, same-group sync verifies `result_set_scope_id` ownership and group existence to avoid false rejections from path URLs or 301 redirects, whereas cross-group manual sync strictly validates produced targets against the destination group). The request records a queued state before dispatch and records dispatch errors. Both automatic and manual synchronization record `synced_scope_id` / `synced_scope_name` along with `sync_summary` (`total_new`, `total_update`, and per-type `new` / `update` breakdowns) on success or `sync_error` on failure, without automatic retries. Partial errors in auxiliary phases preserve discovered assets and record details in `error_msg` and `phase_errors`, while failures in critical discovery phases transition the task to `error`.
 
 Task creation supports scoping by asset group; Nuclei YAML/ZIP import is provided by the PoC management page and is not duplicated here.
 

@@ -199,16 +199,19 @@ class ARLSaveResultSet(HttpStatusResource):
     MAX_SELECTED_IDS = 500
 
     @staticmethod
-    def _persist_asset_site_result_set(items):
+    def _persist_asset_site_result_set(items, scope_id=""):
         cleaned = list(set([utils.url.cut_filename(x) for x in items if x]))
         if len(cleaned) == 0:
             return utils.build_ret(ErrorMsg.QueryResultIsEmpty, {})
 
+        norm_scope_id = str(scope_id or "").strip()
         data = {
             "items": cleaned,
             "type": "asset_site",
             "total": len(cleaned)
         }
+        if norm_scope_id:
+            data["scope_id"] = norm_scope_id
         result = utils.conn_db('result_set').insert_one(data)
 
         ret_data = {
@@ -216,6 +219,8 @@ class ARLSaveResultSet(HttpStatusResource):
             "result_total": len(cleaned),
             "type": "asset_site"
         }
+        if norm_scope_id:
+            ret_data["scope_id"] = norm_scope_id
         return utils.build_ret(ErrorMsg.Success, ret_data)
 
     @auth
@@ -225,12 +230,13 @@ class ARLSaveResultSet(HttpStatusResource):
         按筛选条件保存资产站点到结果集
         """
         args = self.parser.parse_args()
+        scope_id = str(args.get("scope_id") or "").strip()
         try:
             query = self.build_db_query(args)
         except ScopeFilterError as e:
             return {"code": 400, "message": str(e)}, 400
         items = utils.conn_db('asset_site').distinct("site", query)
-        return self._persist_asset_site_result_set(items)
+        return self._persist_asset_site_result_set(items, scope_id=scope_id)
 
     @auth
     @ns.expect(save_asset_site_result_set_fields)
@@ -261,7 +267,7 @@ class ARLSaveResultSet(HttpStatusResource):
             query["scope_id"] = scope_id
 
         items = utils.conn_db('asset_site').distinct("site", query)
-        return self._persist_asset_site_result_set(items)
+        return self._persist_asset_site_result_set(items, scope_id=scope_id)
 
 
 add_asset_site_tag_fields = ns.model('AddAssetSiteTagFields',  {

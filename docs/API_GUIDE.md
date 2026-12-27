@@ -116,21 +116,26 @@ URL 的解析规则：
 
 同样的规则适用于 `POST /api/task/policy/`（`task_tag` 为 `task`）、`POST /api/task_schedule/`（`task_tag` 为 `task`）、`POST /api/asset_domain/` 的 `domain` 字段以及 MCP 工具 `create_scan_task`。风险巡航任务和添加站点接口原本就接受完整 URL，行为不变；资产组范围（`/api/asset_scope/`）的新建和追加仍只接受域名或 IP 段。
 
-### 新建任务关联资产组
+### 新建任务与策略下发关联资产组
 
-新建资产侦查任务时，可选择一个已有资产组，也可保持不关联。资产组选项支持名称搜索和分页加载；选择后，任务完成会通过现有资产同步流程将结果同步到该组，不创建周期监控，也不自动扩展资产组范围。
+新建资产侦查任务（`POST /api/task/`）或通过策略下发任务（`POST /api/task/policy/`）时，均支持可选传入 `related_scope_id` 将任务按次关联至单个已有资产组，也可保持不关联。选择后，任务完成会通过资产同步流程将结果自动同步到该资产组，不创建周期监控，也不自动扩展资产组范围。
 
-`POST /api/task/` 新增可选 JSON 字段 `related_scope_id`，例如：
+`POST /api/task/` 与 `POST /api/task/policy/` 可选 JSON 字段示例：
 
 ```json
 {"name": "边界资产探测", "target": "www.example.com", "related_scope_id": "<asset_scope_id>"}
 ```
 
-后端在批量创建任务之前检查资产组是否存在，以及所有域名、IP 或 CIDR 目标是否属于该组；保留系统原有目标和黑名单校验。不传该字段时沿用原普通扫描行为。重启关联任务时保留组 ID，重新校验当前范围，并清除新任务的旧同步状态。
+- **范围与归属校验**：
+  - 资产侦查任务（`POST /api/task/` 与 `POST /api/task/policy/` 中 `task_tag="task"`）：批量创建前校验资产组存在性及全部域名、IP/CIDR 目标是否落在资产组范围内；保留系统原有目标与黑名单校验。越界时 `POST /api/task/policy/` 返回业务错误码 `TaskTargetNotInScope` 并在 `data.out_of_scope` 返回越界目标清单。
+  - 风险巡航任务（`POST /api/task/policy/` 中 `task_tag="risk_cruising"`）：
+    - 支持传入 `use_scope_sites: true`（需搭配有效 `related_scope_id`）由后端在校验策略与资产组后单请求原子打包该组全部 `asset_site` 生成结果集（派发异常自动回滚清理，避免残留孤儿结果集）；亦继续支持外部传入 `result_set_id`（`GET` / `POST /api/asset_site/save_result_set/` 生成的结果集会持久化 `scope_id`，跨组结果集将被拒绝）。任务文档记录 `result_set_scope_id` 与 `related_scope_name`。
+    - 手工传入 `target` 时，统一拦截 CIDR 网段/IP 区间（返回 `code: 400` 及 `data.invalid_targets`，引导先执行资产侦查或填写具体 URL/单 IP/域名）及黑名单 IP/禁止域名；若绑定 `related_scope_id`，按主机名与单 IP 执行严格范围校验，并按 Origin（`scheme://host[:port]`）兼容该资产组 `asset_site` 已沉淀站点（含带路径 URL）及 `asset_ip`，越界返回 `TaskTargetNotInScope` 与 `data.out_of_scope`。
+  - 重启关联任务时保留组 ID，重新校验当前范围，并清除新任务的旧同步状态。
 
-任务列表的资产组列区分完成后同步、等待同步、同步中、已同步和同步失败；失败原因在提示中展示。扫描结果与同步状态独立保留，选择了资产组不代表已经同步成功。同步前再次检查组是否存在及任务目标范围；组被删除或范围改变时不继续同步。
+任务列表的资产组列区分完成后同步、等待同步、同步中、已同步和同步失败；失败原因在提示中展示（同步失败状态支持点击重试）。扫描结果与同步状态独立保留，选择了资产组不代表已经同步成功。同步前再次检查资产组是否存在及任务目标范围；资产组被删除或范围收缩时不继续同步。
 
-`POST /api/task/sync/` 支持已结束的域名和 IP 任务，参数为 `task_id`、`scope_id`；仍需完整范围校验。同步任务派发前记录等待状态，派发失败记录原因。自动同步和手动同步成功后记录 `synced_scope_id` / `synced_scope_name` 及 `sync_summary`（包含 `total_new` 新增计数、`total_update` 存量更新计数与按资产维度的 `new` / `update` 明细），失败时记录 `sync_error`，不自动重试。对于非核心阶段发生的局部异常，任务仍保留已发现资产并正常进入终态，同时在 `error_msg` 与 `phase_errors` 字段记录分阶段异常明细；核心发现阶段失败则使任务进入 `error` 状态。
+`POST /api/task/sync/` 支持已结束的域名、IP 与风险巡航（`risk_cruising`）任务，参数为 `task_id`、`scope_id`；仍需完整范围与归属校验（结果集在巡航执行期被消费后，同组同步以 `result_set_scope_id` 归属与资产组仍存在为准，避免被带路径漏洞或 301 跳转误拦截；跨组手动同步按任务产出目标严格校验目标资产组边界）。同步任务派发前记录等待状态，派发失败记录原因。自动同步和手动同步成功后记录 `synced_scope_id` / `synced_scope_name` 及 `sync_summary`（包含 `total_new` 新增计数、`total_update` 存量更新计数与按资产维度的 `new` / `update` 明细），失败时记录 `sync_error`，不自动重试。对于非核心阶段发生的局部异常，任务仍保留已发现资产并正常进入终态，同时在 `error_msg` 与 `phase_errors` 字段记录分阶段异常明细；核心发现阶段失败则使任务进入 `error` 状态。
 
 任务创建支持按资产组圈定范围；Nuclei YAML/ZIP 导入由 PoC 管理页提供，此处不再重复实现。
 

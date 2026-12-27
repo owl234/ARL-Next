@@ -1,8 +1,8 @@
-"""普通扫描与手动同步共用的资产组校验和状态反馈。"""
+"""普通扫描、风险巡航与手动同步共用的资产组校验和状态反馈。"""
 from bson import ObjectId
 from app import utils
 from app.modules import ScopeValidationError, TaskSyncStatus
-from app.helpers.scope import validate_task_scope
+from app.helpers.scope import validate_task_doc_scope
 
 
 def sync_task_to_scope(task_id, scope_id, push_flag=False, details_out=None):
@@ -14,7 +14,7 @@ def sync_task_to_scope(task_id, scope_id, push_flag=False, details_out=None):
     if not task:
         return False
     try:
-        scope = validate_task_scope(task.get("target", ""), scope_id)
+        scope = validate_task_doc_scope(task, scope_id)
         scope_id = str(scope["_id"])
         tasks.update_one(query, {"$set": {
             "sync_status": TaskSyncStatus.RUNNING, "sync_scope_id": scope_id,

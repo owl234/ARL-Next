@@ -118,10 +118,18 @@ class ScopeFixture(unittest.TestCase):
         self.ScopeValidationError = constants['ScopeValidationError']
         task_env = modules['app.helpers.task'].__dict__
         task_env.update(constants, utils=self.utils, bson=bson, re=re, logger=self.logger)
-        load_nodes('app/helpers/task.py', task_env, ['target2list', 'URL_TARGET_SCHEMES', 'url_target_to_host', 'get_ip_domain_list', 'build_task_data', 'submit_task', 'submit_task_task', 'get_task_data', 'restart_task'])
+        load_nodes('app/helpers/task.py', task_env, ['target2list', 'URL_TARGET_SCHEMES', 'url_target_to_host', 'get_ip_domain_list', 'build_task_data', 'submit_task', 'submit_task_task', 'submit_risk_cruising', 'get_task_data', 'restart_task'])
         scope_env = modules['app.helpers.scope'].__dict__
         scope_env.update(constants, bson=bson, utils=self.utils, ip_in_scope=ip_env['ip_in_scope'], is_in_scopes=domain_env['is_in_scopes'])
-        load_nodes('app/helpers/scope.py', scope_env, ['check_target_in_scope', 'validate_task_scope', 'get_scope_by_scope_id', 'update_scope_domain_status'])
+        load_nodes('app/helpers/scope.py', scope_env, [
+            '_extract_scope_arrays', 'check_target_in_scope', '_is_ip_range_or_cidr',
+            '_extract_risk_origin_and_host',
+            'validate_risk_cruising_targets_format_and_security',
+            '_is_risk_target_in_scope_arrays', 'check_risk_cruising_targets_in_scope',
+            'validate_risk_cruising_scope', 'validate_task_scope',
+            '_collect_risk_task_produced_targets', 'validate_task_doc_scope',
+            'get_scope_by_scope_id', 'update_scope_domain_status'
+        ])
         helpers = modules['app.helpers']
         helpers.get_ip_domain_list = task_env['get_ip_domain_list']
         helpers.update_scope_domain_status = scope_env['update_scope_domain_status']
@@ -130,7 +138,7 @@ class ScopeFixture(unittest.TestCase):
         load_nodes('app/services/syncAsset.py', sync_env, ['SyncAsset', 'sync_asset'])
         modules['app.services'].sync_asset = sync_env['sync_asset']
         guarded_env = modules['app.services.task_scope_sync'].__dict__
-        guarded_env.update(constants, ObjectId=ObjectId, utils=self.utils, validate_task_scope=scope_env['validate_task_scope'])
+        guarded_env.update(constants, ObjectId=ObjectId, utils=self.utils, validate_task_doc_scope=scope_env['validate_task_doc_scope'])
         load_nodes('app/services/task_scope_sync.py', guarded_env, ['sync_task_to_scope'])
         common_env = dict(utils=self.utils, services=modules['app.services'], ObjectId=ObjectId, logger=self.logger, contextmanager=contextmanager)
         load_nodes('app/services/commonTask.py', common_env, ['CommonTask'])
@@ -322,8 +330,8 @@ class ScopeSyncTests(ScopeFixture):
         self.assertEqual(self.stored(item)['synced_scope_id'], str(self.scope_id))
         self.assertEqual(len(self.pushes), 1)
 
-    def test_asset_site_monitor_and_risk_tasks_keep_existing_sync_hooks(self):
-        for task_type, tag, target in [('asset_site_add', 'task', ['https://www.example.com']), ('domain', 'monitor', 'www.example.com'), ('risk_cruising', 'risk_cruising', '巡航结果')]:
+    def test_asset_site_and_monitor_keep_existing_sync_hooks_while_risk_uses_guarded_sync(self):
+        for task_type, tag, target in [('asset_site_add', 'task', ['https://www.example.com']), ('domain', 'monitor', 'www.example.com')]:
             identifier = self.db.task.insert_one({'type': task_type, 'task_tag': tag, 'target': target}).inserted_id
             common = self.common_cls(str(identifier))
             common.options = {'related_scope_id': str(self.scope_id)}
@@ -331,6 +339,19 @@ class ScopeSyncTests(ScopeFixture):
                 common.sync_asset()
                 legacy.assert_called_once_with(task_id=str(identifier), scope_id=str(self.scope_id), push_flag=True)
                 guarded.assert_not_called()
+
+        risk_id = self.db.task.insert_one({
+            'type': 'risk_cruising',
+            'task_tag': 'risk_cruising',
+            'target': '目标：1， PoC：1',
+            'cruising_target': ['https://www.example.com']
+        }).inserted_id
+        common = self.common_cls(str(risk_id))
+        common.options = {'related_scope_id': str(self.scope_id)}
+        with patch.object(sys.modules['app.services'], 'sync_asset') as legacy, patch.object(sys.modules['app.services.task_scope_sync'], 'sync_task_to_scope', return_value=True) as guarded:
+            common.sync_asset()
+            guarded.assert_called_once_with(str(risk_id), str(self.scope_id), push_flag=True)
+            legacy.assert_not_called()
 
     def test_unassociated_common_completion_only_pushes_original_results(self):
         item = self.create(linked=False)[0]
