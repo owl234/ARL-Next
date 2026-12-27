@@ -45,17 +45,28 @@ class MassDNS:
         [第一性原理：大数据的磁盘中转]
         不要试图把几十万的字典通过管道传给 C 程序，那会非常吃内存且容易截断。
         最稳妥的办法是写进 /tmp 目录下的临时文件，让工具自己去读文件。
+        在落盘发包前按批次快照执行 blackdomain/blackhexie/FORBIDDEN_DOMAINS 过滤，
+        确保命中黑名单的生成域名不会进入 massdns 查询阶段。
         """
+        from app.utils.domain import build_domain_block_checker
+        is_blocked = build_domain_block_checker()
         cnt = 0
+        skipped = 0
         with open(self.domain_gen_output_path, "w") as f:
             for domain in self.domains:
                 domain = domain.strip()
                 if not domain:
                     continue
+                if is_blocked(domain):
+                    skipped += 1
+                    continue
                 f.write(domain + "\n")
                 cnt += 1
 
+        if skipped > 0:
+            logger.info("MassDNS filtered {} blacklisted/forbidden domains".format(skipped))
         logger.info("MassDNS dict {}".format(cnt))
+        return cnt
 
     def mass_dns(self):
         """
@@ -132,7 +143,11 @@ class MassDNS:
 
     def run(self):
         """经典的 准备 -> 执行 -> 回收 三段式流水线"""
-        self.domain_write()
+        cnt = self.domain_write()
+        if cnt == 0:
+            logger.info("MassDNS skip execution: 0 domains remaining after blacklist filtering")
+            self._delete_file()
+            return []
         self.mass_dns()
         output = self.parse_mass_dns_output()
         return output

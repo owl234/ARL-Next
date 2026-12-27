@@ -40,8 +40,9 @@ from .conn import http_req, conn_db
 from .http import get_title, get_headers
 from .simhash_helper import compute_body_simhash, compute_full_body_simhash, SIMHASH_LEGACY_MAX_CHARS
 from .domain import (
-    check_domain_black, is_valid_domain, is_in_scope, is_in_scopes, 
-    is_valid_fuzz_domain, is_forbidden_domain,
+    check_domain_black, is_valid_domain, is_in_scope, is_in_scopes,
+    is_valid_fuzz_domain, is_forbidden_domain, extract_fuzz_parent_domain,
+    build_domain_block_checker,
     extract_dynamic_ip_from_domain, is_private_or_reserved_ip, is_dynamic_ip_edge_domain
 )
 from .blacklist import (

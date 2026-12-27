@@ -71,16 +71,37 @@ def check_domain_black(domain):
 
 
 def is_forbidden_domain(domain):
+    if not domain or not isinstance(domain, str):
+        return False
+
+    norm_domain = domain.strip().lower()
+    if not norm_domain:
+        return False
+    if "://" in norm_domain:
+        norm_domain = norm_domain.split("://", 1)[1]
+    for sep in ("/", "?", "#"):
+        if sep in norm_domain:
+            norm_domain = norm_domain.split(sep, 1)[0]
+    if "@" in norm_domain:
+        norm_domain = norm_domain.rsplit("@", 1)[1]
+    if ":" in norm_domain and not norm_domain.startswith("["):
+        host_part, port_part = norm_domain.rsplit(":", 1)
+        if port_part.isdigit():
+            norm_domain = host_part
+    norm_domain = norm_domain.strip().rstrip(".")
+    if not norm_domain:
+        return False
+
     from app.utils.security_policy import get_security_policy
     _, forbidden_domains = get_security_policy()
-    
+
     for f_domain in forbidden_domains:
-        if not f_domain:
+        if not f_domain or not isinstance(f_domain, str):
             continue
-            
-        if domain.endswith("." + f_domain):
-            return True
-        if domain == f_domain:
+        norm_forbidden = f_domain.strip().lower().rstrip(".")
+        if not norm_forbidden:
+            continue
+        if norm_domain == norm_forbidden or norm_domain.endswith("." + norm_forbidden):
             return True
 
     return False
@@ -88,16 +109,33 @@ def is_forbidden_domain(domain):
 
 def is_valid_domain(domain):
     from app.utils import domain_parsed
-    if "." not in domain:
+    if not domain or not isinstance(domain, str):
         return False
 
-    invalid_chars = "!@#$%&*():_\\"
-    for c in invalid_chars:
-        if c in domain:
+    if any(ch.isspace() for ch in domain):
+        return False
+
+    if "." not in domain or domain.startswith(".") or domain.endswith(".") or ".." in domain:
+        return False
+
+    if len(domain) > 253:
+        return False
+
+    try:
+        ascii_domain = domain.encode("idna").decode("ascii") if not domain.isascii() else domain
+    except UnicodeError:
+        return False
+
+    if len(ascii_domain) > 253:
+        return False
+
+    label_re = re.compile(r"^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$")
+    for label in ascii_domain.split("."):
+        if not label_re.match(label):
             return False
 
     # 不允许下发特殊二级域名
-    if domain in ["com.cn", "gov.cn", "edu.cn"]:
+    if ascii_domain.lower() in ["com.cn", "gov.cn", "edu.cn"]:
         return False
 
     if domain_parsed(domain):
@@ -108,11 +146,17 @@ def is_valid_domain(domain):
 
 def is_valid_fuzz_domain(domain):
     from app.utils import domain_parsed
+    if not domain or not isinstance(domain, str):
+        return False
+
     if "{fuzz}" not in domain:
         return False
 
-    domain = domain.replace("{fuzz}", "12fuzz12")
-    parsed = domain_parsed(domain)
+    candidate = domain.replace("{fuzz}", "12fuzz12")
+    if not is_valid_domain(candidate):
+        return False
+
+    parsed = domain_parsed(candidate)
     if not parsed:
         return False
 
@@ -120,6 +164,115 @@ def is_valid_fuzz_domain(domain):
         return False
 
     return True
+
+
+def extract_fuzz_parent_domain(domain):
+    """提取合法 fuzz 域名中位于最后一个 {fuzz} 标签之后的静态父域后缀。"""
+    if not domain or not isinstance(domain, str) or "{fuzz}" not in domain:
+        return ""
+
+    norm = domain.strip().lower().rstrip(".")
+    labels = norm.split(".")
+    fuzz_indices = [idx for idx, label in enumerate(labels) if "{fuzz}" in label]
+    if not fuzz_indices:
+        return ""
+
+    parent_labels = labels[fuzz_indices[-1] + 1:]
+    return ".".join(parent_labels)
+
+
+_ORIG_CHECK_DOMAIN_BLACK = check_domain_black
+_ORIG_IS_FORBIDDEN_DOMAIN = is_forbidden_domain
+
+
+def build_domain_block_checker():
+    """
+    构建批量域名黑名单/禁止域判定器：
+    按批次快照热重载规则与安全策略，避免 MassDNS/AltDNS 大字典写盘时逐条触发
+    文件 stat 与策略版本校验；若调用方在测试中 patch 了底层校验函数则自动回退动态调用。
+    """
+    from app import utils as app_utils
+    from app.utils import blacklist as bl
+    from app.utils.security_policy import get_security_policy
+
+    check_black_fn = (
+        check_domain_black
+        if check_domain_black is not _ORIG_CHECK_DOMAIN_BLACK
+        else getattr(app_utils, "check_domain_black", check_domain_black)
+    )
+    forbid_fn = (
+        is_forbidden_domain
+        if is_forbidden_domain is not _ORIG_IS_FORBIDDEN_DOMAIN
+        else getattr(app_utils, "is_forbidden_domain", is_forbidden_domain)
+    )
+    if check_black_fn is not _ORIG_CHECK_DOMAIN_BLACK or forbid_fn is not _ORIG_IS_FORBIDDEN_DOMAIN:
+        return lambda d: bool(check_black_fn(d) or forbid_fn(d))
+
+    try:
+        _, raw_forbidden = get_security_policy()
+    except Exception:
+        raw_forbidden = getattr(Config, "FORBIDDEN_DOMAINS", []) or []
+
+    forbidden_domains = tuple(
+        f.strip().lower().rstrip(".")
+        for f in (raw_forbidden or [])
+        if isinstance(f, str) and f.strip().rstrip(".")
+    )
+
+    if blackdomain_list is None:
+        domain_rules = bl.get_black_domain_rules()
+    else:
+        parsed_rules = []
+        for raw_line in blackdomain_list:
+            rule, _ = bl.parse_domain_blacklist_rule(raw_line)
+            if rule is not None:
+                parsed_rules.append(rule)
+        domain_rules = tuple(parsed_rules)
+
+    if blackhexie_list is None:
+        raw_hexie = bl.get_black_hexie_rules()
+        hexie_rules = tuple(r.lower() for r in raw_hexie if r)
+    else:
+        hexie_rules = tuple(
+            str(item).strip().lstrip("\ufeff").lower()
+            for item in blackhexie_list
+            if str(item).strip().lstrip("\ufeff") and not str(item).strip().lstrip("\ufeff").startswith("#")
+        )
+
+    if not forbidden_domains and not domain_rules and not hexie_rules:
+        return lambda _d: False
+
+    match_domain_rule = bl._match_domain_rule
+
+    def _is_blocked(domain):
+        if not domain or not isinstance(domain, str):
+            return False
+        norm = domain.strip().lower().rstrip(".")
+        if not norm:
+            return False
+
+        for f_dom in forbidden_domains:
+            if norm == f_dom or norm.endswith("." + f_dom):
+                return True
+
+        for rule in domain_rules:
+            if match_domain_rule(rule, norm):
+                return True
+
+        if hexie_rules and any(h in norm for h in hexie_rules):
+            try:
+                _, _, subdomain = tld.parse_tld(norm, fix_protocol=True, fail_silently=True)
+                if subdomain:
+                    sub_lower = subdomain.lower()
+                    for h in hexie_rules:
+                        if h in sub_lower:
+                            return True
+            except Exception:
+                return False
+
+        return False
+
+    return _is_blocked
 
 
 def is_in_scope(src_domain, target_domain):

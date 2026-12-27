@@ -64,7 +64,7 @@ class DomainBrute(object):
             if len(current_domain) - len(self.base_domain) >= Config.DOMAIN_MAX_LEN:
                 continue
 
-            if utils.check_domain_black(current_domain):
+            if utils.check_domain_black(current_domain) or utils.is_forbidden_domain(current_domain):
                 continue
 
             if current_domain not in domains:
@@ -79,7 +79,7 @@ class DomainBrute(object):
                 if not utils.domain_parsed(current_record_domain):
                     continue
 
-                if utils.check_domain_black(current_record_domain):
+                if utils.check_domain_black(current_record_domain) or utils.is_forbidden_domain(current_record_domain):
                     continue
                 if current_record_domain not in domain_cname_record:
                     domain_cname_record.append(current_record_domain)
@@ -395,7 +395,7 @@ class AltDNS(object):
             if not item.domain.endswith("." + self.base_domain):
                 continue
 
-            if utils.check_domain_black("a." + item.domain):
+            if utils.check_domain_black("a." + item.domain) or utils.is_forbidden_domain("a." + item.domain):
                 continue
 
             self.domains.append(item.domain)
@@ -623,8 +623,20 @@ class DomainTask(CommonTask):
     def not_found_domain_ips(self):
         # ** 用来判断是否是泛解析域名，采用双随机探测交叉验证，防止单次调度或CDN随机节点误判
         if self._not_found_domain_ips is None:
-            fake_domain_1 = "at" + utils.random_choices(6) + "." + self.base_domain
-            fake_domain_2 = "at" + utils.random_choices(6) + "." + self.base_domain
+            if "{fuzz}" in self.base_domain:
+                fake_domain_1 = self.base_domain.replace("{fuzz}", "at" + utils.random_choices(6))
+                fake_domain_2 = self.base_domain.replace("{fuzz}", "at" + utils.random_choices(6))
+            else:
+                fake_domain_1 = "at" + utils.random_choices(6) + "." + self.base_domain
+                fake_domain_2 = "at" + utils.random_choices(6) + "." + self.base_domain
+
+            if (utils.check_domain_black(fake_domain_1)
+                    or utils.is_forbidden_domain(fake_domain_1)
+                    or utils.check_domain_black(fake_domain_2)
+                    or utils.is_forbidden_domain(fake_domain_2)):
+                self._not_found_domain_ips = []
+                return self._not_found_domain_ips
+
             ips1 = utils.get_ip(fake_domain_1, log_flag=False)
             ips2 = utils.get_ip(fake_domain_2, log_flag=False)
 
@@ -723,7 +735,7 @@ class DomainTask(CommonTask):
                 continue
             domains_set.add(domain)
 
-            if utils.check_domain_black(domain):
+            if utils.check_domain_black(domain) or utils.is_forbidden_domain(domain):
                 continue
 
             if utils.is_cdn_cname_routing_subdomain(domain, base_domain=self.base_domain):
@@ -986,10 +998,13 @@ class DomainTask(CommonTask):
                 self.domain_brute()
         else:
             # 未开启域名爆破时仅解析任务目标本身，来源须标记为 target，避免误标为 domain_brute
-            domain_info = self.build_single_domain_info(self.base_domain)
-            if domain_info:
-                self.domain_info_list.append(domain_info)
-                self.save_domain_info_list([domain_info], source=CollectSource.TARGET)
+            if ("{fuzz}" not in self.base_domain
+                    and not utils.check_domain_black(self.base_domain)
+                    and not utils.is_forbidden_domain(self.base_domain)):
+                domain_info = self.build_single_domain_info(self.base_domain)
+                if domain_info:
+                    self.domain_info_list.append(domain_info)
+                    self.save_domain_info_list([domain_info], source=CollectSource.TARGET)
 
         if "{fuzz}" in self.base_domain:
             return
@@ -1046,13 +1061,17 @@ class DomainTask(CommonTask):
         logger.info("start recursive_domain_brute on {} sub-targets for {}".format(len(target_subs), self.base_domain))
         recursive_discovered = []
         for sub_target in list(target_subs)[:10]:  # 限制最多同时对前 10 个高价值子域执行递归，保障极速性能
+            if utils.check_domain_black(sub_target) or utils.is_forbidden_domain(sub_target):
+                continue
             r1 = "rf" + utils.random_choices(6) + "." + sub_target
             r2 = "rf" + utils.random_choices(6) + "." + sub_target
-            ips1 = set(utils.get_ip(r1, log_flag=False) or [])
-            ips2 = set(utils.get_ip(r2, log_flag=False) or [])
             wildcard_ips = []
-            if ips1 and ips2 and ips1 == ips2:
-                wildcard_ips = list(ips1)
+            if not (utils.check_domain_black(r1) or utils.is_forbidden_domain(r1)
+                    or utils.check_domain_black(r2) or utils.is_forbidden_domain(r2)):
+                ips1 = set(utils.get_ip(r1, log_flag=False) or [])
+                ips2 = set(utils.get_ip(r2, log_flag=False) or [])
+                if ips1 and ips2 and ips1 == ips2:
+                    wildcard_ips = list(ips1)
 
             out = services.mass_dns(sub_target, RECURSIVE_TOP_DICT, wildcard_ips)
             for x in out:

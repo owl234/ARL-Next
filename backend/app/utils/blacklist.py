@@ -543,6 +543,16 @@ def is_black_asset_site(site: str) -> bool:
     return match_black_asset_site(site) is not None
 
 
+def get_black_domain_rules():
+    """获取当前热重载缓存的 blackdomain.txt 编译规则元组。"""
+    return _rule_cache.get_rules(Config.black_domain_path, parse_domain_blacklist_rule)
+
+
+def get_black_hexie_rules():
+    """获取当前热重载缓存的 blackhexie.txt 敏感词规则元组。"""
+    return _rule_cache.get_rules(Config.black_hexie_path, parse_hexie_blacklist_rule)
+
+
 def match_black_domain(domain: str, rules_override: Optional[List[str]] = None) -> Optional[str]:
     """
     检测域名是否命中 blackdomain.txt 规则。
@@ -559,7 +569,7 @@ def match_black_domain(domain: str, rules_override: Optional[List[str]] = None) 
             if rule is not None:
                 rules.append(rule)
     else:
-        rules = _rule_cache.get_rules(Config.black_domain_path, parse_domain_blacklist_rule)
+        rules = get_black_domain_rules()
 
     for rule in rules:
         if _match_domain_rule(rule, norm_domain):
@@ -583,7 +593,7 @@ def match_black_hexie(domain: str, rules_override: Optional[List[str]] = None) -
             if rule is not None:
                 rules.append(rule)
     else:
-        rules = _rule_cache.get_rules(Config.black_hexie_path, parse_hexie_blacklist_rule)
+        rules = get_black_hexie_rules()
 
     if not rules:
         return None

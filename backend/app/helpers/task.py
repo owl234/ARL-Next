@@ -117,8 +117,17 @@ def get_ip_domain_list(target):
             domain_list.add(item)
 
         # 【安检通道 D：模糊匹配域名】
-        # 比如 *.baidu.com 这种带星号的泛域名
+        # 如 {fuzz}.example.com、a-{fuzz}.example.com 等带 {fuzz} 占位符的域名模板
         elif utils.is_valid_fuzz_domain(item):
+            parent_domain = utils.extract_fuzz_parent_domain(item)
+            probe_a = item.replace("{fuzz}", "k7v9x2q4")
+            probe_b = item.replace("{fuzz}", "m3p8w5z1n6")
+            if ((parent_domain and utils.domain.is_forbidden_domain(parent_domain))
+                    or utils.domain.is_forbidden_domain(probe_a)):
+                raise Exception("{} 包含在禁止域名内".format(item))
+            if ((parent_domain and utils.check_domain_black(parent_domain))
+                    or (utils.check_domain_black(probe_a) and utils.check_domain_black(probe_b))):
+                raise Exception("{} 包含在系统黑名单中".format(item))
             domain_list.add(item)
 
         # 【全都不符合】
@@ -441,6 +450,12 @@ def restart_task(task_id):
 
     if is_scope_task:
         return _restart_scope_task(task_data, task_type, task_tag, options, scope_id)
+
+    # 常规资产侦查任务重启前复核目标合法性与当前黑名单/禁止域策略（防止热更新黑名单后经历史任务重启绕过）
+    if task_type in (TaskType.DOMAIN, TaskType.IP):
+        ip_list, domain_list = get_ip_domain_list(task_data.get("target", ""))
+        if not ip_list and not domain_list:
+            raise Exception("任务目标为空，无法重新下发")
 
     # 常规资产侦查任务，走标准发车逻辑
     submit_task(task_data)

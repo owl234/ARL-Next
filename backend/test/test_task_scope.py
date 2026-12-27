@@ -95,15 +95,19 @@ class ScopeFixture(unittest.TestCase):
         ip_spec.loader.exec_module(ipy)
         domain_env = dict(__name__='app.utils.domain', __package__='app.utils', re=re, tld=tld, blackdomain_list=['blocked.example.com'], blackhexie_list=[])
         ip_env = dict(__name__='app.utils.ip', __package__='app.utils', re=re, IP=ipy.IP)
-        load_nodes('app/utils/domain.py', domain_env, ['is_valid_domain', 'is_valid_fuzz_domain', 'is_in_scope', 'is_in_scopes', 'check_domain_black', 'is_forbidden_domain'])
+        load_nodes('app/utils/domain.py', domain_env, [
+            'is_valid_domain', 'is_valid_fuzz_domain', 'extract_fuzz_parent_domain',
+            'is_in_scope', 'is_in_scopes', 'check_domain_black', 'is_forbidden_domain'
+        ])
         load_nodes('app/utils/ip.py', ip_env, ['is_vaild_ip_target', 'ip_in_scope', 'not_in_black_ips'])
         parse_env = dict(get_tld=tld.get_tld)
         load_nodes('app/utils/__init__.py', parse_env, ['domain_parsed', 'get_fld'])
         self.utils.domain_parsed = parse_env['domain_parsed']
         self.utils.get_fld = parse_env['get_fld']
         self.utils.domain = types.SimpleNamespace(is_forbidden_domain=domain_env['is_forbidden_domain'])
-        for name in ['is_valid_domain', 'is_valid_fuzz_domain', 'is_in_scopes', 'check_domain_black']:
+        for name in ['is_valid_domain', 'is_valid_fuzz_domain', 'extract_fuzz_parent_domain', 'is_in_scopes', 'check_domain_black']:
             setattr(self.utils, name, domain_env[name])
+        self.domain_env = domain_env
         self.utils.is_vaild_ip_target = ip_env['is_vaild_ip_target']
         self.utils.not_in_black_ips = ip_env['not_in_black_ips']
         constants = modules['app.modules'].__dict__
@@ -220,10 +224,28 @@ class ScopeSubmissionTests(ScopeFixture):
         self.validate('www.example.com', str(identifier))
 
     def test_blacklist_remains_effective(self):
-        for target in ('blocked.example.com', '198.51.100.1', 'a.gov.cn'):
-            with self.assertRaises(Exception):
+        for target in (
+            'blocked.example.com',
+            '{fuzz}.blocked.example.com',
+            'a-{fuzz}.blocked.example.com',
+            '_{fuzz}.blocked.example.com',
+            '198.51.100.1',
+            'a.gov.cn',
+            'a.gov.cn.',
+            'gov.cn.',
+            '{fuzz}.sub.gov.cn.',
+        ):
+            with self.subTest(target=target), self.assertRaises(Exception):
                 self.create(target)
         self.assertEqual(self.queue.calls, [])
+
+    def test_restart_revalidates_newly_blacklisted_target_before_dispatch(self):
+        item = self.create('www.example.com')[0]
+        self.domain_env['blackdomain_list'].append('example.com')
+        with self.assertRaises(Exception):
+            self.restart(item['task_id'])
+        self.assertEqual(self.db.task.count_documents({}), 1)
+        self.assertEqual(len(self.queue.calls), 1)
 
     def test_empty_target_and_uppercase_id_handling(self):
         with self.assertRaises(self.ScopeValidationError) as ctx:
