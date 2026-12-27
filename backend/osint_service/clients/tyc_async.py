@@ -6,6 +6,7 @@ import inspect
 import json
 import logging
 import math
+import re
 import time
 from urllib.parse import urljoin
 
@@ -41,6 +42,11 @@ class AsyncTycException(Exception):
 
 class TycAuthRequiredError(AsyncTycException):
     """天眼查 Token 失效或命中强制登录拦截（不可通过短暂等待自愈）。"""
+    pass
+
+
+class TycAllExitsBlockedError(AsyncTycException):
+    """天眼查所有可用出口（直连 + 代理）均处于封禁/冷却状态。"""
     pass
 
 
@@ -93,16 +99,18 @@ class AsyncTycClient:
         self._progress_cb = None
         self._should_stop_cb = None
         self._issue_cb = None
+        self._on_all_exits_blocked_cb = None
         self._fetch_issues = []
 
     def inspect_token_status(self):
         return inspect_tyc_token(self.token)
 
-    def attach_task_hooks(self, *, progress_cb=None, should_stop_cb=None, issue_cb=None):
-        """挂载 TYC 分页进度日志、协同终止与异常截断回调"""
+    def attach_task_hooks(self, *, progress_cb=None, should_stop_cb=None, issue_cb=None, on_all_exits_blocked_cb=None):
+        """挂载 TYC 分页进度日志、协同终止、全出口封禁挂起探活与异常截断回调"""
         self._progress_cb = progress_cb
         self._should_stop_cb = should_stop_cb
         self._issue_cb = issue_cb
+        self._on_all_exits_blocked_cb = on_all_exits_blocked_cb
 
     def consume_fetch_issues(self):
         issues = list(self._fetch_issues)
@@ -160,11 +168,10 @@ class AsyncTycClient:
             cands = self.proxy_router.get_candidates()
             if cands:
                 return cands
-            # 若天眼查出口全部短期标记冷却，兜底保留允许出口让调用方做最后一次尝试并吐出明确提示；
-            # 但当策略为 fixed_proxy 且无任何启用代理节点时，严禁回退主服务器直连
+            # 区分“策略下根本无启用节点 (fixed_proxy Fail-Closed)”与“允许出口全部处于冷却”
             allowed = self.proxy_router._all_allowed_exits()
-            if allowed:
-                return allowed
+            if not allowed:
+                return None
             return []
         if self.proxy:
             ip = extract_proxy_ip(self.proxy) or mask_proxy_url_secret(self.proxy)
@@ -177,7 +184,29 @@ class AsyncTycClient:
             )]
         return [ExitCandidate(exit_id=DIRECT_EXIT_ID, name="主服务器直连", proxy_url=None, ip="")]
 
+    async def _invoke_all_exits_blocked(self, stage_label, reason):
+        if self._on_all_exits_blocked_cb is None:
+            return False
+        res = self._on_all_exits_blocked_cb(stage_label, reason)
+        if inspect.isawaitable(res):
+            return bool(await res)
+        return bool(res)
+
     async def _request(self, method, path, json_data=None, params=None, max_retries=3):
+        import random
+        while True:
+            if await self._check_should_stop():
+                raise TycAllExitsBlockedError("任务已手动停止")
+            try:
+                return await self._request_once(method, path, json_data=json_data, params=params, max_retries=max_retries)
+            except TycAllExitsBlockedError as blocked_err:
+                if self._on_all_exits_blocked_cb is not None:
+                    recovered = await self._invoke_all_exits_blocked(f"天眼查接口 {path}", str(blocked_err))
+                    if recovered:
+                        continue
+                raise
+
+    async def _request_once(self, method, path, json_data=None, params=None, max_retries=3):
         import random
         await asyncio.sleep(random.uniform(5, 10))
         if not self.gid or not self.token:
@@ -185,8 +214,10 @@ class AsyncTycClient:
 
         url = urljoin(self.base_url, path)
         candidates = self._get_candidates()
-        if not candidates:
+        if candidates is None:
             raise AsyncTycException("OSINT 固定代理节点均已禁用或不可用，已阻止直连请求以保护服务器出口 IP。")
+        if not candidates:
+            raise TycAllExitsBlockedError("天眼查所有可用出口（直连与代理）均处于封禁/冷却状态。")
 
         for cand_idx, cand in enumerate(candidates):
             has_next_cand = cand_idx + 1 < len(candidates)
@@ -210,27 +241,35 @@ class AsyncTycClient:
                             if attempt < max_retries - 1:
                                 await asyncio.sleep(5 * (attempt + 1))
                                 continue
-                            if has_next_cand and self.proxy_router:
+                            if self.proxy_router:
                                 self.proxy_router.mark_exit_blocked(cand.exit_id, reason="天眼查 API 请求超时", ip=cand.ip, cooldown_sec=60)
                                 await self.proxy_router.persist_runtime_status()
-                                await self.proxy_router.emit_syslog(
-                                    "warning", "天眼查出口切换",
-                                    f"出口 [{cand.name}] 请求天眼查超时，已隔离 60s 并切换至 [{next_cand.name}] 重试"
-                                )
+                            if has_next_cand:
+                                if self.proxy_router:
+                                    await self.proxy_router.emit_syslog(
+                                        "warning", "天眼查出口切换",
+                                        f"出口 [{cand.name}] 请求天眼查超时，已隔离 60s 并切换至 [{next_cand.name}] 重试"
+                                    )
                                 break
+                            if self._on_all_exits_blocked_cb is not None:
+                                raise TycAllExitsBlockedError("天眼查所有出口均请求超时")
                             raise AsyncTycException("天眼查 API 请求超时")
                         except Exception as e:
                             if attempt < max_retries - 1:
                                 await asyncio.sleep(5 * (attempt + 1))
                                 continue
-                            if has_next_cand and self.proxy_router:
+                            if self.proxy_router:
                                 self.proxy_router.mark_exit_blocked(cand.exit_id, reason=f"天眼查连接异常 ({type(e).__name__})", ip=cand.ip, cooldown_sec=60)
                                 await self.proxy_router.persist_runtime_status()
-                                await self.proxy_router.emit_syslog(
-                                    "warning", "天眼查出口切换",
-                                    f"出口 [{cand.name}] 连接天眼查异常 ({type(e).__name__})，已切换至 [{next_cand.name}] 重试"
-                                )
+                            if has_next_cand:
+                                if self.proxy_router:
+                                    await self.proxy_router.emit_syslog(
+                                        "warning", "天眼查出口切换",
+                                        f"出口 [{cand.name}] 连接天眼查异常 ({type(e).__name__})，已切换至 [{next_cand.name}] 重试"
+                                    )
                                 break
+                            if self._on_all_exits_blocked_cb is not None:
+                                raise TycAllExitsBlockedError(f"天眼查所有出口均网络异常: {e}")
                             raise AsyncTycException(f"网络异常: {e}")
 
                         body_text = text or ""
@@ -252,10 +291,13 @@ class AsyncTycClient:
                                         f"出口 [{cand.name}] 触发天眼查地域围栏 (419 bannedLocation)，已切换至 [{next_cand.name}] 重试"
                                     )
                                 break
-                            raise AsyncTycException(
+                            msg = (
                                 "当前服务器出口 IP 非中国大陆地区，已被天眼查地域围栏拦截 (bannedLocation)，"
                                 "请在「系统设置 -> 代理与出口策略」中配置中国大陆境内代理。"
                             )
+                            if self._on_all_exits_blocked_cb is not None:
+                                raise TycAllExitsBlockedError(msg)
+                            raise AsyncTycException(msg)
                         elif status in [403, 429]:
                             if self.proxy_router:
                                 self.proxy_router.mark_exit_blocked(
@@ -272,6 +314,8 @@ class AsyncTycClient:
                                         f"出口 [{cand.name}] 触发天眼查限流 (HTTP {status})，已隔离并切换至 [{next_cand.name}] 重试"
                                     )
                                 break
+                            if self._on_all_exits_blocked_cb is not None:
+                                raise TycAllExitsBlockedError(f"触发天眼查风控拦截或限流 (HTTP {status})")
                             if attempt < max_retries - 1:
                                 logger.warning(f"触发限流(HTTP {status})，挂起 {15 * (attempt + 1)} 秒后重试 (Attempt {attempt+1}/{max_retries})...")
                                 await asyncio.sleep(15 * (attempt + 1))
@@ -304,10 +348,13 @@ class AsyncTycClient:
                                         f"出口 [{cand.name}] 触发天眼查地域围栏 (bannedLocation)，已切换至 [{next_cand.name}] 重试"
                                     )
                                 break
-                            raise AsyncTycException(
+                            msg = (
                                 "当前服务器出口 IP 非中国大陆地区，已被天眼查地域围栏拦截 (bannedLocation)，"
                                 "请在「系统设置 -> 代理与出口策略」中配置中国大陆境内代理。"
                             )
+                            if self._on_all_exits_blocked_cb is not None:
+                                raise TycAllExitsBlockedError(msg)
+                            raise AsyncTycException(msg)
 
                         # 1. 过滤正常的无数据场景
                         if "无数据" in message or "未找到" in message or "为空" in message:
@@ -335,6 +382,8 @@ class AsyncTycClient:
                                             f"出口 [{cand.name}] 触发天眼查风控 ({message})，已隔离并切换至 [{next_cand.name}] 重试"
                                         )
                                     break
+                                if self._on_all_exits_blocked_cb is not None:
+                                    raise TycAllExitsBlockedError(f"触发天眼查风控拦截: {message}")
                                 if attempt < max_retries - 1:
                                     logger.warning(f"触发风控 ({message})，挂起 {15 * (attempt + 1)} 秒后重试 (Attempt {attempt+1}/{max_retries})...")
                                     await asyncio.sleep(15 * (attempt + 1))
@@ -356,7 +405,7 @@ class AsyncTycClient:
             finally:
                 await connector.close()
 
-        raise AsyncTycException("天眼查 API 所有候选出口均请求失败")
+        raise TycAllExitsBlockedError("天眼查 API 所有候选出口均请求失败")
 
     async def fetch_all_pages(self, method, path, total_key, list_key, gid_field="gid", gid_val=None, extra_payload=None, delay=1.5, scene_label="", record_issue=True):
         results = []
@@ -383,6 +432,20 @@ class AsyncTycClient:
                 params = payload
             try:
                 data = await self._request(method, path, json_data=json_data, params=params)
+            except TycAllExitsBlockedError as e:
+                logger.error(f"分页获取因全出口封禁中断 (页码: {page_num}): {e}")
+                if record_issue:
+                    await self._emit_issue(label, {
+                        "scene": label,
+                        "gid": str(gid_val or ""),
+                        "page_num": page_num,
+                        "fetched": len(results),
+                        "expected_total": int(expected_total or 0),
+                        "reason": str(e),
+                        "auth_required": False,
+                        "all_exits_blocked": True,
+                    })
+                raise
             except Exception as e:
                 logger.error(f"分页获取失败 (页码: {page_num}): {e}")
                 if record_issue:

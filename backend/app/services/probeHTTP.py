@@ -24,6 +24,11 @@ class ProbeHTTP(BaseThread):
         return _targets
 
     def work(self, target):
+        is_black_site = getattr(utils, "is_black_asset_site", None)
+        if callable(is_black_site) and is_black_site(target):
+            logger.debug("skip blacklisted site in ProbeHTTP: {}".format(target))
+            return
+
         conn = utils.http_req(target, 'get', timeout=(3, 2), stream=True, verify=False)
         conn.close()
 

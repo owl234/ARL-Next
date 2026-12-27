@@ -155,6 +155,8 @@ def default_proxy_config():
                 "mode": "direct_only",
                 "node_ids": [],
                 "cooldown_sec": 300,
+                "probe_interval_sec": 600,
+                "max_block_wait_sec": 86400,
                 "include_direct": False,
             },
             "scan": {
@@ -344,6 +346,18 @@ def normalize_proxy_config(raw_doc):
             except (TypeError, ValueError):
                 cd = 300
             dst["cooldown_sec"] = max(30, min(3600, cd))
+            try:
+                raw_probe = src.get("probe_interval_sec")
+                probe_sec = 600 if raw_probe in (None, "") else int(raw_probe)
+            except (TypeError, ValueError):
+                probe_sec = 600
+            dst["probe_interval_sec"] = max(60, min(3600, probe_sec))
+            try:
+                raw_wait = src.get("max_block_wait_sec")
+                wait_sec = 86400 if raw_wait in (None, "") else int(raw_wait)
+            except (TypeError, ValueError):
+                wait_sec = 86400
+            dst["max_block_wait_sec"] = 0 if wait_sec <= 0 else max(300, min(604800, wait_sec))
         elif dom == "scan":
             if "apply_to_nuclei" in src:
                 dst["apply_to_nuclei"] = bool(src["apply_to_nuclei"])
@@ -413,6 +427,22 @@ def validate_policies_and_bypass_update(current_cfg, payload):
                 if not (30 <= cd <= 3600):
                     raise ValueError("冷却时间必须在 30 到 3600 秒之间")
                 target["cooldown_sec"] = cd
+            if dom == "osint" and "probe_interval_sec" in dom_in:
+                try:
+                    pi = int(dom_in["probe_interval_sec"])
+                except (TypeError, ValueError):
+                    raise ValueError("probe_interval_sec 必须为整数")
+                if not (60 <= pi <= 3600):
+                    raise ValueError("探活间隔必须在 60 到 3600 秒之间")
+                target["probe_interval_sec"] = pi
+            if dom == "osint" and "max_block_wait_sec" in dom_in:
+                try:
+                    mw = int(dom_in["max_block_wait_sec"])
+                except (TypeError, ValueError):
+                    raise ValueError("max_block_wait_sec 必须为整数")
+                if mw != 0 and not (300 <= mw <= 604800):
+                    raise ValueError("连续封禁最大等待时长必须为 0（不限时）或 300 到 604800 秒之间")
+                target["max_block_wait_sec"] = mw
             if dom == "scan":
                 for flag in ("apply_to_nuclei", "apply_to_npoc", "apply_to_puppeteer"):
                     if flag in dom_in:
@@ -850,25 +880,47 @@ def _read_runtime_status_doc():
         return {}
 
 
-def _load_active_osint_blocked_map():
+def _parse_osint_blocked_entry_key(raw_key, info):
+    key_str = str(raw_key or "")
+    info_scope = str(info.get("service_scope") or "").strip().lower() if isinstance(info, dict) else ""
+    info_eid = str(info.get("exit_id") or "").strip() if isinstance(info, dict) else ""
+    if ":" in key_str:
+        prefix, rest = key_str.split(":", 1)
+        if prefix in ("miit", "tyc", "osint"):
+            return prefix, info_eid or rest
+    return info_scope, info_eid or key_str
+
+
+def _load_active_osint_blocked_map(service_scope=None):
     doc = _read_runtime_status_doc()
     now = time.time()
     raw = doc.get("blocked_exits") if isinstance(doc.get("blocked_exits"), dict) else {}
-    active = {}
-    for exit_id, info in raw.items():
+    want_scope = str(service_scope or "").strip().lower()
+    active_by_exit = {}
+    active_entries = []
+    for raw_key, info in raw.items():
         if not isinstance(info, dict):
+            continue
+        entry_scope, exit_id = _parse_osint_blocked_entry_key(raw_key, info)
+        if want_scope and entry_scope and entry_scope != want_scope:
             continue
         try:
             until_ts = float(info.get("until_ts") or 0)
         except (TypeError, ValueError):
             until_ts = 0
         if until_ts > now:
-            active[exit_id] = {
+            entry = {
                 **info,
+                "exit_id": exit_id,
+                "service_scope": entry_scope,
                 "until_ts": until_ts,
                 "remaining_sec": max(1, int(round(until_ts - now))),
             }
-    return active, doc
+            active_entries.append(entry)
+            prev = active_by_exit.get(exit_id)
+            if prev is None or entry["until_ts"] > prev["until_ts"]:
+                active_by_exit[exit_id] = entry
+    return active_by_exit, doc, active_entries
 
 
 def _explicit_in_memory_proxy_override():
@@ -925,7 +977,14 @@ def resolve_proxy_candidates(domain="scan", target_url=None):
 
     blocked_exits = {}
     if domain == "osint":
-        blocked_exits, _ = _load_active_osint_blocked_map()
+        inferred_scope = None
+        if target_url:
+            low_u = str(target_url).lower()
+            if "tianyancha.com" in low_u:
+                inferred_scope = "tyc"
+            elif "miit.gov.cn" in low_u:
+                inferred_scope = "miit"
+        blocked_exits, _, _ = _load_active_osint_blocked_map(service_scope=inferred_scope)
 
     if mode == "failover":
         ordered = []
@@ -1037,65 +1096,92 @@ def get_proxy_runtime_summary(domain="osint"):
     bound_enabled = [nodes_by_id[nid] for nid in (pol.get("node_ids") or []) if nid in nodes_by_id and nodes_by_id[nid].get("enabled", True)]
     _, puppet_warning = resolve_puppeteer_proxy()
 
-    blocked_exits, rt_doc = _load_active_osint_blocked_map()
+    blocked_exits, rt_doc, blocked_entries = _load_active_osint_blocked_map()
     direct_blocked = blocked_exits.get("__direct__")
     healthy_bound = [n for n in bound_enabled if n["id"] not in blocked_exits]
 
-    state = "direct_ok"
-    active_exit_id = "__direct__"
-    active_node_name = ""
-    cooldown_remaining_sec = 0
+    def _eval_scope_state(scope_blocked_map):
+        s_direct = scope_blocked_map.get("__direct__")
+        s_healthy_bound = [n for n in bound_enabled if n["id"] not in scope_blocked_map]
+        s_state = "direct_ok"
+        s_active_id = "__direct__"
+        s_active_name = ""
+        s_rem = 0
+        if mode == "direct_only":
+            if s_direct:
+                s_state = "degraded_blocked"
+                s_rem = s_direct["remaining_sec"]
+        elif mode == "failover":
+            if not s_direct:
+                s_state = "direct_ok"
+            elif s_healthy_bound:
+                s_state = "backup_active"
+                s_active_id = s_healthy_bound[0]["id"]
+                s_active_name = s_healthy_bound[0]["name"]
+                s_rem = s_direct["remaining_sec"]
+            elif bound_enabled:
+                s_state = "degraded_blocked"
+                all_rem = [s_direct["remaining_sec"]] + [
+                    scope_blocked_map[n["id"]]["remaining_sec"]
+                    for n in bound_enabled if n["id"] in scope_blocked_map
+                ]
+                s_rem = min(all_rem) if all_rem else s_direct["remaining_sec"]
+            else:
+                s_state = "proxy_unavailable"
+                s_rem = s_direct["remaining_sec"]
+        elif mode in ("fixed_proxy", "round_robin"):
+            active_id = str(rt_doc.get("active_exit_id") or "")
+            if s_healthy_bound:
+                chosen = next((n for n in s_healthy_bound if n["id"] == active_id), s_healthy_bound[0])
+                s_state = "proxy_active"
+                s_active_id = chosen["id"]
+                s_active_name = chosen["name"]
+            elif mode == "round_robin" and pol.get("include_direct") and not s_direct:
+                s_state = "direct_ok"
+            elif bound_enabled:
+                s_state = "degraded_blocked"
+                rem_list = [scope_blocked_map[n["id"]]["remaining_sec"] for n in bound_enabled if n["id"] in scope_blocked_map]
+                if mode == "round_robin" and pol.get("include_direct") and s_direct:
+                    rem_list.append(s_direct["remaining_sec"])
+                s_rem = min(rem_list) if rem_list else 0
+            else:
+                s_state = "proxy_unavailable"
+        return s_state, s_active_id, s_active_name, s_rem
 
-    if mode == "direct_only":
-        if direct_blocked:
-            state = "degraded_blocked"
-            cooldown_remaining_sec = direct_blocked["remaining_sec"]
+    # 按作用域分别评估，任一作用域全部受阻即整体呈现 degraded_blocked，避免 miit 与 tyc 混算误判
+    scoped_maps = {}
+    unscoped_map = {}
+    for entry in blocked_entries:
+        sc = entry.get("service_scope") or ""
+        eid = entry["exit_id"]
+        if sc:
+            scoped_maps.setdefault(sc, {})[eid] = entry
         else:
-            state = "direct_ok"
-    elif mode == "failover":
-        if not direct_blocked:
-            state = "direct_ok"
-            active_exit_id = "__direct__"
-        elif healthy_bound:
-            state = "backup_active"
-            active_exit_id = healthy_bound[0]["id"]
-            active_node_name = healthy_bound[0]["name"]
-            cooldown_remaining_sec = direct_blocked["remaining_sec"]
-        elif bound_enabled:
-            state = "degraded_blocked"
-            all_rem = [direct_blocked["remaining_sec"]] + [
-                blocked_exits[n["id"]]["remaining_sec"]
-                for n in bound_enabled if n["id"] in blocked_exits
-            ]
-            cooldown_remaining_sec = min(all_rem) if all_rem else direct_blocked["remaining_sec"]
-        else:
-            state = "proxy_unavailable"
-            cooldown_remaining_sec = direct_blocked["remaining_sec"]
-    elif mode in ("fixed_proxy", "round_robin"):
-        active_id = str(rt_doc.get("active_exit_id") or "")
-        if healthy_bound:
-            chosen = next((n for n in healthy_bound if n["id"] == active_id), healthy_bound[0])
-            state = "proxy_active"
-            active_exit_id = chosen["id"]
-            active_node_name = chosen["name"]
-        elif mode == "round_robin" and pol.get("include_direct") and not direct_blocked:
-            state = "direct_ok"
-            active_exit_id = "__direct__"
-        elif bound_enabled:
-            state = "degraded_blocked"
-            rem_list = [blocked_exits[n["id"]]["remaining_sec"] for n in bound_enabled if n["id"] in blocked_exits]
-            if mode == "round_robin" and pol.get("include_direct") and direct_blocked:
-                rem_list.append(direct_blocked["remaining_sec"])
-            cooldown_remaining_sec = min(rem_list) if rem_list else 0
-        else:
-            state = "proxy_unavailable"
+            unscoped_map[eid] = entry
 
+    if scoped_maps:
+        priority = {"proxy_unavailable": 4, "degraded_blocked": 3, "backup_active": 2, "proxy_active": 1, "direct_ok": 0}
+        best = None
+        for sc, smap in scoped_maps.items():
+            merged_map = {**unscoped_map, **smap}
+            res_tuple = _eval_scope_state(merged_map)
+            if best is None or priority.get(res_tuple[0], 0) > priority.get(best[0], 0):
+                best = res_tuple
+        state, active_exit_id, active_node_name, cooldown_remaining_sec = best
+    else:
+        state, active_exit_id, active_node_name, cooldown_remaining_sec = _eval_scope_state(blocked_exits)
+
+    scope_labels = {"miit": "工信部", "tyc": "天眼查"}
     blocked_list = []
-    for eid, info in blocked_exits.items():
-        label = "主服务器直连" if eid == "__direct__" else (nodes_by_id.get(eid, {}).get("name") or eid)
+    for info in blocked_entries:
+        eid = info["exit_id"]
+        sc = info.get("service_scope") or ""
+        base_label = "主服务器直连" if eid == "__direct__" else (nodes_by_id.get(eid, {}).get("name") or eid)
+        sc_prefix = f"[{scope_labels.get(sc, sc.upper())}] " if sc else ""
         blocked_list.append({
             "exit_id": eid,
-            "label": label,
+            "service_scope": sc,
+            "label": f"{sc_prefix}{base_label}",
             "reason": info.get("reason") or "触发风控/连接冷却",
             "ip": info.get("ip") or "",
             "remaining_sec": info.get("remaining_sec", 0),
@@ -1127,6 +1213,7 @@ def record_osint_exit_event(
     cooldown_sec=300,
     reason="",
     exit_id=None,
+    service_scope="",
 ):
     """记录 OSINT 单次请求的出口状态（成功切换或触发 403/419/网络故障冷却）。"""
     cfg = load_proxy_config()
@@ -1147,6 +1234,8 @@ def record_osint_exit_event(
                 target_exit_id = f"ext:{safe_masked}"
 
     safe_exit_key = re.sub(r"[.$]+", "_", str(target_exit_id or "__direct__"))
+    scope_clean = str(service_scope or "").strip().lower()
+    storage_key = f"{scope_clean}:{safe_exit_key}" if scope_clean else safe_exit_key
 
     if target_exit_id != "__direct__" and not node_name:
         for node in nodes:
@@ -1161,19 +1250,23 @@ def record_osint_exit_event(
         set_ops = {"updated_at": now}
         unset_ops = {}
         if blocked:
-            set_ops[f"blocked_exits.{safe_exit_key}"] = {
+            entry_doc = {
+                "exit_id": target_exit_id,
                 "until_ts": now + max(10, int(cooldown_sec or 300)),
                 "reason": str(reason or "触发风控冷却")[:200],
                 "ip": "",
                 "updated_at": now,
             }
+            if scope_clean:
+                entry_doc["service_scope"] = scope_clean
+            set_ops[f"blocked_exits.{storage_key}"] = entry_doc
             set_ops["last_switch_at"] = now
             set_ops["last_switch_reason"] = (
                 f"{'主服务器直连' if target_exit_id == '__direct__' else (node_name or target_exit_id)} "
                 f"冷却 {int(cooldown_sec or 300)}s: {str(reason or '风控限制')[:120]}"
             )
         else:
-            unset_ops[f"blocked_exits.{safe_exit_key}"] = ""
+            unset_ops[f"blocked_exits.{storage_key}"] = ""
             prev_active = rt_doc.get("active_exit_id")
             set_ops["active_exit_id"] = target_exit_id
             if prev_active != target_exit_id:

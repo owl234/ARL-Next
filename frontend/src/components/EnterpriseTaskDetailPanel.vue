@@ -25,10 +25,20 @@
             </template>
             <span class="arl-hero-title" style="cursor: default;">{{ displayTitle }}</span>
           </a-tooltip>
-          <a-tag v-if="taskTypeLabel" color="blue">{{ taskTypeLabel }}</a-tag>
+          <a-tag v-if="taskTypeLabel" :color="taskType === 'icp_enrich' ? 'cyan' : 'blue'">{{ taskTypeLabel }}</a-tag>
           <a-tag v-if="taskStatusLabel" :color="taskStatusColor">{{ taskStatusLabel }}</a-tag>
+          <a-tag v-if="taskStatus === 'done' && taskRecord.is_partial" color="orange">{{ taskText('tasks.partialCompleteTag') }}</a-tag>
           <a-tag
-            v-if="taskRecord.synced_scope_id"
+            v-if="taskType === 'tyc' && taskRecord.icp_child_task_id"
+            :color="taskRecord.icp_child_egress_waiting ? 'warning' : (taskRecord.icp_child_is_partial ? 'orange' : (taskRecord.icp_child_status === 'done' ? 'success' : 'processing'))"
+            style="cursor: pointer; display: inline-flex; align-items: center; gap: 4px;"
+            @click="openLinkedTask(taskRecord.icp_child_task_id, 'icp_enrich', taskRecord.icp_child_name)"
+          >
+            <export-outlined />
+            <span>{{ taskText('tasks.linkedIcpChildBadge', { status: taskRecord.icp_child_egress_waiting ? taskText('tasks.egressWaitingShort') : (taskRecord.icp_child_is_partial ? taskText('tasks.partialCompleteTag') : formatTaskStatus(taskRecord.icp_child_status || 'waiting')) }) }}</span>
+          </a-tag>
+          <a-tag
+            v-if="taskRecord.synced_scope_id && taskType !== 'icp_enrich'"
             color="blue"
             style="cursor: pointer; display: inline-flex; align-items: center; gap: 4px;"
             @click="goToScope(taskRecord.synced_scope_id, taskRecord.synced_scope_name)"
@@ -40,20 +50,29 @@
         </div>
 
         <div class="arl-hero-right" style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+          <a-button
+            v-if="taskType === 'icp_enrich' && taskRecord.parent_task_id"
+            type="primary"
+            size="small"
+            @click="openLinkedTask(taskRecord.parent_task_id, 'tyc', taskRecord.parent_task_name)"
+          >
+            <template #icon><export-outlined /></template>
+            {{ taskText('tasks.viewParentAssets') }}
+          </a-button>
           <a-popconfirm
-            v-if="['stop', 'error'].includes(taskStatus) && taskRecord.has_checkpoint"
-            :title="taskText('tasks.resumeFromCheckpointConfirm')"
-            :ok-text="taskText('tasks.resumeFromCheckpointBtn')"
+            v-if="['stop', 'error', 'done'].includes(taskStatus) && taskRecord.has_checkpoint"
+            :title="taskStatus === 'done' && taskRecord.is_partial ? taskText('tasks.resumePartialConfirm') : taskText('tasks.resumeFromCheckpointConfirm')"
+            :ok-text="taskStatus === 'done' && taskRecord.is_partial ? taskText('tasks.resumePartialBtn') : taskText('tasks.resumeFromCheckpointBtn')"
             :cancel-text="taskText('tasks.cancel')"
             @confirm="handleResumeCheckpoint"
           >
             <a-button type="primary" ghost size="small" :loading="resumeLoading">
               <template #icon><play-circle-outlined /></template>
-              {{ taskText('tasks.resumeFromCheckpointBtn') }}
+              {{ taskStatus === 'done' && taskRecord.is_partial ? taskText('tasks.resumePartialBtn') : taskText('tasks.resumeFromCheckpointBtn') }}
             </a-button>
           </a-popconfirm>
           <a-popconfirm
-            v-if="['done', 'stop', 'error'].includes(taskStatus) && (taskRecord.missing_detail_cnt > 0 || taskRecord.detail_backfill_running)"
+            v-if="taskType !== 'icp_enrich' && ['done', 'stop', 'error'].includes(taskStatus) && (taskRecord.missing_detail_cnt > 0 || taskRecord.detail_backfill_running)"
             :title="taskText('tasks.backfillDetailsConfirm', { count: taskRecord.missing_detail_cnt || 0 })"
             :ok-text="taskText('tasks.backfillDetailsBtn')"
             :cancel-text="taskText('tasks.cancel')"
@@ -65,44 +84,88 @@
               {{ taskRecord.detail_backfill_running ? taskText('tasks.backfillDetailsRunning') : taskText('tasks.backfillDetailsCountBtn', { count: taskRecord.missing_detail_cnt || 0 }) }}
             </a-button>
           </a-popconfirm>
-          <a-tooltip v-if="taskStatus === 'done' && (taskRecord.statistic?.web_cnt === 0)" :title="taskText('tasks.thisTaskHasNoWebsiteAssetsToSync')">
-            <a-button type="primary" size="small" disabled>
+          <template v-if="taskType !== 'icp_enrich'">
+            <a-tooltip v-if="taskStatus === 'done' && (taskRecord.statistic?.web_cnt === 0)" :title="taskText('tasks.thisTaskHasNoWebsiteAssetsToSync')">
+              <a-button type="primary" size="small" disabled>
+                <template #icon><cloud-sync-outlined /></template>
+                {{ taskText('tasks.syncToAssetGroup') }}
+              </a-button>
+            </a-tooltip>
+            <a-button
+              v-else
+              type="primary"
+              size="small"
+              @click="openSyncModal"
+              :disabled="taskStatus !== 'done' && taskStatus !== 'stop'"
+            >
               <template #icon><cloud-sync-outlined /></template>
-              {{ taskText('tasks.syncToAssetGroup') }}
+              {{ taskRecord.synced_scope_id ? (taskRecord.has_increment ? taskText('tasks.syncNewAssetsToAssetGroup') : taskText('tasks.syncToAssetGroupAgain')) : taskText('tasks.syncToAssetGroup') }}
             </a-button>
-          </a-tooltip>
-          <a-button
-            v-else
-            type="primary"
-            size="small"
-            @click="openSyncModal"
-            :disabled="taskStatus !== 'done' && taskStatus !== 'stop'"
-          >
-            <template #icon><cloud-sync-outlined /></template>
-            {{ taskRecord.synced_scope_id ? (taskRecord.has_increment ? taskText('tasks.syncNewAssetsToAssetGroup') : taskText('tasks.syncToAssetGroupAgain')) : taskText('tasks.syncToAssetGroup') }}
-          </a-button>
+          </template>
         </div>
       </div>
+
+      <a-alert
+        v-if="taskStatus === 'running' && taskRecord.egress_wait_state?.waiting"
+        type="warning"
+        show-icon
+        style="margin-top: 10px;"
+      >
+        <template #message>
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
+            <span>
+              <strong>{{ taskText('tasks.egressWaitingBannerTitle', { scope: egressWaitScopeLabel, round: taskRecord.egress_wait_state.wait_rounds || 1 }) }}</strong>
+              <span style="margin-left: 8px;">{{ taskText('tasks.egressWaitingBannerMetrics', { elapsed: egressElapsedText, nextProbe: egressNextProbeText }) }}</span>
+            </span>
+            <a-space size="small">
+              <a-button size="small" type="primary" ghost @click="goToProxySettings">
+                {{ taskText('tasks.goToProxySettingsBtn') }}
+              </a-button>
+              <a-button size="small" :loading="resetCooldownLoading" @click="handleResetOsintCooldown">
+                {{ taskText('tasks.resetCooldownNowBtn') }}
+              </a-button>
+            </a-space>
+          </div>
+        </template>
+        <template #description>
+          <span>{{ taskRecord.egress_wait_state.reason || taskText('tasks.egressWaitingDefaultReason') }} · {{ taskText('tasks.egressWaitingHotReloadTip') }}</span>
+        </template>
+      </a-alert>
+
+      <a-alert
+        v-else-if="taskStatus === 'done' && taskRecord.is_partial"
+        type="warning"
+        show-icon
+        style="margin-top: 10px;"
+        :message="taskText('tasks.partialCompleteBannerTitle')"
+        :description="taskRecord.partial_reason || taskText('tasks.partialCompleteHint')"
+      />
 
       <a-tabs
         v-model:activeKey="activeTab"
         type="card"
         size="small"
         class="arl-detail-tabs enterprise-detail-tabs"
-        :class="{ 'is-log-tab': activeTab === 'log' }"
+        :class="{ 'is-log-tab': activeTab === 'log' || activeTab === 'seeds' }"
         @change="onTabChange"
       >
-        <a-tab-pane key="web" :tab="taskText('tasks.websiteIcpRecordsCount', { count: queryCounts.web })"></a-tab-pane>
-        <a-tab-pane key="app" :tab="`APP - ${queryCounts.app}`"></a-tab-pane>
-        <a-tab-pane key="mapp" :tab="taskText('tasks.miniProgramsCount', { count: queryCounts.mapp })"></a-tab-pane>
-        <a-tab-pane v-if="taskType === 'tyc'" key="wechat" :tab="taskText('tasks.officialAccountsCount', { count: queryCounts.wechat })"></a-tab-pane>
-        <a-tab-pane v-if="taskType === 'tyc'" key="weibo" :tab="taskText('tasks.weiboAccountsCount', { count: queryCounts.weibo })"></a-tab-pane>
-        <a-tab-pane key="kapp" :tab="taskText('tasks.quickAppsCount', { count: queryCounts.kapp })"></a-tab-pane>
-        <a-tab-pane v-if="taskType === 'tyc'" key="invest" :tab="taskText('tasks.investmentsCountLabel', { count: queryCounts.invest })"></a-tab-pane>
-        <a-tab-pane key="log" :tab="taskText('tasks.executionLogs')"></a-tab-pane>
+        <template v-if="taskType === 'icp_enrich'">
+          <a-tab-pane key="seeds" :tab="taskText('tasks.seedProgressTab', { done: seedSummary.done, total: seedSummary.total })"></a-tab-pane>
+          <a-tab-pane key="log" :tab="taskText('tasks.executionLogs')"></a-tab-pane>
+        </template>
+        <template v-else>
+          <a-tab-pane key="web" :tab="taskText('tasks.websiteIcpRecordsCount', { count: queryCounts.web })"></a-tab-pane>
+          <a-tab-pane key="app" :tab="`APP - ${queryCounts.app}`"></a-tab-pane>
+          <a-tab-pane key="mapp" :tab="taskText('tasks.miniProgramsCount', { count: queryCounts.mapp })"></a-tab-pane>
+          <a-tab-pane v-if="taskType === 'tyc'" key="wechat" :tab="taskText('tasks.officialAccountsCount', { count: queryCounts.wechat })"></a-tab-pane>
+          <a-tab-pane v-if="taskType === 'tyc'" key="weibo" :tab="taskText('tasks.weiboAccountsCount', { count: queryCounts.weibo })"></a-tab-pane>
+          <a-tab-pane key="kapp" :tab="taskText('tasks.quickAppsCount', { count: queryCounts.kapp })"></a-tab-pane>
+          <a-tab-pane v-if="taskType === 'tyc'" key="invest" :tab="taskText('tasks.investmentsCountLabel', { count: queryCounts.invest })"></a-tab-pane>
+          <a-tab-pane key="log" :tab="taskText('tasks.executionLogs')"></a-tab-pane>
+        </template>
       </a-tabs>
 
-      <div v-show="activeTab !== 'log'" class="arl-toolbar-row">
+      <div v-show="activeTab !== 'log' && activeTab !== 'seeds'" class="arl-toolbar-row">
         <div class="arl-filter-group">
           <a-button
             size="small"
@@ -143,7 +206,7 @@
     </div>
 
     <!-- 2. 可折叠检索条件网格面板 -->
-    <div v-if="filterExpanded && activeTab !== 'log'" class="arl-filter-card">
+    <div v-if="filterExpanded && activeTab !== 'log' && activeTab !== 'seeds'" class="arl-filter-card">
       <div class="arl-filter-grid">
         <div v-for="col in filterColumns" :key="col.key" class="arl-filter-cell">
           <span class="arl-filter-cell-label">{{ col.title }}</span>
@@ -187,7 +250,7 @@
       </div>
     </div>
 
-    <div v-show="activeTab !== 'log'">
+    <div v-show="activeTab !== 'log' && activeTab !== 'seeds'">
       <a-table
         :sticky="stickyConfig"
         :dataSource="assetList"
@@ -321,6 +384,52 @@
       </div>
     </div>
 
+    <div v-show="activeTab === 'seeds'" style="margin-top: 8px;">
+      <a-card size="small" style="margin-bottom: 12px;">
+        <a-space size="large" wrap>
+          <span><strong>{{ taskText('tasks.seedCompaniesShort') }}：</strong>{{ seedSummary.done }} / {{ seedSummary.total }}</span>
+          <span><strong>{{ taskText('tasks.icpEnrichNewLabel') }}：</strong>{{ taskRecord.statistic?.new_cnt ?? taskRecord.statistic?.asset_cnt ?? 0 }}</span>
+          <span><strong>{{ taskText('tasks.icpEnrichMergedLabel') }}：</strong>{{ taskRecord.statistic?.merged_cnt ?? 0 }}</span>
+          <a-tag :color="seedSummary.stream_open ? 'processing' : 'default'" style="margin: 0;">
+            {{ seedSummary.stream_open ? taskText('tasks.seedStreamOpenLabel') : taskText('tasks.seedStreamClosedLabel') }}
+          </a-tag>
+        </a-space>
+      </a-card>
+      <a-table
+        :dataSource="seedCompanyRows"
+        :columns="seedColumns"
+        :pagination="{ pageSize: 20, showSizeChanger: true }"
+        :rowKey="(r, idx) => r.gid || r.company_name || idx"
+        size="small"
+      >
+        <template #bodyCell="{ column, record, index }">
+          <template v-if="column.key === 'index'">{{ index + 1 }}</template>
+          <template v-else-if="column.key === 'status'">
+            <a-tag :color="record.status === 'done' ? 'success' : 'processing'" style="margin: 0;">
+              {{ record.status === 'done' ? taskText('tasks.seedStatusDone') : taskText('tasks.seedStatusPending') }}
+            </a-tag>
+          </template>
+          <template v-else-if="column.key === 'done_dims'">
+            <template v-if="(record.done_dims || []).length > 0">
+              <a-tag v-for="d in record.done_dims" :key="d" color="blue" style="margin: 0 4px 2px 0;">{{ d }}</a-tag>
+            </template>
+            <span v-else>-</span>
+          </template>
+          <template v-else-if="column.key === 'partial_pages'">
+            <template v-if="record.partial_pages && Object.keys(record.partial_pages).length > 0">
+              <a-tag v-for="(info, dim) in record.partial_pages" :key="dim" color="warning" style="margin: 0 4px 2px 0;">
+                {{ dim }}: P{{ info?.next_page || 1 }}
+              </a-tag>
+            </template>
+            <span v-else>-</span>
+          </template>
+        </template>
+        <template #emptyText>
+          <ArlEmpty :description="seedSummary.stream_open ? taskText('tasks.waitingForParentSeeds') : taskText('tasks.noData')" />
+        </template>
+      </a-table>
+    </div>
+
     <div v-show="activeTab === 'log'">
       <div style="border: 1px solid var(--arl-border-color); border-radius: 4px; padding: 8px; background-color: var(--arl-bg-light);">
         <div ref="terminalContainer" style="background-color: var(--arl-terminal-bg); color: var(--arl-terminal-text); border: 1px solid var(--arl-terminal-border); font-family: var(--arl-font-mono); padding: 16px; border-radius: 4px; height: calc(100vh - 240px); overflow-y: auto; font-size: 13px; line-height: 1.6; box-shadow: inset 0 2px 8px rgba(0,0,0,0.2);" @mouseenter="pauseScroll = true" @mouseleave="pauseScroll = false">
@@ -393,8 +502,99 @@ const taskRecord = ref({});
 const syncModalVisible = ref(false);
 const resumeLoading = ref(false);
 const backfillLoading = ref(false);
+const resetCooldownLoading = ref(false);
+const nowTickSec = ref(Math.floor(Date.now() / 1000));
+let countdownTimer = null;
 const selectedWebRowKeys = ref([]);
 const selectedWebDomains = ref([]);
+
+const openLinkedTask = (targetTaskId, targetTaskType, targetName = '') => {
+  if (!targetTaskId) return;
+  router.push({
+    path: '/taskList/taskDetail',
+    query: {
+      task_id: String(targetTaskId),
+      name: targetName || '',
+      task_type: targetTaskType || 'tyc',
+      tab: targetTaskType === 'icp_enrich' ? 'seeds' : 'web',
+    },
+  });
+};
+
+const goToProxySettings = () => {
+  router.push({ path: '/systemSettings', query: { tab: 'proxy', focus: 'osint' } });
+};
+
+const handleResetOsintCooldown = async () => {
+  if (resetCooldownLoading.value) return;
+  resetCooldownLoading.value = true;
+  try {
+    const res = await request.post('/api/system_config/proxy/cooldown/reset');
+    if (res && res.code === 200) {
+      message.success(taskText('tasks.resetCooldownSuccessTip'));
+      await fetchTaskStatistic();
+    } else {
+      message.error(res?.message || taskText('tasks.networkRequestFailed'));
+    }
+  } catch (err) {
+    message.error(taskText('tasks.networkRequestFailed'));
+  } finally {
+    resetCooldownLoading.value = false;
+  }
+};
+
+const formatDurationSec = (sec) => {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  if (h > 0) return `${h}h ${m}m ${r}s`;
+  if (m > 0) return `${m}m ${r}s`;
+  return `${r}s`;
+};
+
+const egressWaitScopeLabel = computed(() => {
+  const sc = taskRecord.value?.egress_wait_state?.scope;
+  return sc === 'tyc' ? taskText('tasks.scopeTycLabel') : taskText('tasks.scopeMiitLabel');
+});
+
+const egressElapsedText = computed(() => {
+  const started = Number(taskRecord.value?.egress_wait_state?.started_at || 0);
+  if (!started) return '0s';
+  return formatDurationSec(nowTickSec.value - started);
+});
+
+const egressNextProbeText = computed(() => {
+  const nextAt = Number(taskRecord.value?.egress_wait_state?.next_probe_at || 0);
+  if (!nextAt) return '0s';
+  return formatDurationSec(nextAt - nowTickSec.value);
+});
+
+const seedSummary = computed(() => {
+  const ss = taskRecord.value?.seed_summary;
+  if (ss) return ss;
+  const st = taskRecord.value?.statistic || {};
+  return {
+    total: Number(st.seed_total || 0),
+    done: Number(st.seed_done || 0),
+    pending: Number(st.seed_pending || 0),
+    stream_open: Boolean(taskRecord.value?.seed_stream_open),
+  };
+});
+
+const seedCompanyRows = computed(() => (
+  Array.isArray(taskRecord.value?.seed_companies) ? taskRecord.value.seed_companies : []
+));
+
+const seedColumns = computed(() => ([
+  { title: '#', key: 'index', width: 60 },
+  { title: taskText('tasks.seedCompanyNameCol'), dataIndex: 'company_name', key: 'company_name' },
+  { title: 'GID', dataIndex: 'gid', key: 'gid', width: 130 },
+  { title: taskText('tasks.status'), dataIndex: 'status', key: 'status', width: 100 },
+  { title: taskText('tasks.seedDoneDimsCol'), dataIndex: 'done_dims', key: 'done_dims', width: 220 },
+  { title: taskText('tasks.seedPartialPagesCol'), dataIndex: 'partial_pages', key: 'partial_pages', width: 160 },
+  { title: taskText('tasks.seedAddedAtCol'), dataIndex: 'added_at', key: 'added_at', width: 170 },
+]));
 
 const handleBack = () => {
   router.push({ path: '/taskList', query: { tab: 'enterprise' } });
@@ -449,6 +649,7 @@ const displayTitle = computed(() => {
 
 const taskTypeLabel = computed(() => {
   if (taskType.value === 'tyc') return taskText('tasks.combinedSources');
+  if (taskType.value === 'icp_enrich') return taskText('tasks.icpDualTrackEnrichTag');
   if (taskType.value === 'icp') return taskText('tasks.officialIcpRecordsLabel');
   return taskText('tasks.enterpriseOsint');
 });
@@ -465,13 +666,16 @@ const actionBarRef = ref(null);
 const { stickyConfig } = useSticky(actionBarRef);
 
 const getAvailableTabs = (type = taskType.value) => {
+  if (type === 'icp_enrich') {
+    return ['seeds', 'log'];
+  }
   if (type === 'icp') {
     return ['web', 'app', 'mapp', 'kapp', 'log'];
   }
   return ['web', 'app', 'mapp', 'wechat', 'weibo', 'kapp', 'invest', 'log'];
 };
 
-const validTabs = ['web', 'app', 'mapp', 'kapp', 'invest', 'wechat', 'weibo', 'log'];
+const validTabs = ['web', 'app', 'mapp', 'kapp', 'invest', 'wechat', 'weibo', 'seeds', 'log'];
 const activeTab = ref(route.query?.tab && validTabs.includes(route.query.tab) ? route.query.tab : 'web');
 const queryCounts = reactive({
   web: 0,
@@ -732,6 +936,9 @@ const onTabChange = (key) => {
 
   if (key === 'log') {
     startSyslogTimer();
+  } else if (key === 'seeds') {
+    stopSyslogTimer();
+    fetchTaskStatistic();
   } else {
     stopSyslogTimer();
     assetList.value = [];
@@ -818,7 +1025,8 @@ const fetchTaskStatistic = async () => {
 
       const currentStatus = taskData.status;
       const isBackfilling = !!taskData.detail_backfill_running;
-      if (['done', 'error', 'stop'].includes(currentStatus) && !isBackfilling) {
+      const childStillActive = ['waiting', 'running'].includes(taskData.icp_child_status);
+      if (['done', 'error', 'stop'].includes(currentStatus) && !isBackfilling && !childStillActive) {
         if (taskTimer) {
           clearInterval(taskTimer);
           taskTimer = null;
@@ -826,7 +1034,7 @@ const fetchTaskStatistic = async () => {
         stopSyslogTimer();
         if (activeTab.value === 'log') {
           fetchSyslog(true);
-        } else if ((lastStatus && !['done', 'error', 'stop'].includes(lastStatus)) || wasBackfilling) {
+        } else if (activeTab.value !== 'seeds' && ((lastStatus && !['done', 'error', 'stop'].includes(lastStatus)) || wasBackfilling)) {
           fetchAssets(pagination.current, pagination.pageSize);
         }
       }
@@ -859,14 +1067,17 @@ const reloadEnterpriseTaskData = () => {
   syncEnterpriseQueryCounts(route.query);
 
   const allowed = getAvailableTabs(taskType.value);
-  if (!allowed.includes(activeTab.value)) {
-    activeTab.value = 'web';
+  const desiredTab = route.query?.tab;
+  if (desiredTab && allowed.includes(desiredTab)) {
+    activeTab.value = desiredTab;
+  } else if (!allowed.includes(activeTab.value)) {
+    activeTab.value = taskType.value === 'icp_enrich' ? 'seeds' : 'web';
   }
 
   if (taskId.value) {
     if (activeTab.value === 'log') {
       startSyslogTimer();
-    } else {
+    } else if (activeTab.value !== 'seeds') {
       resetTabSort(activeTab.value);
       fetchAssets(1, pagination.pageSize);
     }
@@ -878,7 +1089,7 @@ const reloadEnterpriseTaskData = () => {
 watch(taskId, () => {
   if (!route.path.startsWith('/taskList/taskDetail')) return;
   const t = route.query?.task_type;
-  if (t !== 'tyc' && t !== 'icp') return;
+  if (t !== 'tyc' && t !== 'icp' && t !== 'icp_enrich') return;
   reloadEnterpriseTaskData();
 });
 
@@ -893,6 +1104,11 @@ watch(() => route.query?.tab, (newTab) => {
 
 onMounted(() => {
   reloadEnterpriseTaskData();
+  if (!countdownTimer) {
+    countdownTimer = setInterval(() => {
+      nowTickSec.value = Math.floor(Date.now() / 1000);
+    }, 1000);
+  }
 });
 
 onUnmounted(() => {
@@ -900,6 +1116,10 @@ onUnmounted(() => {
   if (taskTimer) {
     clearInterval(taskTimer);
     taskTimer = null;
+  }
+  if (countdownTimer) {
+    clearInterval(countdownTimer);
+    countdownTimer = null;
   }
 });
 
@@ -909,13 +1129,21 @@ onDeactivated(() => {
     clearInterval(taskTimer);
     taskTimer = null;
   }
+  if (countdownTimer) {
+    clearInterval(countdownTimer);
+    countdownTimer = null;
+  }
   syncModalVisible.value = false;
-  rawDetailVisible.value = false;
 });
 
 onActivated(() => {
   const t = route.query?.task_type;
-  if (t !== 'tyc' && t !== 'icp') return;
+  if (t !== 'tyc' && t !== 'icp' && t !== 'icp_enrich') return;
+  if (!countdownTimer) {
+    countdownTimer = setInterval(() => {
+      nowTickSec.value = Math.floor(Date.now() / 1000);
+    }, 1000);
+  }
   if (loadedEnterpriseTaskId.value !== taskId.value) {
     reloadEnterpriseTaskData();
   } else if (taskId.value) {

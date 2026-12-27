@@ -139,7 +139,12 @@ class AssetSiteMonitor(object):
 
     def _process_site_batch(self, batch_docs, curr_date):
         old_site_map = {item["site"]: item for item in batch_docs}
-        sites = list(old_site_map.keys())
+        sites = [s for s in old_site_map.keys() if not is_black_asset_site(s)]
+        skipped_count = len(old_site_map) - len(sites)
+        if skipped_count > 0:
+            logger.info("AssetSiteMonitor skipped {} blacklisted sites in scope {}".format(skipped_count, self.scope_id))
+        if not sites:
+            return
 
         # 2. 发起批量请求
         new_site_infos = fetch_site(sites)
@@ -437,8 +442,11 @@ class Domain2SiteMonitor(object):
 
         no_domain_site_list = set(domains) - set(have_domain_site_list)
         for domain in no_domain_site_list:
-            ret.append("http://{}".format(domain))
-            ret.append("https://{}".format(domain))
+            for candidate in ("http://{}".format(domain), "https://{}".format(domain)):
+                if is_black_asset_site(candidate):
+                    logger.debug("Domain2SiteMonitor skipped blacklisted site: {}".format(candidate))
+                    continue
+                ret.append(candidate)
 
         logger.info("load {} no_domain_site_list, scope_id:{}".format(len(ret), self.scope_id))
 

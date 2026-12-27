@@ -8,6 +8,11 @@ from app.utils.dict_utils import (
     append_to_dict_file, delete_entries_from_dict_file, file_lock,
     create_dict_file
 )
+from app.utils.blacklist import (
+    BLACKLIST_DICT_FILES,
+    validate_blacklist_entries,
+    test_blacklist_match,
+)
 from . import get_arl_parser
 from app.config import Config
 
@@ -66,6 +71,13 @@ download_fields = {
     'name': fields.String(required=True, description="字典文件名")
 }
 download_parser = get_arl_parser(download_fields, location='args')
+
+# /test_match 请求参数 (JSON body)
+test_match_fields = {
+    'name': fields.String(required=True, description="黑名单字典文件名"),
+    'target': fields.String(required=True, description="待测试的目标 URL 或域名")
+}
+test_match_parser = get_arl_parser(test_match_fields, location='json')
 
 
 def get_safe_dict_path(name):
@@ -240,6 +252,22 @@ class DictionaryAppend(Resource):
         if len(content.encode('utf-8')) > 10 * 1024 * 1024:
             return {'code': 400, 'message': '单次同步追加内容超过 10MB 限制，请使用【文件上传】走后台异步流式通道'}
 
+        if name in BLACKLIST_DICT_FILES:
+            invalid_entries = validate_blacklist_entries(name, content)
+            if invalid_entries:
+                first_line, _, first_err = invalid_entries[0]
+                return {
+                    'code': 400,
+                    'message': f'第 {first_line} 行校验失败：{first_err}',
+                    'data': {
+                        'invalid_count': len(invalid_entries),
+                        'invalid_entries': [
+                            {'line': ln, 'entry': entry, 'reason': reason}
+                            for ln, entry, reason in invalid_entries[:5]
+                        ]
+                    }
+                }
+
         try:
             total_submitted, added = append_to_dict_file(path, content)
             return {
@@ -361,6 +389,22 @@ class DictionaryCreate(Resource):
         if os.path.exists(path):
             return {'code': 400, 'message': '同名字典已存在'}
 
+        if name in BLACKLIST_DICT_FILES and content:
+            invalid_entries = validate_blacklist_entries(name, content)
+            if invalid_entries:
+                first_line, _, first_err = invalid_entries[0]
+                return {
+                    'code': 400,
+                    'message': f'第 {first_line} 行校验失败：{first_err}',
+                    'data': {
+                        'invalid_count': len(invalid_entries),
+                        'invalid_entries': [
+                            {'line': ln, 'entry': entry, 'reason': reason}
+                            for ln, entry, reason in invalid_entries[:5]
+                        ]
+                    }
+                }
+
         try:
             create_dict_file(path, content)
             return {'code': 200, 'message': 'success', 'data': {'name': name}}
@@ -435,3 +479,33 @@ class DictionaryUploadStatus(Resource):
             return {"code": 404, "message": "任务不存在"}
 
         return {"code": 200, "message": "success", "data": task_info}
+
+
+@ns.route('/test_match')
+class DictionaryTestMatch(Resource):
+    @auth
+    @ns.expect(test_match_parser)
+    def post(self):
+        """
+        对黑名单字典执行在线 Dry-Run 匹配测试（与生产拦截共享同一套规则引擎）
+        """
+        args = test_match_parser.parse_args()
+        name = (args.get('name') or '').strip()
+        target = (args.get('target') or '').strip()
+
+        if name not in BLACKLIST_DICT_FILES:
+            return {'code': 400, 'message': '仅支持对全局黑名单字典执行在线匹配测试'}
+
+        path = get_safe_dict_path(name)
+        if not path:
+            return {'code': 404, 'message': '字典文件不存在'}
+
+        if not target:
+            return {'code': 400, 'message': '请输入待测试的站点 URL 或域名'}
+
+        try:
+            result = test_blacklist_match(name, target)
+            return {'code': 200, 'message': 'success', 'data': result}
+        except Exception as e:
+            logger.error(f"Error testing dictionary match for {name}: {e}")
+            return {'code': 500, 'message': str(e)}

@@ -270,7 +270,7 @@ class Config(object, metaclass=ConfigMeta):
     _TG_BOT_TOKEN = ""
     _TG_CHAT_ID = ""
 
-    _PUSH_OPTIONS = ['task_complete', 'nuclei_vuln', 'github_leak', 'github_cve', 'github_tools', 'github_hackers', 'asset_site']
+    _PUSH_OPTIONS = ['task_complete', 'nuclei_vuln', 'github_leak', 'github_cve', 'github_tools', 'github_hackers', 'asset_site', 'osint_egress_alert']
     _NUCLEI_PUSH_SEVERITIES = ['critical', 'high', 'medium', 'low']
 
     _SO_SEARCH_COOKIE = ""

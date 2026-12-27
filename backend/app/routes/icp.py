@@ -91,6 +91,160 @@ batch_stop_icp_fields = ns.model('BatchStopIcpTask', {
     'task_id': fields.List(fields.String(required=True, description="任务ID列表(兼容字段)"), required=False),
 })
 
+def _extract_enabled_miit_types(query_type):
+    qts = query_type if isinstance(query_type, list) else []
+    if not qts:
+        return ["web", "app", "mapp", "kapp"]
+    return [q for q in ("web", "app", "mapp", "kapp") if q in qts]
+
+
+def _create_icp_enrich_child_doc(parent_task_id, parent_name, company_name, target_fallback, query_type):
+    """为天眼查主任务创建关联的独立慢轨工信部双轨查重子任务文档并回写父任务指针。"""
+    enabled_miit_types = _extract_enabled_miit_types(query_type)
+    if not enabled_miit_types:
+        return None, None
+    base_label = (company_name or parent_name or target_fallback or "").strip()
+    child_name = f"{base_label} · ICP双轨查重" if base_label else "ICP双轨查重"
+    child_doc = {
+        "name": child_name,
+        "target": company_name or target_fallback or parent_name or "",
+        "company_name": company_name or "",
+        "task_type": "icp_enrich",
+        "parent_task_id": str(parent_task_id),
+        "parent_task_name": parent_name or "",
+        "query_type": enabled_miit_types,
+        "seed_stream_open": True,
+        "seed_companies": [],
+        "status": TaskStatus.WAITING,
+        "start_time": curr_date(),
+        "end_time": "-",
+        "statistic": {
+            "asset_cnt": 0,
+            "new_cnt": 0,
+            "merged_cnt": 0,
+            "web_cnt": 0,
+            "app_cnt": 0,
+            "mapp_cnt": 0,
+            "kapp_cnt": 0,
+            "seed_total": 0,
+            "seed_done": 0,
+            "seed_pending": 0,
+        },
+    }
+    conn = conn_db('icp_task')
+    child_res = conn.insert_one(child_doc)
+    child_id = str(child_res.inserted_id)
+    conn.update_one(
+        {"_id": bson.ObjectId(str(parent_task_id))},
+        {"$set": {"icp_child_task_id": child_id}},
+    )
+    child_options = {
+        "task_id": child_id,
+        "parent_task_id": str(parent_task_id),
+        "target": child_doc["target"],
+        "query_type": enabled_miit_types,
+        "type": "icp_enrich",
+    }
+    return child_id, child_options
+
+
+def _dispatch_icp_enrich_child(child_id, child_options):
+    """异步派发关联 ICP 双轨查重子任务；派发失败仅标记子任务异常，不阻塞父任务快轨。"""
+    if not child_id or not child_options:
+        return False
+    try:
+        _request_recon("start", child_options)
+        return True
+    except Exception as e:
+        logger.error(f"Failed to trigger osint-service for icp_enrich child {child_id}: {e}")
+        try:
+            conn_db('icp_task').update_one(
+                {"_id": bson.ObjectId(str(child_id)), "status": TaskStatus.WAITING},
+                {"$set": {"status": "error", "error_msg": f"请求 osint-service 派发 ICP 查重子任务失败: {e}"}},
+            )
+        except Exception:
+            pass
+        return False
+
+
+def _enrich_parent_child_links(items, include_full_seeds=False):
+    """为企业测绘任务列表/详情批量补齐父子双轨关联态、种子摘要与断点续跑标识。"""
+    if not items:
+        return
+    col = conn_db('icp_task')
+    child_oids = []
+    parent_oids = []
+    for item in items:
+        cid = item.get('icp_child_task_id')
+        if cid:
+            try:
+                child_oids.append(bson.ObjectId(str(cid)))
+            except Exception:
+                pass
+        pid = item.get('parent_task_id')
+        if pid:
+            try:
+                parent_oids.append(bson.ObjectId(str(pid)))
+            except Exception:
+                pass
+
+    linked_by_id = {}
+    all_oids = list({*child_oids, *parent_oids})
+    if all_oids:
+        try:
+            for doc in col.find(
+                {"_id": {"$in": all_oids}},
+                {"_id": 1, "name": 1, "status": 1, "is_partial": 1, "egress_wait_state": 1, "statistic": 1, "target": 1, "task_type": 1},
+            ):
+                linked_by_id[str(doc["_id"])] = doc
+        except Exception:
+            pass
+
+    for item in items:
+        cp = item.pop('recon_checkpoint', None)
+        seeds = item.get('seed_companies') if isinstance(item.get('seed_companies'), list) else None
+        if item.get('task_type') == 'icp_enrich':
+            seed_list = seeds or []
+            s_total = len(seed_list)
+            s_done = sum(1 for s in seed_list if isinstance(s, dict) and s.get('status') == 'done')
+            s_pending = max(0, s_total - s_done)
+            item['seed_summary'] = {
+                "total": s_total,
+                "done": s_done,
+                "pending": s_pending,
+                "stream_open": bool(item.get('seed_stream_open')),
+            }
+            if not include_full_seeds:
+                item.pop('seed_companies', None)
+            pid = str(item.get('parent_task_id') or '')
+            parent_doc = linked_by_id.get(pid)
+            if parent_doc:
+                item['parent_task_name'] = parent_doc.get('name') or item.get('parent_task_name') or ''
+                item['parent_task_status'] = parent_doc.get('status') or ''
+                item['parent_task_target'] = parent_doc.get('target') or ''
+        else:
+            item.pop('seed_companies', None)
+            cid = str(item.get('icp_child_task_id') or '')
+            child_doc = linked_by_id.get(cid)
+            if child_doc:
+                item['icp_child_name'] = child_doc.get('name') or ''
+                item['icp_child_status'] = child_doc.get('status') or ''
+                item['icp_child_is_partial'] = bool(child_doc.get('is_partial'))
+                item['icp_child_egress_waiting'] = bool((child_doc.get('egress_wait_state') or {}).get('waiting'))
+                item['icp_child_statistic'] = child_doc.get('statistic') or {}
+
+        has_incomplete_cp = bool(
+            isinstance(cp, dict)
+            and not cp.get('completed')
+            and (cp.get('visited_gids') or cp.get('completed_qts') or cp.get('partial_pages') or cp.get('seed_total'))
+        )
+        has_pending_seeds = bool(
+            item.get('task_type') == 'icp_enrich'
+            and (item.get('seed_summary') or {}).get('pending', 0) > 0
+        )
+        item['has_checkpoint'] = bool(item.get('is_partial') or has_incomplete_cp or has_pending_seeds)
+
+
 def build_auto_group_intent(args):
     """
     从请求参数中提取「自动纳管建组」意图字段。
@@ -143,9 +297,17 @@ class IcpTask(ARLResource):
         data = self.build_data(args=args, collection='icp_task')
         items = data.get('items', [])
         if any(
-            t.get('status') == TaskStatus.DONE
-            and t.get('auto_group')
-            and not t.get('auto_group_claimed')
+            (
+                t.get('status') == TaskStatus.DONE
+                and t.get('auto_group')
+                and not t.get('is_partial')
+                and not t.get('auto_group_claimed')
+            )
+            or (
+                t.get('status') == TaskStatus.DONE
+                and t.get('auto_group')
+                and t.get('icp_enrich_sync_pending')
+            )
             for t in items
         ):
             try:
@@ -159,10 +321,9 @@ class IcpTask(ARLResource):
         if items:
             from app.services.icp_sync_service import enrich_icp_tasks_with_scopes
             enrich_icp_tasks_with_scopes(items)
-            for item in items:
-                cp = item.pop('recon_checkpoint', None)
-                item['has_checkpoint'] = bool(isinstance(cp, dict) and not cp.get('completed') and (cp.get('visited_gids') or cp.get('completed_qts')))
-            if args.get('_id') and len(items) == 1:
+            is_single_detail = bool(args.get('_id') and len(items) == 1)
+            _enrich_parent_child_links(items, include_full_seeds=is_single_detail)
+            if is_single_detail and items[0].get('task_type') != 'icp_enrich':
                 try:
                     tid_str = str(items[0].get('_id'))
                     missing_cnt = conn_db('icp_asset').count_documents({
@@ -262,6 +423,12 @@ class IcpTask(ARLResource):
             result = conn.insert_one(task_data)
             task_id = str(result.inserted_id)
 
+            child_id, child_options = (None, None)
+            if enable_icp:
+                child_id, child_options = _create_icp_enrich_child_doc(
+                    task_id, final_name, official_company_name, f"TYC_{gid}", full_query_type
+                )
+
             options = {
                 "task_id": task_id,
                 "target": f"TYC_{gid}",
@@ -270,6 +437,7 @@ class IcpTask(ARLResource):
                 "invest_ratio": invest_ratio,
                 "query_type": full_query_type,
                 "enable_icp": enable_icp,
+                "icp_child_task_id": child_id or "",
                 "company_name": official_company_name,
                 "name": final_name,
                 "type": "tyc",
@@ -281,9 +449,14 @@ class IcpTask(ARLResource):
             except Exception as e:
                 logger.error(f"Failed to trigger osint-service for tyc task: {e}")
                 conn.update_one({"_id": result.inserted_id, "status": TaskStatus.WAITING}, {"$set": {"status": "error", "error_msg": "请求 osint-service 失败或超时"}})
+                if child_id:
+                    conn.update_one({"_id": bson.ObjectId(child_id), "status": TaskStatus.WAITING}, {"$set": {"status": "error", "seed_stream_open": False, "error_msg": "父任务派发失败，已中止启动"}})
                 return build_ret(ErrorMsg.Error, {"task_id": task_id, "error": "微服务未确认任务派发，请核对任务状态"})
 
-            return build_ret(ErrorMsg.Success, {"task_id": task_id, "matched_tyc": True})
+            if child_id and child_options:
+                _dispatch_icp_enrich_child(child_id, child_options)
+
+            return build_ret(ErrorMsg.Success, {"task_id": task_id, "icp_child_task_id": child_id or "", "matched_tyc": True})
 
         # 分支 2: 未配置天眼查或未匹配到 -> 工信部全维度官方备案直连
         final_query_type = query_type if (query_type and len(query_type) > 1) else ['web', 'app', 'mapp', 'kapp']
@@ -453,6 +626,12 @@ class TycTask(ARLResource):
         result = conn.insert_one(task_data)
         task_id = str(result.inserted_id)
 
+        child_id, child_options = (None, None)
+        if bool(enable_icp):
+            child_id, child_options = _create_icp_enrich_child_doc(
+                task_id, name, official_company_name, f"TYC_{gid}", query_type
+            )
+
         options = {
             "task_id": task_id,
             "target": f"TYC_{gid}",
@@ -461,6 +640,7 @@ class TycTask(ARLResource):
             "invest_ratio": invest_ratio,
             "query_type": query_type,
             "enable_icp": bool(enable_icp),
+            "icp_child_task_id": child_id or "",
             "company_name": official_company_name,
             "name": name
         }
@@ -473,9 +653,15 @@ class TycTask(ARLResource):
         except Exception as e:
             logger.error(f"Failed to trigger osint-service: {e}")
             conn.update_one({"_id": result.inserted_id, "status": TaskStatus.WAITING}, {"$set": {"status": "error", "error_msg": "请求 osint-service 失败或超时"}})
+            if child_id:
+                conn.update_one({"_id": bson.ObjectId(child_id), "status": TaskStatus.WAITING}, {"$set": {"status": "error", "seed_stream_open": False, "error_msg": "父任务派发失败，已中止启动"}})
             return build_ret(ErrorMsg.Error, {"task_id": task_id, "error": "微服务未确认任务派发，请核对任务状态"})
 
-        return build_ret(ErrorMsg.Success, {"task_id": task_id})
+        dispatch_child_fn = globals().get("_dispatch_icp_enrich_child")
+        if child_id and child_options and callable(dispatch_child_fn):
+            dispatch_child_fn(child_id, child_options)
+
+        return build_ret(ErrorMsg.Success, {"task_id": task_id, "icp_child_task_id": child_id or ""})
 
 
 # 资产搜索字段
@@ -684,7 +870,10 @@ def _stop_single_icp_task(task_id: str):
     except Exception:
         return "not_found", {"task_id": task_id, "error": "无效的任务 ID 格式"}
 
-    task = conn_db('icp_task').find_one({"_id": obj_id}, {"_id": 1, "status": 1, "stop_unconfirmed": 1})
+    task = conn_db('icp_task').find_one(
+        {"_id": obj_id},
+        {"_id": 1, "status": 1, "stop_unconfirmed": 1, "icp_child_task_id": 1},
+    )
     if not task:
         return "not_found", {"task_id": task_id, "error": "任务不存在"}
 
@@ -701,7 +890,7 @@ def _stop_single_icp_task(task_id: str):
             {"_id": obj_id, "status": {"$in": [TaskStatus.WAITING, TaskStatus.RUNNING, "waiting", "running"]}},
             {
                 "$set": {"status": TaskStatus.STOP, "end_time": curr_date()},
-                "$unset": {"detail_backfill_running": "", "detail_backfill_prev_status": ""},
+                "$unset": {"detail_backfill_running": "", "detail_backfill_prev_status": "", "egress_wait_state": ""},
             }
         )
         if getattr(res, "matched_count", 1) == 0:
@@ -720,6 +909,16 @@ def _stop_single_icp_task(task_id: str):
         logger.error(f"Failed to stop osint-service task {task_id}: {e}")
         conn_db('icp_task').update_one({"_id": obj_id}, {"$set": {"stop_unconfirmed": True}})
         return "failed", {"task_id": task_id, "error": "微服务未确认停止，请稍后重试停止操作"}
+
+    # 停止天眼查父任务时联动封口并停止关联的 ICP 双轨查重子任务（保留子任务断点）
+    child_tid = str(task.get("icp_child_task_id") or "").strip()
+    if child_tid:
+        try:
+            child_oid = bson.ObjectId(child_tid)
+            conn_db('icp_task').update_one({"_id": child_oid}, {"$set": {"seed_stream_open": False}})
+            _stop_single_icp_task(child_tid)
+        except Exception as child_stop_err:
+            logger.warning(f"Cascade stop icp_child_task_id {child_tid} warning: {child_stop_err}")
 
     conn_db('asset_scope').update_many(
         {"updating_icp_task_id": str(task_id)},
@@ -879,25 +1078,46 @@ class IcpTaskBatchDelete(ARLResource):
                 except Exception as err:
                     logger.warning(f"Invalid task_id format {tid}: {err}")
 
-            # 严格前置拦截：只要待删除列表中包含任何 running / waiting 任务，立即整体拒绝本次删除操作
-            active_tasks = list(conn_db('icp_task').find(
-                {"_id": {"$in": obj_ids}, "status": {"$in": [TaskStatus.RUNNING, TaskStatus.WAITING]}},
-                {"_id": 1, "status": 1}
+            # 严格前置拦截：只要待删除列表（或其关联的 ICP 双轨查重子任务）包含任何 running / waiting 任务，立即整体拒绝
+            selected_docs = list(conn_db('icp_task').find(
+                {"_id": {"$in": obj_ids}},
+                {"_id": 1, "status": 1, "task_type": 1, "icp_child_task_id": 1, "parent_task_id": 1},
             ))
+            active_tasks = [t for t in selected_docs if t.get("status") in (TaskStatus.RUNNING, TaskStatus.WAITING)]
             if active_tasks:
                 return build_ret(
                     {"code": 400, "message": "所选任务中存在正在运行或排队中的任务，请先停止后再删除"},
                     {"active_count": len(active_tasks)}
                 )
+            linked_child_oids = []
+            for t in selected_docs:
+                cid = str(t.get("icp_child_task_id") or "").strip()
+                if cid:
+                    try:
+                        linked_child_oids.append(bson.ObjectId(cid))
+                    except Exception:
+                        pass
+            if linked_child_oids:
+                active_children = list(conn_db('icp_task').find(
+                    {"_id": {"$in": linked_child_oids}, "status": {"$in": [TaskStatus.RUNNING, TaskStatus.WAITING]}},
+                    {"_id": 1},
+                ))
+                if active_children:
+                    return build_ret(
+                        {"code": 400, "message": "所选主任务关联的工信部双轨查重子任务仍在运行或排队中，请先停止后再删除"},
+                        {"active_count": len(active_children)}
+                    )
 
             success_count = 0
             # 停止记录可能来自失败的停止请求，删除前再次确认后台协程已经退出。
             stopped_tasks = conn_db('icp_task').find({"_id": {"$in": obj_ids}, "status": TaskStatus.STOP}, {"_id": 1})
             for stopped in stopped_tasks:
                 _request_recon("stop", {"task_id": str(stopped["_id"])})
+            doc_by_tid = {str(t["_id"]): t for t in selected_docs}
             for tid in task_ids:
                 try:
                     obj_id = bson.ObjectId(tid)
+                    t_meta = doc_by_tid.get(str(tid)) or {}
                     # 原子性状态条件删除，规避并发竞态
                     del_res = conn_db('icp_task').delete_one({
                         "_id": obj_id,
@@ -905,16 +1125,37 @@ class IcpTaskBatchDelete(ARLResource):
                     })
                     del_count = getattr(del_res, 'deleted_count', 0) if del_res else 0
                     if del_count > 0:
-                        conn_db('icp_asset').delete_many({"task_id": str(tid)})
-                        # 级联解绑资产组悬空指针，杜绝幽灵绑定
-                        conn_db('asset_scope').update_many(
-                            {"synced_icp_task_id": str(tid)},
-                            {"$unset": {"synced_icp_task_id": ""}}
-                        )
-                        conn_db('asset_scope').update_many(
-                            {"updating_icp_task_id": str(tid)},
-                            {"$unset": {"updating_icp_task_id": ""}}
-                        )
+                        if t_meta.get("task_type") == "icp_enrich":
+                            # 单独删除子任务不删父任务资产，仅解绑父任务指针
+                            pid = str(t_meta.get("parent_task_id") or "").strip()
+                            if pid:
+                                try:
+                                    conn_db('icp_task').update_one(
+                                        {"_id": bson.ObjectId(pid), "icp_child_task_id": str(tid)},
+                                        {"$unset": {"icp_child_task_id": ""}},
+                                    )
+                                except Exception:
+                                    pass
+                        else:
+                            conn_db('icp_asset').delete_many({"task_id": str(tid)})
+                            cid = str(t_meta.get("icp_child_task_id") or "").strip()
+                            if cid:
+                                try:
+                                    conn_db('icp_task').delete_one({
+                                        "_id": bson.ObjectId(cid),
+                                        "status": {"$nin": [TaskStatus.RUNNING, TaskStatus.WAITING]},
+                                    })
+                                except Exception:
+                                    pass
+                            # 级联解绑资产组悬空指针，杜绝幽灵绑定
+                            conn_db('asset_scope').update_many(
+                                {"synced_icp_task_id": str(tid)},
+                                {"$unset": {"synced_icp_task_id": ""}}
+                            )
+                            conn_db('asset_scope').update_many(
+                                {"updating_icp_task_id": str(tid)},
+                                {"$unset": {"updating_icp_task_id": ""}}
+                            )
                         success_count += 1
                 except Exception as item_err:
                     logger.error(f"Failed to cascade delete icp_task {tid}: {item_err}")
@@ -941,12 +1182,24 @@ class IcpTaskDelete(ARLResource):
             if not task:
                 return build_ret(ErrorMsg.NotFoundTask, {"task_id": task_id})
 
-            # 严格前置拦截：禁止直接删除运行中或排队中的任务
+            # 严格前置拦截：禁止直接删除运行中或排队中的任务（或其关联子任务仍活跃的主任务）
             if task.get("status") in [TaskStatus.RUNNING, TaskStatus.WAITING]:
                 return build_ret(
                     {"code": 400, "message": "无法删除正在运行或排队中的任务，请先手动停止后再行删除"},
                     {"task_id": task_id}
                 )
+
+            child_tid = str(task.get("icp_child_task_id") or "").strip()
+            if child_tid:
+                try:
+                    child_doc = conn_db('icp_task').find_one({"_id": bson.ObjectId(child_tid)}, {"status": 1})
+                    if child_doc and child_doc.get("status") in [TaskStatus.RUNNING, TaskStatus.WAITING]:
+                        return build_ret(
+                            {"code": 400, "message": "关联的工信部双轨查重子任务仍在运行或排队中，请先停止后再删除"},
+                            {"task_id": task_id, "icp_child_task_id": child_tid}
+                        )
+                except Exception:
+                    pass
 
             if task.get("status") == TaskStatus.STOP:
                 _request_recon("stop", {"task_id": str(task_id)})
@@ -958,15 +1211,34 @@ class IcpTaskDelete(ARLResource):
             })
             del_count = getattr(del_res, 'deleted_count', 0) if del_res else 0
             if del_count > 0:
-                conn_db('icp_asset').delete_many({"task_id": str(task_id)})
-                conn_db('asset_scope').update_many(
-                    {"synced_icp_task_id": str(task_id)},
-                    {"$unset": {"synced_icp_task_id": ""}}
-                )
-                conn_db('asset_scope').update_many(
-                    {"updating_icp_task_id": str(task_id)},
-                    {"$unset": {"updating_icp_task_id": ""}}
-                )
+                if task.get("task_type") == "icp_enrich":
+                    pid = str(task.get("parent_task_id") or "").strip()
+                    if pid:
+                        try:
+                            conn_db('icp_task').update_one(
+                                {"_id": bson.ObjectId(pid), "icp_child_task_id": str(task_id)},
+                                {"$unset": {"icp_child_task_id": ""}},
+                            )
+                        except Exception:
+                            pass
+                else:
+                    conn_db('icp_asset').delete_many({"task_id": str(task_id)})
+                    if child_tid:
+                        try:
+                            conn_db('icp_task').delete_one({
+                                "_id": bson.ObjectId(child_tid),
+                                "status": {"$nin": [TaskStatus.RUNNING, TaskStatus.WAITING]},
+                            })
+                        except Exception:
+                            pass
+                    conn_db('asset_scope').update_many(
+                        {"synced_icp_task_id": str(task_id)},
+                        {"$unset": {"synced_icp_task_id": ""}}
+                    )
+                    conn_db('asset_scope').update_many(
+                        {"updating_icp_task_id": str(task_id)},
+                        {"$unset": {"updating_icp_task_id": ""}}
+                    )
 
             return build_ret(ErrorMsg.Success, {"task_id": task_id, "deleted_count": del_count})
         except Exception as e:
@@ -1018,6 +1290,7 @@ def _restart_single_icp_task(task_id: str):
         restart_whitelist = (
             "name", "target", "task_type", "gid", "depth", "invest_ratio",
             "query_type", "enable_icp", "company_name", "group_id",
+            "parent_task_id", "parent_task_name",
         )
         new_task = {k: task[k] for k in restart_whitelist if k in task}
         new_task['status'] = TaskStatus.WAITING
@@ -1026,6 +1299,26 @@ def _restart_single_icp_task(task_id: str):
         new_task['statistic'] = {"asset_cnt": 0}
         new_task['error_msg'] = ""
         new_task['prev_task_id'] = str(task_id)
+        if task.get("task_type") == "icp_enrich":
+            orig_seeds = task.get("seed_companies") or []
+            reset_seeds = [
+                {
+                    "gid": str(s.get("gid") or ""),
+                    "company_name": str(s.get("company_name") or "").strip(),
+                    "status": "pending",
+                    "done_dims": [],
+                    "partial_pages": {},
+                    "added_at": curr_date(),
+                }
+                for s in orig_seeds if isinstance(s, dict) and str(s.get("company_name") or "").strip()
+            ]
+            new_task['seed_companies'] = reset_seeds
+            new_task['seed_stream_open'] = False
+            new_task['statistic'] = {
+                "asset_cnt": 0, "new_cnt": 0, "merged_cnt": 0,
+                "web_cnt": 0, "app_cnt": 0, "mapp_cnt": 0, "kapp_cnt": 0,
+                "seed_total": len(reset_seeds), "seed_done": 0, "seed_pending": len(reset_seeds),
+            }
         if synced_scope_id:
             new_task['synced_scope_id'] = synced_scope_id
 
@@ -1033,6 +1326,15 @@ def _restart_single_icp_task(task_id: str):
         result = conn_db('icp_task').insert_one(new_task)
         new_task_id = str(result.inserted_id)
         task = new_task
+
+        if task.get("task_type") == "icp_enrich" and task.get("parent_task_id"):
+            try:
+                conn_db('icp_task').update_one(
+                    {"_id": bson.ObjectId(str(task["parent_task_id"]))},
+                    {"$set": {"icp_child_task_id": new_task_id}},
+                )
+            except Exception:
+                pass
 
         # 若原任务关联了资产组，记录 updating_icp_task_id，保持原有主指针 synced_icp_task_id 不变
         if synced_scope_id:
@@ -1056,10 +1358,25 @@ def _restart_single_icp_task(task_id: str):
         if isinstance(query_type, str):
             query_type = [q.strip() for q in query_type.split(',') if q.strip()]
 
+        child_id, child_options = (None, None)
         # 重新发起
-        if task.get("task_type") == "tyc":
+        if task.get("task_type") == "icp_enrich":
+            options = {
+                "task_id": new_task_id,
+                "parent_task_id": str(task.get("parent_task_id") or ""),
+                "target": task.get("target") or task.get("name") or "",
+                "query_type": query_type,
+                "type": "icp_enrich",
+            }
+        elif task.get("task_type") == "tyc":
             from app.services.tycClient import TycClient
             client = TycClient()
+            create_child_fn = globals().get("_create_icp_enrich_child_doc")
+            if task.get("enable_icp", True) and callable(create_child_fn):
+                child_id, child_options = create_child_fn(
+                    new_task_id, task.get("name", ""), task.get("company_name") or "",
+                    task.get("target") or f"TYC_{task.get('gid')}", query_type,
+                )
             options = {
                 "task_id": new_task_id,
                 "target": task.get("target") or f"TYC_{task.get('gid')}",
@@ -1068,6 +1385,7 @@ def _restart_single_icp_task(task_id: str):
                 "invest_ratio": task.get("invest_ratio", 0),
                 "query_type": query_type,
                 "enable_icp": task.get("enable_icp", True),
+                "icp_child_task_id": child_id or "",
                 "company_name": task.get("company_name") or "",
                 "name": task.get("name", ""),
                 "type": "tyc",
@@ -1090,6 +1408,14 @@ def _restart_single_icp_task(task_id: str):
                 {"_id": result.inserted_id, "status": TaskStatus.WAITING},
                 {"$set": {"status": "error", "error_msg": "请求 osint-service 失败或超时"}}
             )
+            if child_id:
+                try:
+                    conn_db('icp_task').update_one(
+                        {"_id": bson.ObjectId(child_id), "status": TaskStatus.WAITING},
+                        {"$set": {"status": "error", "seed_stream_open": False, "error_msg": "父任务派发失败，已中止启动"}},
+                    )
+                except Exception:
+                    pass
             # 响应丢失时任务可能已经运行，只清理确认置为失败的新任务关联。
             if synced_scope_id and failed.matched_count:
                 try:
@@ -1101,7 +1427,11 @@ def _restart_single_icp_task(task_id: str):
                     pass
             return False, "trigger_failed", {"task_id": task_id, "error": f"微服务调度失败: {e}"}
 
-        return True, "success", {"old_task_id": task_id, "new_task_id": new_task_id, "updating_task_id": new_task_id}
+        dispatch_child_fn = globals().get("_dispatch_icp_enrich_child")
+        if child_id and child_options and callable(dispatch_child_fn):
+            dispatch_child_fn(child_id, child_options)
+
+        return True, "success", {"old_task_id": task_id, "new_task_id": new_task_id, "updating_task_id": new_task_id, "icp_child_task_id": child_id or ""}
     except Exception as e:
         logger.error(f"Restart task {task_id} failed: {e}")
         return False, "error", {"task_id": task_id, "error": str(e)}
@@ -1184,7 +1514,15 @@ def _build_task_recon_options(task_doc, task_id_str, *, resume=False):
     query_type = task_doc.get("query_type") or ["web"]
     if isinstance(query_type, str):
         query_type = [q.strip() for q in query_type.split(',') if q.strip()]
-    if task_doc.get("task_type") == "tyc":
+    if task_doc.get("task_type") == "icp_enrich":
+        options = {
+            "task_id": task_id_str,
+            "parent_task_id": str(task_doc.get("parent_task_id") or ""),
+            "target": task_doc.get("target") or task_doc.get("name") or "",
+            "query_type": query_type,
+            "type": "icp_enrich",
+        }
+    elif task_doc.get("task_type") == "tyc":
         from app.services.tycClient import TycClient
         client = TycClient()
         options = {
@@ -1195,6 +1533,7 @@ def _build_task_recon_options(task_doc, task_id_str, *, resume=False):
             "invest_ratio": task_doc.get("invest_ratio", 0),
             "query_type": query_type,
             "enable_icp": task_doc.get("enable_icp", True),
+            "icp_child_task_id": str(task_doc.get("icp_child_task_id") or ""),
             "company_name": task_doc.get("company_name") or "",
             "name": task_doc.get("name", ""),
             "type": "tyc",
@@ -1218,7 +1557,7 @@ def _build_task_recon_options(task_doc, task_id_str, *, resume=False):
 class IcpTaskResume(ARLResource):
     @auth
     def post(self, task_id):
-        """从断点原位续跑已停止或失败的测绘任务"""
+        """从断点原位续跑已停止、异常失败或部分完成的测绘任务"""
         try:
             try:
                 obj_id = bson.ObjectId(task_id)
@@ -1232,11 +1571,26 @@ class IcpTaskResume(ARLResource):
             prev_status = task.get("status")
             if prev_status in [TaskStatus.WAITING, TaskStatus.RUNNING, "running"]:
                 return build_ret(ErrorMsg.TaskIsRunning, {"task_id": task_id})
-            if prev_status not in [TaskStatus.STOP, TaskStatus.ERROR, "stop", "error"]:
-                return build_ret(ErrorMsg.Error, {"task_id": task_id, "error": "仅已停止或异常失败的任务支持断点续跑"})
 
             cp = task.get("recon_checkpoint")
-            if not isinstance(cp, dict) or cp.get("completed"):
+            is_partial = bool(task.get("is_partial"))
+            seeds = task.get("seed_companies") if isinstance(task.get("seed_companies"), list) else []
+            has_pending_seeds = bool(
+                task.get("task_type") == "icp_enrich"
+                and any(isinstance(s, dict) and s.get("status") != "done" for s in seeds)
+            )
+            has_usable_cp = bool(
+                is_partial
+                or has_pending_seeds
+                or (isinstance(cp, dict) and not cp.get("completed"))
+            )
+
+            if prev_status in [TaskStatus.DONE, "done"]:
+                if not has_usable_cp:
+                    return build_ret(ErrorMsg.Error, {"task_id": task_id, "error": "该任务已完整完成，无需补跑"})
+            elif prev_status not in [TaskStatus.STOP, TaskStatus.ERROR, "stop", "error"]:
+                return build_ret(ErrorMsg.Error, {"task_id": task_id, "error": "仅已停止、异常失败或部分完成的任务支持断点续跑"})
+            elif not has_usable_cp:
                 return build_ret(ErrorMsg.Error, {"task_id": task_id, "error": "该任务暂无可用断点，请使用重启任务"})
 
             synced_scope_id = task.get("synced_scope_id")
@@ -1257,7 +1611,17 @@ class IcpTaskResume(ARLResource):
 
             conn_db('icp_task').update_one(
                 {"_id": obj_id, "status": prev_status},
-                {"$set": {"status": TaskStatus.WAITING, "end_time": "-", "error_msg": "", "is_resumed": True}},
+                {
+                    "$set": {
+                        "status": TaskStatus.WAITING,
+                        "end_time": "-",
+                        "error_msg": "",
+                        "is_resumed": True,
+                        "is_partial": False,
+                        "partial_reason": "",
+                    },
+                    "$unset": {"egress_wait_state": ""},
+                },
             )
             if synced_scope_id:
                 try:
@@ -1275,7 +1639,15 @@ class IcpTaskResume(ARLResource):
                 logger.error(f"Failed to trigger resume for task {task_id}: {e}")
                 conn_db('icp_task').update_one(
                     {"_id": obj_id, "status": TaskStatus.WAITING},
-                    {"$set": {"status": prev_status, "error_msg": f"断点续跑派发失败: {e}", "is_resumed": False}},
+                    {
+                        "$set": {
+                            "status": prev_status,
+                            "error_msg": f"断点续跑派发失败: {e}",
+                            "is_resumed": False,
+                            "is_partial": is_partial,
+                            "partial_reason": task.get("partial_reason") or "",
+                        }
+                    },
                 )
                 if synced_scope_id:
                     try:
@@ -1286,6 +1658,21 @@ class IcpTaskResume(ARLResource):
                     except Exception:
                         pass
                 return build_ret(ErrorMsg.Error, {"task_id": task_id, "error": f"微服务调度失败: {e}"})
+
+            # 若续跑的是天眼查父任务且其关联 ICP 子任务已终止，自动重新打开并唤醒子任务继续接收后续种子
+            if task.get("task_type") == "tyc" and task.get("icp_child_task_id"):
+                child_tid = str(task.get("icp_child_task_id"))
+                try:
+                    child_doc = conn_db('icp_task').find_one({"_id": bson.ObjectId(child_tid)})
+                    if child_doc and child_doc.get("status") in [TaskStatus.STOP, TaskStatus.ERROR, TaskStatus.DONE, "stop", "error", "done"]:
+                        conn_db('icp_task').update_one(
+                            {"_id": bson.ObjectId(child_tid)},
+                            {"$set": {"status": TaskStatus.WAITING, "seed_stream_open": True, "is_resumed": True, "is_partial": False, "partial_reason": ""}},
+                        )
+                        child_opts = _build_task_recon_options(child_doc, child_tid, resume=True)
+                        _request_recon("resume", child_opts)
+                except Exception as child_res_err:
+                    logger.warning(f"Auto-resume linked icp_enrich child {child_tid} warning: {child_res_err}")
 
             return build_ret(ErrorMsg.Success, {"task_id": str(task_id), "status": "waiting"})
         except Exception as e:

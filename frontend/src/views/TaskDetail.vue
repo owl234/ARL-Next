@@ -1091,7 +1091,7 @@ const displayTitle = computed(() => {
 });
 const isEnterpriseTask = computed(() => {
   const t = route.query?.task_type;
-  return t === 'tyc' || t === 'icp';
+  return t === 'tyc' || t === 'icp' || t === 'icp_enrich';
 });
 const handleBack = () => {
   if (isEnterpriseTask.value) {

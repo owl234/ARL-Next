@@ -11,30 +11,61 @@ def check_domain_black(domain):
     from app.utils import get_logger
     logger = get_logger()
 
+    if not domain or not isinstance(domain, str):
+        return False
+
+    norm_domain = domain.strip().lower().rstrip(".")
+    if not norm_domain:
+        return False
+
     global blackdomain_list
     global blackhexie_list
+
+    # 1. blackdomain.txt：默认走文件指纹热加载；若测试/外部显式注入内存列表则向后兼容
     if blackdomain_list is None:
-        with open(Config.black_domain_path) as f:
-            blackdomain_list = f.readlines()
-
-    for item in blackdomain_list:
-        item = item.strip()
-        if item and (domain == item or domain.endswith("." + item)):
+        from app.utils.blacklist import match_black_domain
+        if match_black_domain(norm_domain) is not None:
             return True
-
-    if blackhexie_list is None:
-        with open(Config.black_hexie_path) as f:
-            blackhexie_list = f.readlines()
-
-    try:
-        for item in blackhexie_list:
-            item = item.strip()
-            _, _, subdomain = tld.parse_tld(domain, fix_protocol=True, fail_silently=True)
-            if subdomain and item and item.strip() in subdomain:
+    else:
+        for item in blackdomain_list:
+            item = str(item).strip().lstrip("\ufeff").lower().rstrip(".")
+            if not item or item.startswith("#"):
+                continue
+            if "*" in item or "?" in item:
+                literal = re.sub(r"[*?.\[\]:]", "", item)
+                if not literal or "." not in item:
+                    continue
+                if item.startswith("*."):
+                    suffix = item[2:]
+                    if "*" not in suffix and "?" not in suffix:
+                        if norm_domain.endswith("." + suffix) and len(norm_domain) > len(suffix) + 1:
+                            return True
+                        continue
+                    pat = r"^.+\." + "".join(".*" if c == "*" else ("." if c == "?" else re.escape(c)) for c in suffix) + r"$"
+                else:
+                    pat = r"^" + "".join(".*" if c == "*" else ("." if c == "?" else re.escape(c)) for c in item) + r"$"
+                if re.match(pat, norm_domain):
+                    return True
+            elif norm_domain == item or norm_domain.endswith("." + item):
                 return True
-    except Exception as e:
-        logger.warning("Error on: {}, {}".format(domain, e))
-        return False
+
+    # 2. blackhexie.txt：默认走文件指纹热加载；若测试/外部显式注入内存列表则向后兼容
+    if blackhexie_list is None:
+        from app.utils.blacklist import match_black_hexie
+        if match_black_hexie(norm_domain) is not None:
+            return True
+    else:
+        try:
+            _, _, subdomain = tld.parse_tld(norm_domain, fix_protocol=True, fail_silently=True)
+            if subdomain:
+                subdomain_lower = subdomain.lower()
+                for item in blackhexie_list:
+                    item = str(item).strip().lstrip("\ufeff")
+                    if item and not item.startswith("#") and item.lower() in subdomain_lower:
+                        return True
+        except Exception as e:
+            logger.warning("Error on: {}, {}".format(domain, e))
+            return False
 
     return False
 

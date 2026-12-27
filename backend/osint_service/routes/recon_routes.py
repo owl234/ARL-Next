@@ -9,26 +9,42 @@ logger = logging.getLogger(__name__)
 background_tasks = set()
 
 async def watchdog_task(app):
-    """异步看门狗：定时轮询 MongoDB 获取最新并发配置并热更新"""
+    """异步看门狗：定时轮询 MongoDB 获取最新并发配置并热更新双轨独立信号量"""
     task_manager = app.get('task_manager')
-    # 第一次获取动态信号量，设置兜底默认值 1
-    semaphore = task_manager.get_semaphore("recon_task", 1, dynamic=True)
+    # 快轨 (TYC) 与慢轨 (ICP / ICP双轨查重 / 详情补全) 独立并发池，互不阻塞
+    tyc_sem = task_manager.get_semaphore("tyc_task", 1, dynamic=True)
+    icp_sem = task_manager.get_semaphore("icp_task", 1, dynamic=True)
+    # 保持旧名称别名同步，兼容外部测试或引用
+    legacy_sem = task_manager.get_semaphore("recon_task", 1, dynamic=True)
     try:
         from clients.job_runner import db
         while True:
             try:
                 db_config = await db.system_config.find_one({"_id": "performance"})
                 limit = db_config.get("osint_concurrency", 1) if db_config else 1
-                if hasattr(semaphore, "set_limit"):
-                    await semaphore.set_limit(limit)
+                for sem in (tyc_sem, icp_sem, legacy_sem):
+                    if hasattr(sem, "set_limit"):
+                        await sem.set_limit(limit)
             except Exception as e:
                 logger.error(f"Watchdog failed to fetch config: {e}")
             await asyncio.sleep(10)
     except asyncio.CancelledError:
         pass
 
+
+def _resolve_lane_semaphore_name(data):
+    """按任务类型隔离并发通道：天眼查走快轨 tyc_task，工信部/双轨补全/详情补全走慢轨 icp_task。"""
+    if not isinstance(data, dict):
+        return "icp_task"
+    if data.get("action") == "backfill_details":
+        return "icp_task"
+    if data.get("type") == "tyc":
+        return "tyc_task"
+    return "icp_task"
+
+
 def submit_recon_job(task_manager, data):
-    """将 Recon 任务提交至受信号量限制的协程池"""
+    """将 Recon 任务提交至对应轨道（快轨 tyc_task / 慢轨 icp_task）的独立动态信号量协程池"""
     task_id = data.get("task_id")
     existing = task_manager.get_task(task_id)
     if existing is not None and not existing.done():
@@ -38,7 +54,8 @@ def submit_recon_job(task_manager, data):
             "本次派发被忽略：该任务已在协程池中运行，未重复启动。"
         )
         return existing
-    semaphore = task_manager.get_semaphore("recon_task", 1, dynamic=True)
+    sem_name = _resolve_lane_semaphore_name(data)
+    semaphore = task_manager.get_semaphore(sem_name, 1, dynamic=True)
     from clients.job_runner import run_recon_job
 
     async def bounded_recon_job():
@@ -128,7 +145,11 @@ def _schedule_abort(task_id, message):
                     {"_id": obj_id, "status": {"$in": ["waiting", "running"]}},
                     {
                         "$set": {"status": "error", "end_time": curr_date(), "error_msg": message},
-                        "$unset": {"detail_backfill_running": "", "detail_backfill_prev_status": ""},
+                        "$unset": {
+                            "detail_backfill_running": "",
+                            "detail_backfill_prev_status": "",
+                            "egress_wait_state": "",
+                        },
                     },
                 )
                 if inspect.iscoroutinefunction(sync_scope_fn):
@@ -147,14 +168,17 @@ def _validate_recon_start_payload(data):
     if not isinstance(task_id, str) or not re.fullmatch(r"[0-9a-fA-F]{24}", task_id):
         return None, web.json_response({"code": 400, "msg": "Invalid task_id"}, status=400)
     task_type = data.get("type")
-    if task_type not in ("icp", "tyc"):
+    if task_type not in ("icp", "tyc", "icp_enrich"):
         return None, web.json_response({"code": 400, "msg": "Invalid task type"}, status=400)
-    # ICP 任务以 target 为查询目标；TYC 任务改由 gid 指定主体，不带 target，
-    # 故校验必须按类型区分，否则会误拒全部 TYC 派发。
+    # ICP 任务以 target 为查询目标；TYC 任务由 gid 指定主体；ICP 双轨查重子任务由 parent_task_id 关联主任务
     if task_type == "icp" and (not isinstance(data.get("target"), str) or not data["target"].strip()):
         return None, web.json_response({"code": 400, "msg": "Invalid target"}, status=400)
     if task_type == "tyc" and not str(data.get("gid") or "").strip():
         return None, web.json_response({"code": 400, "msg": "Invalid gid"}, status=400)
+    if task_type == "icp_enrich":
+        parent_id = data.get("parent_task_id")
+        if not isinstance(parent_id, str) or not re.fullmatch(r"[0-9a-fA-F]{24}", parent_id):
+            return None, web.json_response({"code": 400, "msg": "Invalid parent_task_id"}, status=400)
     return task_id, None
 
 
@@ -258,12 +282,26 @@ async def reconcile_orphan_tasks(app):
                 else:
                     await db['icp_task'].update_one(
                         {"_id": it["_id"]},
-                        {"$set": {
-                            "status": "stop",
-                            "end_time": curr_date(),
-                            "error_msg": "服务异常重启中断，已自动置为已停止，可按需手动重启"
-                        }}
+                        {
+                            "$set": {
+                                "status": "stop",
+                                "end_time": curr_date(),
+                                "error_msg": "服务异常重启中断，已自动置为已停止，可按需手动重启"
+                            },
+                            "$unset": {"egress_wait_state": ""},
+                        }
                     )
+                    # 若被中断的是天眼查父任务，封口子任务种子流避免子任务无限空等
+                    child_tid = it.get("icp_child_task_id")
+                    if child_tid and re.fullmatch(r"[0-9a-fA-F]{24}", str(child_tid)):
+                        try:
+                            from bson import ObjectId
+                            await db['icp_task'].update_one(
+                                {"_id": ObjectId(str(child_tid))},
+                                {"$set": {"seed_stream_open": False}},
+                            )
+                        except Exception:
+                            pass
                 if not was_backfill and inspect.iscoroutinefunction(sync_scope_fn):
                     await sync_scope_fn(it_id, "stop")
                 _schedule_syslog(
@@ -302,9 +340,27 @@ async def reconcile_orphan_tasks(app):
                 if isinstance(query_type, str):
                     query_type = [q.strip() for q in query_type.split(',') if q.strip()]
 
-                is_tyc = wt.get("task_type") == "tyc" or "gid" in wt
+                task_type_val = wt.get("task_type")
+                is_icp_enrich = task_type_val == "icp_enrich" or bool(wt.get("parent_task_id"))
+                is_tyc = (not is_icp_enrich) and (task_type_val == "tyc" or "gid" in wt)
 
-                if is_tyc:
+                if is_icp_enrich:
+                    parent_tid = str(wt.get("parent_task_id") or "")
+                    if not re.fullmatch(r"[0-9a-fA-F]{24}", parent_tid):
+                        await db['icp_task'].update_one(
+                            {"_id": wt["_id"]},
+                            {"$set": {"status": "error", "error_msg": "ICP 查重子任务缺少关联父任务 ID，自愈恢复失败"}}
+                        )
+                        continue
+                    options = {
+                        "task_id": tid,
+                        "parent_task_id": parent_tid,
+                        "target": wt.get("target") or wt.get("name") or "",
+                        "query_type": query_type or ["web", "app", "mapp", "kapp"],
+                        "type": "icp_enrich",
+                        "resume": bool(wt.get("is_resumed") or wt.get("recon_checkpoint") or wt.get("seed_companies")),
+                    }
+                elif is_tyc:
                     if not tyc_id or not tyc_token:
                         logger.warning(f"Task {tid} requires TYC credentials but none configured. Marking as error.")
                         await db['icp_task'].update_one(
@@ -326,6 +382,7 @@ async def reconcile_orphan_tasks(app):
                         "invest_ratio": wt.get("invest_ratio", 0),
                         "query_type": query_type,
                         "enable_icp": wt.get("enable_icp", True),
+                        "icp_child_task_id": str(wt.get("icp_child_task_id") or ""),
                         "company_name": wt.get("company_name", ""),
                         "name": wt.get("name", ""),
                         "type": "tyc",

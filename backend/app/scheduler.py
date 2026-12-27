@@ -448,15 +448,16 @@ def icp_auto_group_scheduler():
     """
     企业全景测绘「自动纳管建组」后台消费器
 
-    背景：该流程原先由前端浏览器页面轮询驱动，关闭或离开页面即暂停追踪，
-    导致主成功路径与前台进程强绑定。此处改为后端统一消费，页面仅负责展示。
-
-    消费条件：icp_task 中 status=done 且 auto_group=true 且尚未被消费的任务。
-    通过 auto_group_claimed 标记做原子领取，规避多实例并发重复建组。
+    消费两类事件：
+    1. 初次建组：status=done 且 auto_group=true 且 is_partial!=true 且尚未被消费的主任务；
+    2. 慢轨增量追补：开启 auto_group 的主任务在关联 ICP 双轨查重子任务回填新域名后置位
+       icp_enrich_sync_pending=true，自动将漏网新域名增量同步至对应资产组（含首次 0 域名兜底建组）。
     """
     query = {
         "status": TaskStatus.DONE,
         "auto_group": True,
+        "is_partial": {"$ne": True},
+        "task_type": {"$ne": "icp_enrich"},
         "$or": [
             {"auto_group_claimed": {"$exists": False}},
             {"auto_group_claimed": False}
@@ -468,6 +469,7 @@ def icp_auto_group_scheduler():
         # 原子领取：仅当仍未领取时才置位，避免并发重复消费
         res = conn('icp_task').update_one(
             {"_id": item["_id"],
+             "is_partial": {"$ne": True},
              "$or": [{"auto_group_claimed": {"$exists": False}},
                      {"auto_group_claimed": False}]},
             {"$set": {"auto_group_claimed": True, "auto_group_claim_time": utils.curr_date()}}
@@ -486,7 +488,128 @@ def icp_auto_group_scheduler():
                 {"$set": {"auto_group_result": "error", "auto_group_msg": str(e)[:500]}}
             )
 
-    return len(claimed)
+    # 第二类：慢轨 ICP 回填新域名后的自动增量追补
+    inc_query = {
+        "status": TaskStatus.DONE,
+        "auto_group": True,
+        "icp_enrich_sync_pending": True,
+    }
+    inc_claimed = []
+    for item in conn('icp_task').find(inc_query).limit(20):
+        res = conn('icp_task').update_one(
+            {"_id": item["_id"], "icp_enrich_sync_pending": True},
+            {"$set": {"icp_enrich_sync_pending": False, "icp_enrich_sync_claim_time": utils.curr_date()}}
+        )
+        if res.modified_count == 1:
+            inc_claimed.append(item)
+
+    for item in inc_claimed:
+        task_id = str(item["_id"])
+        try:
+            process_icp_enrich_incremental_sync(item, task_id)
+        except Exception as e:
+            logger.exception(f"Failed to run incremental auto-group sync for task {task_id}: {e}")
+
+    return len(claimed) + len(inc_claimed)
+
+
+def process_icp_enrich_incremental_sync(task, task_id):
+    """ICP 慢轨查出漏网域名回填后，对已开启 auto_group 的主任务自动增量追补进资产组。"""
+    from app.routes.icp import build_auto_group_payload, perform_icp_sync
+
+    domains = []
+    for asset in conn('icp_asset').find({"task_id": task_id, "query_type": "web"}):
+        d = asset.get('domain') or asset.get('ym')
+        if d and isinstance(d, str):
+            domains.append(d.strip().lower())
+    domains = sorted(set(domains))
+    if not domains:
+        return
+
+    existing_scope_id = str(task.get("synced_scope_id") or task.get("auto_group_scope_id") or "").strip()
+    if existing_scope_id:
+        payload = {
+            "mode": "existing",
+            "scope_id": existing_scope_id,
+            "group_id": task.get("group_id") or "",
+            "selected_domains": domains,
+            "auto_scan": bool(task.get("auto_group_scan")),
+            "task_type": task.get("auto_group_task_type") or "oneshot",
+            "policy_id": task.get("auto_group_policy_id") or "",
+            "interval_hours": int(task.get("auto_group_interval_hours") or 24),
+        }
+        ok, _err, result = perform_icp_sync(task_id, payload)
+        if ok:
+            logger.info(
+                f"Incremental auto-group sync finished for {task_id}: "
+                f"+{result.get('insert_count', 0)} domains into scope {existing_scope_id}"
+            )
+            return
+
+    # 兜底：若天眼查阶段 0 域名导致此前未建组，现由 ICP 补出域名后自动完成建组
+    payload = build_auto_group_payload(task, domains)
+    ok, _err, result = perform_icp_sync(task_id, payload)
+    logger.info(f"Fallback auto-group creation after ICP enrich for {task_id}: {len(domains)} domains, ok={ok}")
+
+
+def osint_egress_alert_scheduler():
+    """
+    消费 OSINT 企业测绘全出口封禁挂起/超时告警事件，通过 unified_push 发送去重通知。
+    """
+    from app.utils.push import unified_push
+
+    col = conn('icp_task')
+    sent = 0
+    for item in col.find({"egress_alert_pending": {"$exists": True}}).limit(20):
+        alert = item.get("egress_alert_pending")
+        if not isinstance(alert, dict):
+            col.update_one({"_id": item["_id"]}, {"$unset": {"egress_alert_pending": ""}})
+            continue
+        # 原子摘除待消费事件，规避多实例重复推送
+        res = col.update_one(
+            {"_id": item["_id"], "egress_alert_pending": alert},
+            {"$unset": {"egress_alert_pending": ""}},
+        )
+        if getattr(res, "modified_count", 0) != 1:
+            continue
+
+        event = str(alert.get("event") or "")
+        scope = str(alert.get("scope") or "miit")
+        scope_label = "工信部 ICP" if scope == "miit" else "天眼查"
+        task_name = item.get("name") or item.get("target") or str(item["_id"])
+        reason = alert.get("reason") or "所有可用出口均被封禁"
+        probe_min = max(1, int(round(int(alert.get("probe_interval_sec") or 600) / 60)))
+        max_wait_sec = int(alert.get("max_wait_sec") or 0)
+        cap_desc = f"{max_wait_sec // 3600} 小时" if max_wait_sec >= 3600 else (f"{max_wait_sec // 60} 分钟" if max_wait_sec > 0 else "不限时")
+
+        if event == "wait_started":
+            title = f"[ARL-Next] 企业测绘出口全封禁告警：{task_name}"
+            content = (
+                f"任务名称：{task_name}\n"
+                f"受阻服务：{scope_label}\n"
+                f"阻断原因：{reason}\n"
+                f"当前状态：本机直连与所有绑定代理均被封禁，任务已进入挂起自愈等待。\n"
+                f"自动探活：每约 {probe_min} 分钟探测一次是否解封（最大等待上限：{cap_desc}）。\n"
+                f"处理建议：前往「系统设置 -> 代理与出口策略」新增可用代理节点或重置冷却，任务将在 5 秒内自动唤醒恢复。"
+            )
+        elif event == "wait_timeout":
+            title = f"[ARL-Next] 企业测绘封禁等待超时中止：{task_name}"
+            content = (
+                f"任务名称：{task_name}\n"
+                f"受阻服务：{scope_label}\n"
+                f"阻断原因：{reason}\n"
+                f"探测轮次：已连续探活 {alert.get('wait_rounds', 0)} 轮，达到等待上限（{cap_desc}）。\n"
+                f"处理结果：任务已保留精确断点并安全中止（已抓取资产完整保留）。补充可用代理或解封后，可在任务详情页一键点击「补跑未完成部分」。"
+            )
+        else:
+            continue
+
+        try:
+            if unified_push("osint_egress_alert", title, content):
+                sent += 1
+        except Exception as e:
+            logger.warning(f"osint_egress_alert_scheduler push error for {item.get('_id')}: {e}")
+    return sent
 
 
 def process_icp_auto_group(task, task_id):
@@ -1726,8 +1849,14 @@ def run_forever():
         # 计划任务调度
         task_schedule.task_scheduler()
 
-        # 企业全景测绘自动纳管建组（原前端轮询职责下沉至后端）
+        # 企业全景测绘自动纳管建组与慢轨 ICP 增量追补
         icp_auto_group_scheduler()
+
+        # OSINT 全出口封禁挂起/超时告警去重推送
+        try:
+            osint_egress_alert_scheduler()
+        except Exception as alert_err:
+            logger.debug(f"osint_egress_alert_scheduler tick error: {alert_err}")
 
         # Worker 运行时并发与配置目标空闲对齐（弥补任务执行中缩容暂缓的场景）
         try:

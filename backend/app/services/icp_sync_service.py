@@ -38,6 +38,10 @@ def enrich_icp_tasks_with_scopes(items):
     scope_by_name = {s["name"]: s for s in matched_scopes}
 
     for item in items:
+        if item.get('task_type') == 'icp_enrich':
+            item['sync_badge_status'] = 'child_backfill'
+            item['has_increment'] = False
+            continue
         stat = item.get('statistic') or {}
         web_cnt = stat.get('web_cnt', 0)
 

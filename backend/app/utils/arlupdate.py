@@ -2025,6 +2025,64 @@ def migrate_nuclei_push_options():
         log.error(f"migrate_nuclei_push_options error: {e}")
 
 
+def migrate_osint_dual_track_and_egress_config():
+    """平滑演进：为存量配置补齐 OSINT 探活间隔/最大封禁等待上限默认值与 osint_egress_alert 告警订阅（单次迁移，保留后续手动关闭）"""
+    import logging
+    import time
+    log = logging.getLogger()
+    sys_db = conn_db("system_config")
+    migration_id = "migration_osint_dual_track_egress"
+    record = sys_db.find_one({"_id": migration_id})
+    if record and record.get("status") == "completed":
+        return
+
+    try:
+        updated = False
+        proxy_doc = sys_db.find_one({"_id": "proxy_config"})
+        if isinstance(proxy_doc, dict):
+            osint_pol = (proxy_doc.get("policies") or {}).get("osint")
+            if isinstance(osint_pol, dict):
+                patch_set = {}
+                if "probe_interval_sec" not in osint_pol:
+                    patch_set["policies.osint.probe_interval_sec"] = 600
+                if "max_block_wait_sec" not in osint_pol:
+                    patch_set["policies.osint.max_block_wait_sec"] = 86400
+                if patch_set:
+                    sys_db.update_one({"_id": "proxy_config"}, {"$set": patch_set})
+                    updated = True
+
+        general = sys_db.find_one({"_id": "general_config"})
+        if isinstance(general, dict):
+            push_opts = general.get("push_options")
+            if isinstance(push_opts, list) and "osint_egress_alert" not in push_opts:
+                sys_db.update_one(
+                    {"_id": "general_config"},
+                    {"$addToSet": {"push_options": "osint_egress_alert"}},
+                )
+                updated = True
+
+        try:
+            conn_db("icp_task").create_index("parent_task_id")
+        except Exception as idx_err:
+            log.warning(f"migrate_osint_dual_track_and_egress_config index warning: {idx_err}")
+
+        if updated:
+            from app.config import clear_system_config_cache, bump_system_config_version
+            from app.services.proxy_service import clear_proxy_local_cache
+            clear_proxy_local_cache()
+            clear_system_config_cache()
+            bump_system_config_version()
+
+        sys_db.update_one(
+            {"_id": migration_id},
+            {"$set": {"status": "completed", "completed_at": int(time.time())}},
+            upsert=True,
+        )
+        log.info("migrate_osint_dual_track_and_egress_config completed (updated=%s).", updated)
+    except Exception as e:
+        log.error(f"migrate_osint_dual_track_and_egress_config error: {e}")
+
+
 def migrate_nuclei_result_template_source():
     """
     平滑补齐存量 nuclei_result / asset_nuclei_result 文档的 template_source 字段：
@@ -2773,6 +2831,7 @@ def arl_update():
         _run_step("ensure_packet_lease_schema", ensure_packet_lease_schema)
         _run_step("ensure_proxy_config_schema", ensure_proxy_config_schema)
         _run_step("migrate_nuclei_push_options", migrate_nuclei_push_options)
+        _run_step("migrate_osint_dual_track_and_egress_config", migrate_osint_dual_track_and_egress_config)
         _run_step("migrate_query_plugin_defaults", migrate_query_plugin_defaults)
         _run_step("migrate_query_plugin_alienvault_key", migrate_query_plugin_alienvault_key)
         _run_step("migrate_nuclei_result_template_source", migrate_nuclei_result_template_source)

@@ -4,9 +4,10 @@ import time
 from datetime import datetime, timezone, timedelta
 from motor.motor_asyncio import AsyncIOMotorClient
 from bson import ObjectId
-from .tyc_async import AsyncTycClient
+from .tyc_async import AsyncTycClient, TycAllExitsBlockedError
 import re
 import random
+import threading
 
 logger = logging.getLogger(__name__)
 MONGO_URI = "mongodb://admin:admin@mongodb:27017/?authSource=admin"
@@ -86,16 +87,331 @@ async def _wait_waf_cooldown_once(myicp, task_id, scene, insert_syslog=None):
 async def _claim_recon_task(task_id, allowed_statuses=("waiting",), is_resume=False):
     status_filter = allowed_statuses[0] if len(allowed_statuses) == 1 else {"$in": list(allowed_statuses)}
     set_fields = {"status": "running"}
+    unset_fields = {"egress_wait_state": ""}
     if is_resume:
         set_fields["end_time"] = "-"
         set_fields["error_msg"] = ""
+        set_fields["is_partial"] = False
+        set_fields["partial_reason"] = ""
     else:
         set_fields["start_time"] = curr_date()
     result = await db['icp_task'].update_one(
         {"_id": ObjectId(task_id), "status": status_filter},
-        {"$set": set_fields}
+        {"$set": set_fields, "$unset": unset_fields}
     )
     return result.matched_count == 1
+
+
+_LOCK_GUARD = threading.Lock()
+_PARENT_ASSET_LOCKS = {}
+_CHILD_SEED_LOCKS = {}
+
+
+def _get_scoped_async_lock(store, key):
+    try:
+        loop_id = id(asyncio.get_running_loop())
+    except RuntimeError:
+        loop_id = 0
+    full_key = (loop_id, str(key))
+    with _LOCK_GUARD:
+        lock = store.get(full_key)
+        if lock is None:
+            lock = asyncio.Lock()
+            store[full_key] = lock
+        return lock
+
+
+def _get_parent_asset_lock(parent_task_id):
+    return _get_scoped_async_lock(_PARENT_ASSET_LOCKS, parent_task_id)
+
+
+def _get_child_seed_lock(child_task_id):
+    return _get_scoped_async_lock(_CHILD_SEED_LOCKS, child_task_id)
+
+
+async def _push_seed_company(child_task_id, gid, company_name):
+    """原子追加企业官方全称至关联 ICP 子任务的持久化种子队列（按 gid/名称幂等去重）。"""
+    if not child_task_id:
+        return False
+    cname = str(company_name or "").strip()
+    gid_str = str(gid or "").strip()
+    if not cname:
+        return False
+    lock = _get_child_seed_lock(child_task_id)
+    async with lock:
+        doc = await db['icp_task'].find_one(
+            {"_id": ObjectId(str(child_task_id))},
+            {"seed_companies": 1, "statistic": 1},
+        )
+        if not doc:
+            return False
+        seeds = list(doc.get("seed_companies") or [])
+        cname_low = cname.lower()
+        for existing in seeds:
+            if not isinstance(existing, dict):
+                continue
+            if gid_str and str(existing.get("gid") or "").strip() == gid_str:
+                return False
+            if str(existing.get("company_name") or "").strip().lower() == cname_low:
+                return False
+        seeds.append({
+            "gid": gid_str,
+            "company_name": cname,
+            "status": "pending",
+            "done_dims": [],
+            "partial_pages": {},
+            "added_at": curr_date(),
+        })
+        stat = dict(doc.get("statistic") or {})
+        done_cnt = sum(1 for s in seeds if isinstance(s, dict) and s.get("status") == "done")
+        stat["seed_total"] = len(seeds)
+        stat["seed_done"] = done_cnt
+        stat["seed_pending"] = max(0, len(seeds) - done_cnt)
+        await db['icp_task'].update_one(
+            {"_id": ObjectId(str(child_task_id))},
+            {"$set": {"seed_companies": seeds, "statistic": stat}},
+        )
+        return True
+
+
+async def _seal_seed_stream(child_task_id):
+    """天眼查快轨结束（完成/停止/异常）后封口关联 ICP 子任务种子流，通知慢轨消化完剩余种子即可收尾。"""
+    if not child_task_id:
+        return
+    try:
+        lock = _get_child_seed_lock(child_task_id)
+        async with lock:
+            await db['icp_task'].update_one(
+                {"_id": ObjectId(str(child_task_id))},
+                {"$set": {"seed_stream_open": False, "seed_stream_closed_at": curr_date()}},
+            )
+    except Exception as e:
+        logger.debug(f"_seal_seed_stream error for {child_task_id}: {e}")
+
+
+class _EgressWaitTracker:
+    """
+    全出口封禁挂起探活控制器（供 MIIT 列表与 TYC 共用）：
+    - 约每 10 分钟（probe_interval_sec ±10% 抖动，可配置）单探针检测是否解封（进程级作用域互斥锁防惊群）；
+    - 等待期间每 5s 热感知：手动停止 / 管理员重置冷却 / MongoDB 新增或启用代理节点；
+    - 连续全封上限默认 24 小时（max_block_wait_sec，可配置，0=不限时），任一请求成功即重置连续计时；
+    - 实时维护 icp_task.egress_wait_state 与 egress_alert_pending（供后端统一消息推送去重消费）。
+    """
+
+    def __init__(self, task_id, router, scope, insert_syslog=None, *, poll_interval_sec=5.0):
+        self.task_id = str(task_id)
+        self.router = router
+        self.scope = str(scope or "miit").strip().lower() or "miit"
+        self.insert_syslog = insert_syslog
+        self.poll_interval_sec = max(0.05, float(poll_interval_sec))
+        self.started_at = None
+        self.wait_rounds = 0
+        self.timed_out = False
+        self.last_reason = ""
+        self._alert_started_emitted = False
+
+    async def _log(self, level, title, msg):
+        if callable(self.insert_syslog):
+            try:
+                await self.insert_syslog(level, title, msg)
+            except Exception:
+                pass
+
+    async def _clear_wait_state(self):
+        try:
+            await db['icp_task'].update_one(
+                {"_id": ObjectId(self.task_id)},
+                {"$unset": {"egress_wait_state": ""}},
+            )
+        except Exception:
+            pass
+
+    async def _emit_alert_event(self, event, reason, *, probe_interval_sec=600, max_wait_sec=86400):
+        try:
+            await db['icp_task'].update_one(
+                {"_id": ObjectId(self.task_id)},
+                {"$set": {
+                    "egress_alert_pending": {
+                        "event": event,
+                        "scope": self.scope,
+                        "reason": str(reason or "所有可用出口均被封禁")[:200],
+                        "started_at": int(self.started_at or time.time()),
+                        "wait_rounds": int(self.wait_rounds),
+                        "probe_interval_sec": int(probe_interval_sec),
+                        "max_wait_sec": int(max_wait_sec),
+                        "created_at": curr_date(),
+                    }
+                }},
+            )
+        except Exception:
+            pass
+
+    async def mark_recovered(self):
+        """任意一次业务请求成功后调用，清空连续封禁计时与挂起状态。"""
+        was_waiting = self.started_at is not None
+        self.started_at = None
+        self.wait_rounds = 0
+        self.timed_out = False
+        self._alert_started_emitted = False
+        if was_waiting:
+            await self._clear_wait_state()
+
+    async def wait_until_ready(self, scene, reason=""):
+        """
+        挂起等待直到出口可用（新代理/重置冷却/到达 10 分钟探活点），或因手动停止/超时返回 False。
+        """
+        import os as _os
+        import sys as _sys
+        _sys.path.append(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
+        from proxy_router import (
+            get_scope_last_probe_failed_ts,
+            get_scope_probe_lock,
+            mark_scope_probe_failed,
+        )
+
+        self.last_reason = str(reason or "所有可用出口均处于封禁/冷却状态")
+        scope_label = "工信部" if self.scope == "miit" else "天眼查"
+
+        if self.started_at is None:
+            self.started_at = time.time()
+            self.wait_rounds = 0
+            self._alert_started_emitted = False
+        else:
+            # 上一轮探活仍失败，写入进程级作用域失败时间戳供其他并发任务避让惊群
+            mark_scope_probe_failed(self.scope)
+
+        while True:
+            if not await _task_is_running(self.task_id):
+                await self._clear_wait_state()
+                return False
+
+            # 先热重载一次代理配置，防止在进入等待前管理员已新加可用代理或已重置冷却
+            try:
+                if await self.router.reload_config_from_db(db):
+                    await self._clear_wait_state()
+                    await self._log("info", "出口恢复", f"{scope_label}检测到新可用代理或冷却已解除，立即继续执行。")
+                    return True
+            except Exception:
+                pass
+
+            max_wait_sec = self.router.get_max_block_wait_sec()
+            probe_interval_sec = self.router.get_probe_interval_sec()
+
+            if not self._alert_started_emitted:
+                self._alert_started_emitted = True
+                await self._emit_alert_event(
+                    "wait_started",
+                    self.last_reason,
+                    probe_interval_sec=probe_interval_sec,
+                    max_wait_sec=max_wait_sec,
+                )
+
+            now = time.time()
+            elapsed = now - self.started_at
+            if max_wait_sec > 0 and elapsed >= max_wait_sec:
+                self.timed_out = True
+                await self._clear_wait_state()
+                await self._emit_alert_event(
+                    "wait_timeout",
+                    self.last_reason,
+                    probe_interval_sec=probe_interval_sec,
+                    max_wait_sec=max_wait_sec,
+                )
+                await self._log(
+                    "warning",
+                    "出口封禁超时",
+                    f"{scene}连续全出口封禁已达上限（{int(max_wait_sec // 60)} 分钟，共探活 {self.wait_rounds} 轮），"
+                    f"已保存精确断点并中止，补充可用代理或解封后可一键补跑未完成部分。",
+                )
+                return False
+
+            probe_wait = self.router.compute_probe_wait_sec(jitter_ratio=0.1)
+            if max_wait_sec > 0:
+                remaining_budget = max(0.0, max_wait_sec - elapsed)
+                probe_wait = min(probe_wait, remaining_budget)
+                if probe_wait <= 0:
+                    continue
+
+            self.wait_rounds += 1
+            next_probe_at = now + probe_wait
+            deadline_at = (self.started_at + max_wait_sec) if max_wait_sec > 0 else 0
+
+            wait_state = {
+                "waiting": True,
+                "scope": self.scope,
+                "scene": str(scene or ""),
+                "reason": self.last_reason[:200],
+                "started_at": int(self.started_at),
+                "next_probe_at": int(next_probe_at),
+                "deadline_at": int(deadline_at),
+                "wait_rounds": int(self.wait_rounds),
+                "probe_interval_sec": int(probe_interval_sec),
+                "max_wait_sec": int(max_wait_sec),
+                "updated_at": int(now),
+            }
+            try:
+                await db['icp_task'].update_one(
+                    {"_id": ObjectId(self.task_id)},
+                    {"$set": {"egress_wait_state": wait_state}},
+                )
+            except Exception:
+                pass
+
+            cap_tip = f"总上限 {int(max_wait_sec // 60)} 分钟" if max_wait_sec > 0 else "不限时"
+            await self._log(
+                "warning",
+                "出口封禁等待",
+                f"{scene}命中全出口封禁（{self.last_reason}），挂起等待约 {int(round(probe_wait))}s 后发起第 {self.wait_rounds} 轮探活"
+                f"（{cap_tip}；期间新增可用代理或重置冷却将在 5s 内自动唤醒）。",
+            )
+
+            while time.time() < next_probe_at:
+                if not await _task_is_running(self.task_id):
+                    await self._clear_wait_state()
+                    return False
+                if max_wait_sec > 0 and (time.time() - self.started_at) >= max_wait_sec:
+                    break
+                sleep_slice = min(self.poll_interval_sec, max(0.05, next_probe_at - time.time()))
+                await asyncio.sleep(sleep_slice)
+                if not await _task_is_running(self.task_id):
+                    await self._clear_wait_state()
+                    return False
+                try:
+                    if await self.router.reload_config_from_db(db):
+                        await self._clear_wait_state()
+                        await self._log(
+                            "info",
+                            "出口热重载恢复",
+                            f"检测到{scope_label}已有新可用代理节点或冷却被重置，立即唤醒继续执行（{scene}）。",
+                        )
+                        return True
+                except Exception:
+                    pass
+
+            if max_wait_sec > 0 and (time.time() - self.started_at) >= max_wait_sec:
+                continue
+
+            # 到达探活点：通过进程级作用域探测锁防止多并发任务同时醒来惊群连撞
+            probe_lock = get_scope_probe_lock(self.scope)
+            async with probe_lock:
+                if not await _task_is_running(self.task_id):
+                    await self._clear_wait_state()
+                    return False
+                try:
+                    if await self.router.reload_config_from_db(db):
+                        await self._clear_wait_state()
+                        await self._log("info", "出口恢复", f"{scope_label}出口已由其他任务探活恢复，立即继续执行。")
+                        return True
+                except Exception:
+                    pass
+                recent_fail_ts = get_scope_last_probe_failed_ts(self.scope)
+                recent_window = min(30.0, max(2.0, probe_interval_sec * 0.25))
+                if recent_fail_ts > 0 and (time.time() - recent_fail_ts) < recent_window:
+                    await self._log("info", "探活避让", f"同域其他任务刚刚探测仍处于封禁，顺延至下一轮探活以避免重复撞封。")
+                    continue
+                self.router.release_for_probe()
+                await self._log("info", "出口探活", f"到达探活周期，正在对{scope_label}出口发起第 {self.wait_rounds} 轮解封探测（{scene}）...")
+                return True
 
 
 async def _build_osint_proxy_router(options=None, syslog_cb=None, service_scope=""):
@@ -165,13 +481,15 @@ async def run_recon_job(options):
         await run_tyc_job(options)
     elif recon_type == "icp":
         await run_icp_job(options)
+    elif recon_type == "icp_enrich":
+        await run_icp_enrich_job(options)
 
 
-async def _sync_scope_after_task_completion(task_id, task_status, error_msg=""):
+async def _sync_scope_after_task_completion(task_id, task_status, error_msg="", is_partial=False):
     try:
         scope_doc = await db['asset_scope'].find_one({"updating_icp_task_id": str(task_id)})
         if scope_doc:
-            if task_status == "done":
+            if task_status == "done" and not is_partial:
                 await db['asset_scope'].update_one(
                     {"_id": scope_doc["_id"], "updating_icp_task_id": str(task_id)},
                     {
@@ -185,6 +503,19 @@ async def _sync_scope_after_task_completion(task_id, task_status, error_msg=""):
                     }
                 )
                 logger.info(f"Promoted updating_icp_task_id {task_id} to synced_icp_task_id for scope {scope_doc['_id']}")
+            elif task_status == "done" and is_partial:
+                await db['asset_scope'].update_one(
+                    {"_id": scope_doc["_id"], "updating_icp_task_id": str(task_id)},
+                    {
+                        "$set": {
+                            "last_update_error": error_msg or "后台测绘任务因出口封禁仅部分完成，已保留原有完整资产视图，请补跑后再更新",
+                            "last_update_error_task_id": str(task_id),
+                            "last_update_error_time": curr_date()
+                        },
+                        "$unset": {"updating_icp_task_id": ""}
+                    }
+                )
+                logger.warning(f"Blocked overwriting synced_icp_task_id for scope {scope_doc['_id']} because task {task_id} is partial")
             elif task_status == "error":
                 await db['asset_scope'].update_one(
                     {"_id": scope_doc["_id"], "updating_icp_task_id": str(task_id)},
@@ -209,15 +540,22 @@ async def _sync_scope_after_task_completion(task_id, task_status, error_msg=""):
 
 
 async def _finish_recon_task(task_id, task_status, update_data):
+    if isinstance(update_data, dict):
+        unset_part = dict(update_data.get("$unset") or {})
+        unset_part["egress_wait_state"] = ""
+        update_data = {**update_data, "$unset": unset_part}
     result = await db['icp_task'].update_one(
         {"_id": ObjectId(task_id), "status": "running"}, update_data
     )
     # 停止或删除后到达的旧结果不能切换资产组当前数据。
     if result.matched_count:
         err_msg = ""
+        is_partial = False
         if isinstance(update_data, dict):
-            err_msg = (update_data.get("$set") or {}).get("error_msg", "")
-        await _sync_scope_after_task_completion(task_id, task_status, error_msg=err_msg)
+            set_part = update_data.get("$set") or {}
+            err_msg = set_part.get("error_msg", "") or set_part.get("partial_reason", "")
+            is_partial = bool(set_part.get("is_partial"))
+        await _sync_scope_after_task_completion(task_id, task_status, error_msg=err_msg, is_partial=is_partial)
 
 
 async def _abort_recon_task(task_id, title, message):
@@ -284,39 +622,32 @@ async def run_icp_job(options):
             await _abort_recon_task(task_id, "ICP查询", "任务派发参数不完整(缺少 task_id 或查询目标)，无法启动查询")
         return
 
-    allowed = ("waiting", "stop", "error") if is_resume else ("waiting",)
+    allowed = ("waiting", "stop", "error", "done") if is_resume else ("waiting",)
     if not await _claim_recon_task(task_id, allowed_statuses=allowed, is_resume=is_resume):
         logger.warning(f"ICP task {task_id} claim rejected (already running or not in claimable state)")
         await _log_rejected_claim(task_id, "ICP查询")
         return
 
-    total_assets = 0
+    total_assets_holder = [0]
     error_msg = []
     counts = {"web": 0, "app": 0, "mapp": 0, "kapp": 0}
     completed_qts = set()
+    partial_pages = {}
+    task_assets_index = {"web": {}, "app": {}, "mapp": {}, "kapp": {}}
+    doc_sources = {}
+    known_named_lics = {"app": set(), "mapp": set(), "kapp": set()}
     if is_resume:
         task_doc = await db['icp_task'].find_one({"_id": ObjectId(task_id)}, {"recon_checkpoint": 1, "statistic": 1})
         cp = (task_doc or {}).get("recon_checkpoint") or {}
         completed_qts = set(cp.get("completed_qts") or [])
-        # 清理未完成维度的半成品记录并按已完成维度精确重算计数，防止中途中断维度在续跑时产生重复记录与统计双计
-        uncompleted_qts = [q for q in query_types if q not in completed_qts]
-        if uncompleted_qts:
-            try:
-                await db['icp_asset'].delete_many({"task_id": task_id, "query_type": {"$in": uncompleted_qts}})
-            except Exception as del_err:
-                logger.warning(f"Failed to clean partial icp_asset for resume {task_id}: {del_err}")
-        stat = (task_doc or {}).get("statistic") or {}
-        for k in counts:
-            if k in completed_qts:
-                try:
-                    existing_cnt = await db['icp_asset'].count_documents({"task_id": task_id, "query_type": k})
-                except Exception:
-                    existing_cnt = int(stat.get(f"{k}_cnt") or 0)
-                counts[k] = existing_cnt if existing_cnt > 0 else int(stat.get(f"{k}_cnt") or 0)
-            else:
-                counts[k] = 0
-        total_assets = sum(counts.values())
-    
+        raw_pp = cp.get("partial_pages")
+        if isinstance(raw_pp, dict):
+            partial_pages = {str(k): dict(v) for k, v in raw_pp.items() if isinstance(v, dict)}
+        # 保留已入库的前序分页资产，从 MongoDB 重建内存去重索引与精准计数，续跑直接从截断页起增量去重追加
+        await _hydrate_task_state_from_db(
+            task_id, task_assets_index, doc_sources, known_named_lics, counts, total_assets_holder
+        )
+
     # We must import ymicp dynamically since we are in clients/
     import sys
     import os
@@ -339,7 +670,7 @@ async def run_icp_job(options):
         "mapp": myicp.ymMiniApp,
         "kapp": myicp.ymKuaiApp,
     }
-    
+
     async def insert_syslog(level, title, message):
         log_doc = {
             "task_id": task_id,
@@ -355,85 +686,118 @@ async def run_icp_job(options):
 
     async def update_stats():
         await db['icp_task'].update_one({"_id": ObjectId(task_id)}, {"$set": {"statistic": {
-            "asset_cnt": total_assets,
+            "asset_cnt": total_assets_holder[0],
             "web_cnt": counts.get("web", 0),
             "app_cnt": counts.get("app", 0),
             "mapp_cnt": counts.get("mapp", 0),
             "kapp_cnt": counts.get("kapp", 0)
         }}})
 
+    async def save_icp_checkpoint(completed=False):
+        try:
+            await db['icp_task'].update_one(
+                {"_id": ObjectId(task_id)},
+                {"$set": {"recon_checkpoint": {
+                    "completed_qts": sorted(completed_qts),
+                    "partial_pages": dict(partial_pages),
+                    "completed": bool(completed),
+                    "updated_at": curr_date(),
+                }}}
+            )
+        except Exception as cp_err:
+            logger.debug(f"Failed to persist ICP checkpoint for {task_id}: {cp_err}")
+
     sys_proxy = await _resolve_system_proxy(options)
     proxy_router = await _build_osint_proxy_router(options, syslog_cb=insert_syslog, service_scope="miit")
     if hasattr(myicp, "attach_proxy_router"):
         myicp.attach_proxy_router(proxy_router)
+    wait_tracker = _EgressWaitTracker(task_id, proxy_router, "miit", insert_syslog=insert_syslog)
     if proxy_router.has_structured_policy and proxy_router.get_mode() != "direct_only":
         await insert_syslog(
             "info", "出口策略",
             f"OSINT 出口策略模式: {proxy_router.get_mode()}，已绑定备用代理节点 {len(proxy_router.nodes)} 个"
         )
     if is_resume:
-        await insert_syslog("info", "断点续跑", f"ICP 任务从断点恢复执行，已完成维度: {sorted(completed_qts) or '无'}")
+        await insert_syslog(
+            "info", "断点续跑",
+            f"ICP 任务从断点恢复执行（已入库 {total_assets_holder[0]} 条），已完成维度: {sorted(completed_qts) or '无'}"
+        )
     else:
         await insert_syslog("info", "ICP查询", f"任务开始运行，目标: {target}，类型: {query_types}")
 
+    timed_out = False
+    stopped = False
     try:
         for idx, qt in enumerate(query_types):
             if qt in completed_qts:
                 continue
-            # 实时检测任务是否被主动终止
-            task_info = await db['icp_task'].find_one({"_id": ObjectId(task_id)}, {"status": 1})
-            if not task_info or task_info.get("status") != "running":
+            if not await _task_is_running(task_id):
                 await insert_syslog("warning", "任务中止", "检测到 ICP 查询任务已被手动停止，退出执行流程。")
                 logger.info(f"ICP task {task_id} manually stopped.")
+                stopped = True
                 return
 
             if idx > 0:
                 await asyncio.sleep(random.uniform(2.0, 5.0))
-                
+
             if qt in handlers:
+                start_page = max(1, int((partial_pages.get(qt) or {}).get("next_page") or 1))
                 try:
-                    # 全局 WAF 熔断：等待冷却后重试一次（仅一次），而非永久跳过该维度
                     _waf_check = getattr(myicp, "_is_global_waf_blocked", None)
                     if callable(_waf_check) and _waf_check():
-                        waited = await _wait_waf_cooldown_once(myicp, task_id, f"{qt}查询")
-                        if not waited:
-                            error_msg.append(f"{qt}: 出口网络被创宇盾封禁，跳过该维度查询")
-                            await insert_syslog("warning", f"{qt}查询", "检测到出口网络触发创宇盾封禁，跳过该维度查询，稍后可重跑补全")
-                            continue
-                        # 长等待后复查任务状态：等待期间用户可能已手动停止
-                        if not await _task_is_running(task_id):
+                        recovered = await wait_tracker.wait_until_ready(f"{qt}查询", "出口网络触发创宇盾封禁")
+                        if not recovered:
+                            if wait_tracker.timed_out:
+                                timed_out = True
+                                partial_pages[qt] = {"next_page": start_page}
+                                error_msg.append(f"{qt}: 全出口封禁等待超时（已保留断点）")
+                                await save_icp_checkpoint(completed=False)
+                                break
+                            stopped = True
                             return
-                    await insert_syslog("info", f"{qt}查询", f"开始获取 {qt} 资产数据...")
-                    dim_state = {"page_persisted": False, "count": 0}
+                        if hasattr(myicp, "reset_waf_state"):
+                            myicp.reset_waf_state()
+                    page_tip = f"（从第 {start_page} 页续抓）" if start_page > 1 else ""
+                    await insert_syslog("info", f"{qt}查询", f"开始获取 {qt} 资产数据{page_tip}...")
+                    dim_state = {"page_persisted": False, "count": 0, "last_page": start_page - 1}
                     dataid_to_docid = {}
                     if hasattr(myicp, "attach_task_hooks"):
                         async def _icp_progress_cb(_sp, _stage, message, _qt=qt):
                             await insert_syslog("info", f"{_qt}查询", message)
 
                         async def _icp_page_cb(_sp, items_batch, _page_num, _total_pages, _qt=qt, _state=dim_state, _id_map=dataid_to_docid):
-                            nonlocal total_assets
                             if not await _task_is_running(task_id):
                                 return
-                            docs = []
+                            await wait_tracker.mark_recovered()
+                            _state["page_persisted"] = True
+                            _state["last_page"] = _page_num
+                            batch_new = 0
                             for asset in items_batch:
                                 doc = dict(asset)
                                 doc.pop('_id', None)
-                                doc_id = ObjectId()
-                                doc['_id'] = doc_id
-                                doc['task_id'] = task_id
-                                doc['query_type'] = _qt
-                                doc['source'] = 'icp'
-                                if doc.get('dataId') is not None:
-                                    _id_map[str(doc['dataId'])] = doc_id
-                                docs.append(doc)
-                            if not docs:
-                                return
-                            _state["page_persisted"] = True
-                            await db['icp_asset'].insert_many(docs, ordered=False)
-                            _state["count"] += len(docs)
-                            total_assets += len(docs)
-                            counts[_qt] += len(docs)
-                            await update_stats()
+                                is_new = await _upsert_task_asset(
+                                    task_id=task_id,
+                                    query_type=_qt,
+                                    asset=doc,
+                                    company_name=doc.get("unitName") or target,
+                                    task_assets_index=task_assets_index,
+                                    source="icp",
+                                    doc_sources=doc_sources,
+                                )
+                                if is_new:
+                                    batch_new += 1
+                                    _state["count"] += 1
+                                    if doc.get('dataId') is not None:
+                                        key_lookup = (doc.get("serviceName") or doc.get("name") or doc.get("serviceLicence") or doc.get("domain") or "").strip().lower()
+                                        mapped_id = task_assets_index.get(_qt, {}).get(key_lookup)
+                                        if mapped_id is not None:
+                                            _id_map[str(doc['dataId'])] = mapped_id
+                            if batch_new > 0:
+                                counts[_qt] += batch_new
+                                total_assets_holder[0] += batch_new
+                                await update_stats()
+                            partial_pages[_qt] = {"next_page": int(_page_num) + 1, "total_pages": int(_total_pages or _page_num)}
+                            await save_icp_checkpoint(completed=False)
 
                         async def _icp_detail_cb(_sp, enriched_items, _qt=qt, _id_map=dataid_to_docid):
                             if not await _task_is_running(task_id):
@@ -463,50 +827,83 @@ async def run_icp_job(options):
                         async def _icp_should_stop_cb():
                             return not await _task_is_running(task_id)
 
+                        async def _icp_blocked_cb(_sp, stage_label, reason):
+                            return await wait_tracker.wait_until_ready(stage_label, reason)
+
                         myicp.attach_task_hooks(
                             progress_cb=_icp_progress_cb,
                             page_cb=_icp_page_cb,
                             detail_cb=_icp_detail_cb,
                             should_stop_cb=_icp_should_stop_cb,
-                            wait_on_detail_waf=True,
+                            on_all_exits_blocked_cb=_icp_blocked_cb,
+                            wait_on_detail_waf=False,
                         )
 
                     try:
+                        res = await handlers[qt](target, "", "", proxy=sys_proxy, start_page=start_page)
+                    except TypeError:
                         res = await handlers[qt](target, "", "", proxy=sys_proxy)
                     finally:
                         if hasattr(myicp, "attach_task_hooks"):
                             myicp.attach_task_hooks()
 
                     if not await _task_is_running(task_id):
+                        stopped = True
                         return
                     if res.get("code") == 200 and res.get("params"):
-                        if res["params"].get("_stopped"):
+                        prm = res["params"]
+                        if prm.get("_stopped"):
+                            stopped = True
                             return
-                        assets = res["params"].get("list", [])
+                        await wait_tracker.mark_recovered()
+                        assets = prm.get("list", [])
                         if not dim_state["page_persisted"]:
+                            batch_new = 0
                             if assets:
                                 for asset in assets:
-                                    asset.pop('_id', None)
-                                    asset['task_id'] = task_id
-                                    asset['query_type'] = qt
-                                    asset.setdefault('source', 'icp')
-                                await db['icp_asset'].insert_many(assets, ordered=False)
-                            total_assets += len(assets)
-                            counts[qt] += len(assets)
+                                    doc = dict(asset)
+                                    doc.pop('_id', None)
+                                    if await _upsert_task_asset(
+                                        task_id=task_id,
+                                        query_type=qt,
+                                        asset=doc,
+                                        company_name=doc.get("unitName") or target,
+                                        task_assets_index=task_assets_index,
+                                        source="icp",
+                                        doc_sources=doc_sources,
+                                    ):
+                                        batch_new += 1
+                            total_assets_holder[0] += batch_new
+                            counts[qt] += batch_new
                             await update_stats()
-                            assets_count = len(assets)
+                            assets_count = batch_new
                         else:
                             assets_count = dim_state["count"]
 
-                        await insert_syslog("info", f"{qt}查询", f"获取完成，共计 {assets_count} 条资产")
+                        # 检查是否分页截断或全出口封禁超时
+                        if prm.get("_waf_timeout") or prm.get("_truncated_page") is not None:
+                            trunc_page = int(prm.get("_truncated_page") or (dim_state["last_page"] + 1) or start_page)
+                            partial_pages[qt] = {
+                                "next_page": trunc_page,
+                                "total_pages": int(prm.get("_total_pages") or trunc_page),
+                            }
+                            p_reason = prm.get("_partial_reason") or "分页因风控拦截提前终止"
+                            error_msg.append(f"{qt}: 第 {trunc_page} 页起中断（{p_reason}）")
+                            await save_icp_checkpoint(completed=False)
+                            if prm.get("_waf_timeout") or wait_tracker.timed_out:
+                                timed_out = True
+                                break
+                            continue
 
-                        # 详情降级/上限截断可观测：上游在 params 上回传缺口与跳过统计，避免"任务成功但列大面积空白"
-                        missing = res["params"].get("_detail_missing") or 0
-                        skipped_cap = res["params"].get("_detail_skipped_cap") or 0
-                        circuit_break = bool(res["params"].get("_detail_circuit_break") or res["params"].get("_detail_waf"))
+                        await insert_syslog("info", f"{qt}查询", f"获取完成，本轮新增 {assets_count} 条资产（维度累计 {counts[qt]} 条）")
+
+                        # 详情降级/上限截断可观测
+                        missing = prm.get("_detail_missing") or 0
+                        skipped_cap = prm.get("_detail_skipped_cap") or 0
+                        circuit_break = bool(prm.get("_detail_circuit_break") or prm.get("_detail_waf"))
                         if missing or skipped_cap or circuit_break:
                             reasons = []
-                            if res["params"].get("_detail_waf"):
+                            if prm.get("_detail_waf"):
                                 reasons.append("触发创宇盾风控熔断")
                             elif circuit_break:
                                 reasons.append("详情接口连续失败触发保护熔断")
@@ -522,10 +919,15 @@ async def run_icp_job(options):
                                 f"数据已入库（基础备案号已保留），部分详情未补全：共 {missing} 条无详情（{reason_text}）"
                             )
                         completed_qts.add(qt)
-                        await db['icp_task'].update_one(
-                            {"_id": ObjectId(task_id)},
-                            {"$set": {"recon_checkpoint": {"completed_qts": sorted(completed_qts), "updated_at": curr_date()}}}
-                        )
+                        partial_pages.pop(qt, None)
+                        await save_icp_checkpoint(completed=False)
+                    elif res.get("waf_timeout") or wait_tracker.timed_out:
+                        timed_out = True
+                        partial_pages[qt] = {"next_page": start_page}
+                        err_text = res.get("message") or res.get("msg") or "全出口封禁等待超时"
+                        error_msg.append(f"{qt}: {err_text}")
+                        await save_icp_checkpoint(completed=False)
+                        break
                     elif res.get("code") != 200:
                         err_text = res.get('msg') or res.get('message') or 'error'
                         error_msg.append(f"{qt}: {err_text}")
@@ -535,22 +937,37 @@ async def run_icp_job(options):
                     error_msg.append(f"{qt} error: {str(e)}")
                     await insert_syslog("error", f"{qt}查询", f"执行过程发生异常: {str(e)}")
     finally:
+        await wait_tracker._clear_wait_state()
         cleanup_fn = getattr(myicp, "cleanup", None)
         if callable(cleanup_fn):
             try:
                 await cleanup_fn()
             except Exception:
                 pass
-        
-    # 终态判定口径（与 TYC 任务保持一致）：
-    # 只要成功抓取到资产即视为完成，确保前端【同步】资产组按钮畅通；
-    # 仅当未入库任何资产且存在致命错误时，才标记为异常失败。
-    task_status = "done" if total_assets > 0 else ("error" if error_msg else "done")
-    all_qts_completed = all(q in completed_qts for q in query_types)
+
+    if stopped or not await _task_is_running(task_id):
+        return
+
+    total_assets = total_assets_holder[0]
+    all_qts_completed = all(q in completed_qts for q in query_types) and not partial_pages
+    is_partial = False
+    partial_reason = ""
+    if timed_out or (not all_qts_completed and total_assets > 0):
+        if total_assets > 0:
+            task_status = "done"
+            is_partial = True
+            partial_reason = "; ".join(error_msg) if error_msg else "因出口封禁超时仅部分完成，已保留断点支持补跑"
+        else:
+            task_status = "error"
+    else:
+        task_status = "done" if total_assets > 0 else ("error" if error_msg else "done")
+
     update_data = {
         "$set": {
             "status": task_status,
             "end_time": curr_date(),
+            "is_partial": is_partial,
+            "partial_reason": partial_reason,
             "statistic": {
                 "asset_cnt": total_assets,
                 "web_cnt": counts["web"],
@@ -560,7 +977,8 @@ async def run_icp_job(options):
             },
             "recon_checkpoint": {
                 "completed_qts": sorted(completed_qts),
-                "completed": bool(task_status == "done" and all_qts_completed),
+                "partial_pages": dict(partial_pages),
+                "completed": bool(task_status == "done" and all_qts_completed and not is_partial),
                 "updated_at": curr_date(),
             },
         }
@@ -568,8 +986,13 @@ async def run_icp_job(options):
     if error_msg:
         update_data["$set"]["error_msg"] = "; ".join(error_msg)
     await _finish_recon_task(task_id, task_status, update_data)
-    await insert_syslog("info", "任务完成", f"ICP查询任务执行结束，共获取 {total_assets} 条资产")
-    logger.info(f"ICP query task {task_id} completed.")
+    finish_tip = (
+        f"ICP查询任务部分完成（已获取 {total_assets} 条资产，剩余未完成维度/分页已保留断点可一键补跑）"
+        if is_partial
+        else f"ICP查询任务执行结束，共获取 {total_assets} 条资产"
+    )
+    await insert_syslog("warning" if is_partial else "info", "任务完成", finish_tip)
+    logger.info(f"ICP query task {task_id} completed (status={task_status}, partial={is_partial}).")
 
 
 def _apply_nested_tyc_icp_detail(item, detail_key):
@@ -754,7 +1177,7 @@ def _build_asset_merge_fields(query_type, asset, company_name=None):
     return update_fields
 
 
-async def _upsert_task_asset(task_id, query_type, asset, company_name, task_assets_index, source="tyc", doc_sources=None):
+async def _upsert_task_asset(task_id, query_type, asset, company_name, task_assets_index, source="tyc", doc_sources=None, running_check_task_id=None):
     """
     统一任务全局资产去重与智能增量合并引擎：
     1. 网站备案 (web)：按标准化域名 (domain/ym) 全局去重；
@@ -768,7 +1191,7 @@ async def _upsert_task_asset(task_id, query_type, asset, company_name, task_asse
     冲突处理：智能增量合并，以最新记录优先更新主体 unitName 与非空技术字段，不重复计入资产总数。
     返回值：is_new (bool) - 是否为首发新资产
     """
-    if not await _task_is_running(task_id):
+    if not await _task_is_running(running_check_task_id or task_id):
         return False
 
     key = None
@@ -906,17 +1329,55 @@ async def _upsert_task_asset(task_id, query_type, asset, company_name, task_asse
         return True
 
 
-async def _run_company_icp_enrichment(task_id, company_name, myicp, task_assets_index, counts, total_assets_holder, insert_syslog, update_stats, proxy=None, known_named_lics=None, enabled_miit_types=None, doc_sources=None, detail_waf_waited=None):
+async def _run_company_icp_enrichment(
+    task_id,
+    company_name,
+    myicp,
+    task_assets_index,
+    counts,
+    total_assets_holder,
+    insert_syslog,
+    update_stats,
+    proxy=None,
+    known_named_lics=None,
+    enabled_miit_types=None,
+    doc_sources=None,
+    detail_waf_waited=None,
+    *,
+    asset_task_id=None,
+    asset_lock=None,
+    wait_tracker=None,
+    done_dims=None,
+    partial_pages=None,
+    on_dim_progress=None,
+):
     """
-    针对指定企业主体发起工信部官方备案双轨查重与补全
+    针对指定企业主体发起工信部官方备案双轨查重与补全。
+    - asset_task_id: 资产落库归属的任务 ID（双轨子任务场景为 parent_task_id，单任务兼容场景为 task_id）；
+    - task_id: 运行态校验与日志归属的任务 ID；
+    - 返回摘要字典：{"all_completed", "done_dims", "partial_pages", "timed_out", "stopped", "new_by_qt", "merged_by_qt"}。
     """
+    target_asset_task_id = str(asset_task_id or task_id)
+    done_dims_set = set(done_dims or [])
+    partial_pages_map = {str(k): dict(v) for k, v in (partial_pages or {}).items() if isinstance(v, dict)}
+    new_by_qt = {"web": 0, "app": 0, "mapp": 0, "kapp": 0}
+    merged_by_qt = {"web": 0, "app": 0, "mapp": 0, "kapp": 0}
+    summary = {
+        "all_completed": True,
+        "done_dims": done_dims_set,
+        "partial_pages": partial_pages_map,
+        "timed_out": False,
+        "stopped": False,
+        "new_by_qt": new_by_qt,
+        "merged_by_qt": merged_by_qt,
+    }
     if not company_name or not myicp:
-        return
+        return summary
 
-    # 检查任务是否中止
-    task_info = await db['icp_task'].find_one({"_id": ObjectId(task_id)}, {"status": 1})
-    if not task_info or task_info.get("status") != "running":
-        return
+    if not await _task_is_running(task_id):
+        summary["all_completed"] = False
+        summary["stopped"] = True
+        return summary
 
     await insert_syslog("info", "工信部查重", f"正在对主体【{company_name}】发起工信部官方备案双轨查重与补全...")
 
@@ -926,32 +1387,65 @@ async def _run_company_icp_enrichment(task_id, company_name, myicp, task_assets_
         "mapp": (myicp.ymMiniApp, "小程序"),
         "kapp": (myicp.ymKuaiApp, "快应用"),
     }
+    target_qts = [qt for qt in handlers if enabled_miit_types is None or qt in enabled_miit_types]
 
-    for qt, (handler, label) in handlers.items():
-        if enabled_miit_types is not None and qt not in enabled_miit_types:
+    async def _notify_dim_progress():
+        if callable(on_dim_progress):
+            try:
+                res_p = on_dim_progress(sorted(done_dims_set), dict(partial_pages_map), dict(new_by_qt), dict(merged_by_qt))
+                if asyncio.iscoroutine(res_p):
+                    await res_p
+            except Exception:
+                pass
+
+    for qt in target_qts:
+        if qt in done_dims_set:
             continue
-        # 实时检测任务是否被主动终止
-        task_info = await db['icp_task'].find_one({"_id": ObjectId(task_id)}, {"status": 1})
-        if not task_info or task_info.get("status") != "running":
+        handler, label = handlers[qt]
+        if not await _task_is_running(task_id):
             logger.info(f"Task {task_id} manually stopped during ICP enrichment.")
-            return
+            summary["all_completed"] = False
+            summary["stopped"] = True
+            return summary
 
-        # 全局 WAF 熔断：等待冷却后重试一次（仅一次），而非永久跳过剩余类型
+        start_page = max(1, int((partial_pages_map.get(qt) or {}).get("next_page") or 1))
+
+        # 全局 WAF 熔断：接入统一 10 分钟探活 + 5s 热重载等待（兼容旧单任务回退 _wait_waf_cooldown_once）
         _waf_check = getattr(myicp, "_is_global_waf_blocked", None)
         if callable(_waf_check) and _waf_check():
-            waited = await _wait_waf_cooldown_once(myicp, task_id, "工信部查重", insert_syslog)
-            if not waited:
-                await insert_syslog("warning", "工信部查重", f"主体【{company_name}】检测到出口网络触发创宇盾熔断，跳过该类型补全")
-                continue
-            # 长等待后复查任务状态：等待期间用户可能已手动停止
-            task_info = await db['icp_task'].find_one({"_id": ObjectId(task_id)}, {"status": 1})
-            if not task_info or task_info.get("status") != "running":
-                logger.info(f"Task {task_id} manually stopped during WAF cooldown wait.")
-                return
+            if wait_tracker is not None:
+                recovered = await wait_tracker.wait_until_ready(f"主体【{company_name}】{label}查重", "工信部出口触发创宇盾封禁")
+                if not recovered:
+                    if wait_tracker.timed_out:
+                        summary["timed_out"] = True
+                        summary["all_completed"] = False
+                        partial_pages_map[qt] = {"next_page": start_page}
+                        await _notify_dim_progress()
+                        return summary
+                    summary["stopped"] = True
+                    summary["all_completed"] = False
+                    return summary
+                if hasattr(myicp, "reset_waf_state"):
+                    myicp.reset_waf_state()
+            else:
+                waited = await _wait_waf_cooldown_once(myicp, task_id, "工信部查重", insert_syslog)
+                if not waited:
+                    await insert_syslog("warning", "工信部查重", f"主体【{company_name}】检测到出口网络触发创宇盾熔断，跳过该类型补全")
+                    summary["all_completed"] = False
+                    continue
+                if not await _task_is_running(task_id):
+                    logger.info(f"Task {task_id} manually stopped during WAF cooldown wait.")
+                    summary["stopped"] = True
+                    summary["all_completed"] = False
+                    return summary
 
         await asyncio.sleep(random.uniform(8.0, 15.0))
+        if not await _task_is_running(task_id):
+            summary["stopped"] = True
+            summary["all_completed"] = False
+            return summary
 
-        dim_state = {"page_persisted": False, "new_count": 0, "merged_count": 0}
+        dim_state = {"page_persisted": False, "new_count": 0, "merged_count": 0, "last_page": start_page - 1}
         if hasattr(myicp, "attach_task_hooks"):
             async def _enrich_progress_cb(_sp, _stage, message, _label=label):
                 await insert_syslog("info", f"工信部查重·{_label}", message)
@@ -968,168 +1462,234 @@ async def _run_company_icp_enrichment(task_id, company_name, myicp, task_assets_
             async def _enrich_page_cb(_sp, items_batch, _page_num, _total_pages, _qt=qt, _state=dim_state):
                 if not await _task_is_running(task_id):
                     return
+                if wait_tracker is not None:
+                    await wait_tracker.mark_recovered()
                 _state["page_persisted"] = True
-                batch_new = 0
-                for asset in items_batch:
-                    doc = dict(asset)
-                    doc.pop('_id', None)
-                    is_new = await _upsert_task_asset(
-                        task_id=task_id,
-                        query_type=_qt,
-                        asset=doc,
-                        company_name=company_name,
-                        task_assets_index=task_assets_index,
-                        source="icp",
-                        doc_sources=doc_sources,
-                    )
-                    if is_new:
-                        batch_new += 1
-                        _state["new_count"] += 1
-                    else:
-                        _state["merged_count"] += 1
-                    if known_named_lics is not None and _qt in known_named_lics:
-                        sn = (doc.get("serviceName") or doc.get("name") or doc.get("appName") or "").strip()
-                        lic_v = (doc.get("serviceLicence") or doc.get("serviceFilingNumber") or doc.get("liscense") or "").strip().lower()
-                        if sn and lic_v:
-                            known_named_lics[_qt].add(lic_v)
-                if batch_new > 0:
-                    counts[_qt] = counts.get(_qt, 0) + batch_new
-                    total_assets_holder[0] += batch_new
-                    await update_stats()
+                _state["last_page"] = int(_page_num)
+
+                async def _do_upsert_page():
+                    batch_new = 0
+                    for asset in items_batch:
+                        doc = dict(asset)
+                        doc.pop('_id', None)
+                        is_new = await _upsert_task_asset(
+                            task_id=target_asset_task_id,
+                            query_type=_qt,
+                            asset=doc,
+                            company_name=company_name,
+                            task_assets_index=task_assets_index,
+                            source="icp",
+                            doc_sources=doc_sources,
+                            running_check_task_id=task_id,
+                        )
+                        if is_new:
+                            batch_new += 1
+                            _state["new_count"] += 1
+                            new_by_qt[_qt] = new_by_qt.get(_qt, 0) + 1
+                        else:
+                            _state["merged_count"] += 1
+                            merged_by_qt[_qt] = merged_by_qt.get(_qt, 0) + 1
+                        if known_named_lics is not None and _qt in known_named_lics:
+                            sn = (doc.get("serviceName") or doc.get("name") or doc.get("appName") or "").strip()
+                            lic_v = (doc.get("serviceLicence") or doc.get("serviceFilingNumber") or doc.get("liscense") or "").strip().lower()
+                            if sn and lic_v:
+                                known_named_lics[_qt].add(lic_v)
+                    if batch_new > 0:
+                        counts[_qt] = counts.get(_qt, 0) + batch_new
+                        total_assets_holder[0] += batch_new
+                        await update_stats()
+
+                if asset_lock is not None:
+                    async with asset_lock:
+                        await _do_upsert_page()
+                else:
+                    await _do_upsert_page()
+
+                partial_pages_map[_qt] = {"next_page": int(_page_num) + 1, "total_pages": int(_total_pages or _page_num)}
+                await _notify_dim_progress()
 
             async def _enrich_detail_cb(_sp, enriched_items, _qt=qt, _state=dim_state):
                 if not await _task_is_running(task_id):
                     return
-                index_dict = task_assets_index.setdefault(_qt, {})
-                stat_changed = False
-                for item in enriched_items:
-                    raw_name = (item.get("serviceName") or item.get("name") or item.get("appName") or "").strip()
-                    lic = (item.get("serviceLicence") or item.get("serviceFilingNumber") or item.get("liscense") or "").strip()
-                    name_key = raw_name.lower() if raw_name else ""
-                    lic_key = lic.lower() if lic else ""
-                    if known_named_lics is not None and _qt in known_named_lics and raw_name and lic_key:
-                        known_named_lics[_qt].add(lic_key)
 
-                    name_doc_id = index_dict.get(name_key) if name_key else None
-                    lic_doc_id = index_dict.get(lic_key) if lic_key else None
-                    doc_copy = dict(item)
-                    doc_copy.pop('_id', None)
-                    extra_fields = {
-                        k: v for k, v in doc_copy.items()
-                        if k not in ("_id", "task_id", "query_type") and v not in (None, "")
-                    }
+                async def _do_detail_merge():
+                    index_dict = task_assets_index.setdefault(_qt, {})
+                    stat_changed = False
+                    for item in enriched_items:
+                        raw_name = (item.get("serviceName") or item.get("name") or item.get("appName") or "").strip()
+                        lic = (item.get("serviceLicence") or item.get("serviceFilingNumber") or item.get("liscense") or "").strip()
+                        name_key = raw_name.lower() if raw_name else ""
+                        lic_key = lic.lower() if lic else ""
+                        if known_named_lics is not None and _qt in known_named_lics and raw_name and lic_key:
+                            known_named_lics[_qt].add(lic_key)
 
-                    if name_doc_id and lic_doc_id and name_doc_id != lic_doc_id:
-                        await _upsert_task_asset(
-                            task_id=task_id,
-                            query_type=_qt,
-                            asset=doc_copy,
-                            company_name=company_name,
-                            task_assets_index=task_assets_index,
-                            source="icp",
-                            doc_sources=doc_sources,
-                        )
-                        if extra_fields:
-                            await db['icp_asset'].update_one({"_id": name_doc_id}, {"$set": extra_fields})
-                        await _delete_asset_doc(db['icp_asset'], lic_doc_id)
-                        index_dict[lic_key] = name_doc_id
-                        if counts.get(_qt, 0) > 0:
-                            counts[_qt] -= 1
-                        if total_assets_holder[0] > 0:
-                            total_assets_holder[0] -= 1
-                        if _state["new_count"] > 0:
-                            _state["new_count"] -= 1
-                        _state["merged_count"] += 1
-                        stat_changed = True
-                    else:
-                        target_id = lic_doc_id or name_doc_id
-                        is_new = await _upsert_task_asset(
-                            task_id=task_id,
-                            query_type=_qt,
-                            asset=doc_copy,
-                            company_name=company_name,
-                            task_assets_index=task_assets_index,
-                            source="icp",
-                            doc_sources=doc_sources,
-                        )
-                        resolved_id = target_id or index_dict.get(name_key) or index_dict.get(lic_key)
-                        if resolved_id and extra_fields:
-                            await db['icp_asset'].update_one({"_id": resolved_id}, {"$set": extra_fields})
-                        if is_new:
-                            _state["new_count"] += 1
-                            counts[_qt] = counts.get(_qt, 0) + 1
-                            total_assets_holder[0] += 1
+                        name_doc_id = index_dict.get(name_key) if name_key else None
+                        lic_doc_id = index_dict.get(lic_key) if lic_key else None
+                        doc_copy = dict(item)
+                        doc_copy.pop('_id', None)
+                        extra_fields = {
+                            k: v for k, v in doc_copy.items()
+                            if k not in ("_id", "task_id", "query_type") and v not in (None, "")
+                        }
+
+                        if name_doc_id and lic_doc_id and name_doc_id != lic_doc_id:
+                            await _upsert_task_asset(
+                                task_id=target_asset_task_id,
+                                query_type=_qt,
+                                asset=doc_copy,
+                                company_name=company_name,
+                                task_assets_index=task_assets_index,
+                                source="icp",
+                                doc_sources=doc_sources,
+                                running_check_task_id=task_id,
+                            )
+                            if extra_fields:
+                                await db['icp_asset'].update_one({"_id": name_doc_id}, {"$set": extra_fields})
+                            await _delete_asset_doc(db['icp_asset'], lic_doc_id)
+                            index_dict[lic_key] = name_doc_id
+                            if counts.get(_qt, 0) > 0:
+                                counts[_qt] -= 1
+                            if total_assets_holder[0] > 0:
+                                total_assets_holder[0] -= 1
+                            if _state["new_count"] > 0:
+                                _state["new_count"] -= 1
+                            if new_by_qt.get(_qt, 0) > 0:
+                                new_by_qt[_qt] -= 1
+                            _state["merged_count"] += 1
+                            merged_by_qt[_qt] = merged_by_qt.get(_qt, 0) + 1
                             stat_changed = True
-                if stat_changed:
-                    await update_stats()
+                        else:
+                            target_id = lic_doc_id or name_doc_id
+                            is_new = await _upsert_task_asset(
+                                task_id=target_asset_task_id,
+                                query_type=_qt,
+                                asset=doc_copy,
+                                company_name=company_name,
+                                task_assets_index=task_assets_index,
+                                source="icp",
+                                doc_sources=doc_sources,
+                                running_check_task_id=task_id,
+                            )
+                            resolved_id = target_id or index_dict.get(name_key) or index_dict.get(lic_key)
+                            if resolved_id and extra_fields:
+                                await db['icp_asset'].update_one({"_id": resolved_id}, {"$set": extra_fields})
+                            if is_new:
+                                _state["new_count"] += 1
+                                new_by_qt[_qt] = new_by_qt.get(_qt, 0) + 1
+                                counts[_qt] = counts.get(_qt, 0) + 1
+                                total_assets_holder[0] += 1
+                                stat_changed = True
+                    if stat_changed:
+                        await update_stats()
 
-            allow_detail_waf_wait = bool(detail_waf_waited is None or not detail_waf_waited[0])
-            if allow_detail_waf_wait and detail_waf_waited is not None:
-                detail_waf_open_fn = getattr(myicp, "_detail_waf_open", None)
-                if callable(detail_waf_open_fn) and detail_waf_open_fn():
-                    detail_waf_waited[0] = True
+                if asset_lock is not None:
+                    async with asset_lock:
+                        await _do_detail_merge()
+                else:
+                    await _do_detail_merge()
+
+            async def _enrich_blocked_cb(_sp, stage_label, reason):
+                if wait_tracker is not None:
+                    return await wait_tracker.wait_until_ready(stage_label, reason)
+                return False
+
+            # 主列表双轨补全中，详情阶段全封默认降级保留基础备案号、不拖长列表进度的策略
             myicp.attach_task_hooks(
                 progress_cb=_enrich_progress_cb,
                 page_cb=_enrich_page_cb,
                 detail_cb=_enrich_detail_cb,
                 should_stop_cb=_enrich_should_stop_cb,
                 skip_detail_fn=_enrich_skip_detail_fn,
-                wait_on_detail_waf=allow_detail_waf_wait,
+                on_all_exits_blocked_cb=(_enrich_blocked_cb if wait_tracker is not None else None),
+                wait_on_detail_waf=False,
             )
 
         try:
             try:
-                res = await handler(company_name, "", "", proxy=proxy)
+                try:
+                    res = await handler(company_name, "", "", proxy=proxy, start_page=start_page)
+                except TypeError:
+                    res = await handler(company_name, "", "", proxy=proxy)
             finally:
                 if hasattr(myicp, "attach_task_hooks"):
                     myicp.attach_task_hooks()
 
             if not await _task_is_running(task_id):
                 logger.info(f"Task {task_id} manually stopped during ICP enrichment.")
-                return
+                summary["stopped"] = True
+                summary["all_completed"] = False
+                return summary
             if res.get("code") == 200 and res.get("params") and res["params"].get("_stopped"):
                 logger.info(f"Task {task_id} stopped cleanly during MIIT pagination/detail.")
-                return
+                summary["stopped"] = True
+                summary["all_completed"] = False
+                return summary
 
             if res.get("code") == 200 and res.get("params"):
-                assets = res["params"].get("list", [])
+                prm = res["params"]
+                if wait_tracker is not None:
+                    await wait_tracker.mark_recovered()
+                assets = prm.get("list", [])
                 if not dim_state["page_persisted"]:
-                    batch_new = 0
-                    if assets:
-                        for asset in assets:
-                            asset.pop('_id', None)
-                            is_new = await _upsert_task_asset(
-                                task_id=task_id,
-                                query_type=qt,
-                                asset=asset,
-                                company_name=company_name,
-                                task_assets_index=task_assets_index,
-                                source="icp",
-                                doc_sources=doc_sources,
-                            )
-                            if is_new:
-                                batch_new += 1
-                                dim_state["new_count"] += 1
-                            else:
-                                dim_state["merged_count"] += 1
+                    async def _do_fallback_upsert():
+                        batch_new = 0
+                        if assets:
+                            for asset in assets:
+                                asset.pop('_id', None)
+                                is_new = await _upsert_task_asset(
+                                    task_id=target_asset_task_id,
+                                    query_type=qt,
+                                    asset=asset,
+                                    company_name=company_name,
+                                    task_assets_index=task_assets_index,
+                                    source="icp",
+                                    doc_sources=doc_sources,
+                                    running_check_task_id=task_id,
+                                )
+                                if is_new:
+                                    batch_new += 1
+                                    dim_state["new_count"] += 1
+                                    new_by_qt[qt] = new_by_qt.get(qt, 0) + 1
+                                else:
+                                    dim_state["merged_count"] += 1
+                                    merged_by_qt[qt] = merged_by_qt.get(qt, 0) + 1
+                        if batch_new > 0:
+                            counts[qt] = counts.get(qt, 0) + batch_new
+                            total_assets_holder[0] += batch_new
+                            await update_stats()
 
-                    if batch_new > 0:
-                        counts[qt] = counts.get(qt, 0) + batch_new
-                        total_assets_holder[0] += batch_new
-                        await update_stats()
+                    if asset_lock is not None:
+                        async with asset_lock:
+                            await _do_fallback_upsert()
+                    else:
+                        await _do_fallback_upsert()
+
+                # 分页中途截断或全封超时 -> 留精确页级断点，不标记该维度完成
+                if prm.get("_waf_timeout") or prm.get("_truncated_page") is not None:
+                    trunc_page = int(prm.get("_truncated_page") or (dim_state["last_page"] + 1) or start_page)
+                    partial_pages_map[qt] = {
+                        "next_page": trunc_page,
+                        "total_pages": int(prm.get("_total_pages") or trunc_page),
+                    }
+                    summary["all_completed"] = False
+                    await _notify_dim_progress()
+                    if prm.get("_waf_timeout") or (wait_tracker is not None and wait_tracker.timed_out):
+                        summary["timed_out"] = True
+                        return summary
+                    continue
 
                 new_count = dim_state["new_count"]
                 merged_count = dim_state["merged_count"]
                 if new_count > 0 or merged_count > 0:
                     msg = f"主体【{company_name}】工信部 {label} 查重完成：智能补全强化 {merged_count} 条，新增漏网资产 {new_count} 条"
                     notes = []
-                    skipped_cap = res["params"].get("_detail_skipped_cap") or 0
-                    circuit_break = bool(res["params"].get("_detail_circuit_break") or res["params"].get("_detail_waf"))
-                    missing = res["params"].get("_detail_missing") or 0
+                    skipped_cap = prm.get("_detail_skipped_cap") or 0
+                    circuit_break = bool(prm.get("_detail_circuit_break") or prm.get("_detail_waf"))
+                    missing = prm.get("_detail_missing") or 0
                     if skipped_cap > 0:
                         notes.append(f"受单批详情上限控制跳过 {skipped_cap} 条详情查询（已保留基础备案号）")
                     if circuit_break:
-                        notes.append("详情接口触发保护熔断")
+                        notes.append("详情接口触发保护熔断（已保留基础备案号，可后续按需补全详情）")
                     elif missing > 0 and skipped_cap == 0:
                         notes.append(f"{missing} 条未获取到详情")
                     if notes:
@@ -1137,31 +1697,50 @@ async def _run_company_icp_enrichment(task_id, company_name, myicp, task_assets_
                     await insert_syslog("info", "工信部查重", msg)
                 else:
                     await insert_syslog("info", "工信部查重", f"主体【{company_name}】工信部 {label} 查重完成：官方暂无收录该主体资产")
+                done_dims_set.add(qt)
+                partial_pages_map.pop(qt, None)
+                await _notify_dim_progress()
+            elif res.get("waf_timeout") or (wait_tracker is not None and wait_tracker.timed_out):
+                summary["timed_out"] = True
+                summary["all_completed"] = False
+                partial_pages_map[qt] = {"next_page": start_page}
+                await _notify_dim_progress()
+                return summary
             elif res.get("code") != 200:
                 msg = str(res.get("message") or res.get("msg") or f"状态码 {res.get('code')}")
                 if "创宇盾" in msg or "黑客" in msg:
                     await insert_syslog("warning", "工信部查重", f"主体【{company_name}】查询 {label} 触发创宇盾风控，跳过该主体该类型查询")
+                    summary["all_completed"] = False
                     continue
                 elif "无数据" in msg or "为空" in msg:
                     await insert_syslog("info", "工信部查重", f"主体【{company_name}】工信部 {label} 查重完成：官方暂无收录该主体资产")
+                    done_dims_set.add(qt)
+                    partial_pages_map.pop(qt, None)
+                    await _notify_dim_progress()
                 elif any(kw in msg for kw in ["验证码", "频率", "频次", "拦截", "风控", "禁止访问", "稍后再试", "访问频繁", "403"]):
                     await insert_syslog("warning", "工信部查重", f"主体【{company_name}】查询 {label} 触发工信部接口限制 ({msg})，跳过该主体该类型查询")
+                    summary["all_completed"] = False
                     continue
                 else:
                     logger.warning(f"ICP enrichment query for {company_name} {qt} returned: {msg}")
                     await insert_syslog("warning", "工信部查重", f"主体【{company_name}】工信部 {label} 查询响应: {msg}")
+                    summary["all_completed"] = False
         except Exception as err:
             err_msg = str(err)
             logger.warning(f"ICP enrichment exception for {company_name} {qt}: {err}")
+            summary["all_completed"] = False
             if any(kw in err_msg for kw in ["创宇盾", "黑客", "403", "ClientConnectorError", "TimeoutError"]):
                 await insert_syslog("warning", "工信部查重", f"主体【{company_name}】工信部 {label} 网络/风控异常 ({err_msg})，跳过该主体该类型查询")
                 continue
             else:
                 await insert_syslog("warning", "工信部查重", f"主体【{company_name}】工信部 {label} 查询异常 ({err_msg})，已平滑降级跳过")
 
+    summary["all_completed"] = all(q in done_dims_set for q in target_qts) and not partial_pages_map
+    return summary
 
-async def _hydrate_task_state_from_db(task_id, task_assets_index, doc_sources, known_named_lics, counts, total_assets_holder):
-    """断点续跑时从 icp_asset 重建内存去重索引、已知许可集合与分维度计数。"""
+
+async def _hydrate_task_state_from_db(task_id, task_assets_index, doc_sources, known_named_lics, counts, total_assets_holder, seen_doc_ids=None):
+    """从 icp_asset 重建或增量同步内存去重索引、已知许可集合与分维度计数。"""
     assets_col = db['icp_asset']
     find_fn = getattr(assets_col, "find", None)
     if not callable(find_fn):
@@ -1181,6 +1760,10 @@ async def _hydrate_task_state_from_db(task_id, task_assets_index, doc_sources, k
         if qt not in task_assets_index:
             continue
         doc_id = doc.get("_id")
+        if seen_doc_ids is not None and doc_id is not None:
+            if doc_id in seen_doc_ids:
+                continue
+            seen_doc_ids.add(doc_id)
         if doc_id is not None:
             doc_sources[doc_id] = doc.get("source") or "icp"
         counts[qt] = counts.get(qt, 0) + 1
@@ -1225,6 +1808,409 @@ async def _hydrate_task_state_from_db(task_id, task_assets_index, doc_sources, k
                 idx_map[lic_key] = doc_id
 
 
+async def run_icp_enrich_job(options):
+    """
+    独立慢轨：工信部 ICP 双轨查重子任务 (task_type="icp_enrich")。
+    - 在独立 icp_task 并发池中执行，与天眼查快轨互不阻塞；
+    - 实时消费持久化在自身文档 seed_companies 中的企业种子，查得资产去重回填至 parent_task_id；
+    - 全出口封禁时按约 10 分钟探活 + 5s 热重载代理池自愈（默认上限 24 小时，0=不限时）；
+    - 完成后若父任务开启了 auto_group，标记父任务待增量追补至资产组。
+    """
+    task_id = options.get("task_id")
+    parent_task_id = str(options.get("parent_task_id") or "").strip()
+    is_resume = bool(options.get("resume"))
+    if not task_id or not parent_task_id:
+        logger.error(f"Missing required icp_enrich params: task_id={task_id}, parent_task_id={parent_task_id}")
+        if task_id:
+            await _abort_recon_task(task_id, "工信部双轨查重", "任务派发参数不完整(缺少 task_id 或关联父任务 parent_task_id)")
+        return
+
+    allowed = ("waiting", "stop", "error", "done") if is_resume else ("waiting",)
+    if not await _claim_recon_task(task_id, allowed_statuses=allowed, is_resume=is_resume):
+        logger.warning(f"ICP enrich task {task_id} claim rejected")
+        await _log_rejected_claim(task_id, "工信部双轨查重")
+        return
+
+    child_doc = await db['icp_task'].find_one({"_id": ObjectId(task_id)}) or {}
+    raw_qts = options.get("query_type") or child_doc.get("query_type") or ["web", "app", "mapp", "kapp"]
+    if isinstance(raw_qts, str):
+        raw_qts = [q.strip() for q in raw_qts.split(",") if q.strip()]
+    enabled_miit_types = [qt for qt in ("web", "app", "mapp", "kapp") if qt in raw_qts] or ["web", "app", "mapp", "kapp"]
+
+    import sys
+    import os
+    sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    from ymicp import beian
+
+    try:
+        myicp = beian()
+    except Exception as init_icp_err:
+        logger.error(f"Failed to initialize beian for icp_enrich job {task_id}: {init_icp_err}")
+        await _abort_recon_task(task_id, "工信部双轨查重", f"工信部备案查询模块初始化失败：{init_icp_err}")
+        return
+
+    async def insert_syslog(level, title, message):
+        try:
+            await db['syslog'].insert_one({
+                "task_id": task_id,
+                "level": level,
+                "title": title,
+                "message": message,
+                "create_time": curr_date(),
+            })
+        except Exception:
+            pass
+
+    parent_lock = _get_parent_asset_lock(parent_task_id)
+    seed_lock = _get_child_seed_lock(task_id)
+
+    task_assets_index = {"web": {}, "app": {}, "mapp": {}, "wechat": {}, "weibo": {}, "kapp": {}, "invest": {}}
+    doc_sources = {}
+    known_named_lics = {"app": set(), "mapp": set(), "kapp": set()}
+    seen_doc_ids = set()
+    parent_counts = {"web": 0, "app": 0, "mapp": 0, "wechat": 0, "weibo": 0, "invest": 0, "kapp": 0}
+    parent_total_holder = [0]
+
+    prev_stat = child_doc.get("statistic") or {}
+    child_new_by_qt = {
+        "web": int(prev_stat.get("web_cnt") or 0),
+        "app": int(prev_stat.get("app_cnt") or 0),
+        "mapp": int(prev_stat.get("mapp_cnt") or 0),
+        "kapp": int(prev_stat.get("kapp_cnt") or 0),
+    }
+    child_new_total = int(prev_stat.get("new_cnt") or prev_stat.get("asset_cnt") or sum(child_new_by_qt.values()))
+    child_merged_total = int(prev_stat.get("merged_cnt") or 0)
+    run_new_web = 0
+
+    async def refresh_parent_index():
+        async with parent_lock:
+            await _hydrate_task_state_from_db(
+                parent_task_id,
+                task_assets_index,
+                doc_sources,
+                known_named_lics,
+                parent_counts,
+                parent_total_holder,
+                seen_doc_ids=seen_doc_ids,
+            )
+
+    async def update_parent_stats():
+        # 已在 parent_lock 下或独立调用时均依据 MongoDB 实存文档校准父任务统计，杜绝快慢轨统计覆盖
+        await _recompute_task_statistic(parent_task_id)
+
+    async def persist_child_progress(seeds_snapshot=None):
+        async with seed_lock:
+            latest_doc = await db['icp_task'].find_one({"_id": ObjectId(task_id)}, {"seed_companies": 1}) or {}
+            seeds_cur = list(seeds_snapshot if seeds_snapshot is not None else (latest_doc.get("seed_companies") or []))
+            done_cnt = sum(1 for s in seeds_cur if isinstance(s, dict) and s.get("status") == "done")
+            total_cnt = len(seeds_cur)
+            update_set = {
+                "statistic": {
+                    "asset_cnt": child_new_total,
+                    "new_cnt": child_new_total,
+                    "merged_cnt": child_merged_total,
+                    "web_cnt": child_new_by_qt["web"],
+                    "app_cnt": child_new_by_qt["app"],
+                    "mapp_cnt": child_new_by_qt["mapp"],
+                    "kapp_cnt": child_new_by_qt["kapp"],
+                    "seed_total": total_cnt,
+                    "seed_done": done_cnt,
+                    "seed_pending": max(0, total_cnt - done_cnt),
+                },
+                "recon_checkpoint": {
+                    "seed_total": total_cnt,
+                    "seed_done": done_cnt,
+                    "completed": False,
+                    "updated_at": curr_date(),
+                },
+            }
+            if seeds_snapshot is not None:
+                update_set["seed_companies"] = seeds_cur
+            await db['icp_task'].update_one({"_id": ObjectId(task_id)}, {"$set": update_set})
+
+    sys_proxy = await _resolve_system_proxy(options)
+    miit_proxy_router = await _build_osint_proxy_router(options, syslog_cb=insert_syslog, service_scope="miit")
+    if hasattr(myicp, "attach_proxy_router"):
+        myicp.attach_proxy_router(miit_proxy_router)
+    wait_tracker = _EgressWaitTracker(task_id, miit_proxy_router, "miit", insert_syslog=insert_syslog)
+
+    if miit_proxy_router.has_structured_policy and miit_proxy_router.get_mode() != "direct_only":
+        await insert_syslog(
+            "info", "出口策略",
+            f"工信部双轨查重出口策略模式: {miit_proxy_router.get_mode()}，已绑定备用代理节点 {len(miit_proxy_router.nodes)} 个"
+        )
+    if is_resume:
+        await insert_syslog("info", "断点续跑", f"工信部双轨查重子任务从断点恢复执行，关联主任务: {parent_task_id}")
+    else:
+        await insert_syslog("info", "工信部查重", f"独立慢轨已启动（维度: {enabled_miit_types}），实时监听主任务 {parent_task_id} 产出的企业种子...")
+
+    timed_out = False
+    stopped = False
+    error_notes = []
+    waited_empty_logged = False
+
+    try:
+        while True:
+            if not await _task_is_running(task_id):
+                await insert_syslog("warning", "任务中止", "检测到工信部双轨查重子任务已被手动停止，退出执行流程。")
+                stopped = True
+                return
+
+            doc_now = await db['icp_task'].find_one(
+                {"_id": ObjectId(task_id)},
+                {"seed_companies": 1, "seed_stream_open": 1},
+            ) or {}
+            seeds_now = list(doc_now.get("seed_companies") or [])
+            stream_open = bool(doc_now.get("seed_stream_open", False))
+
+            next_seed_idx = None
+            for idx_s, s_item in enumerate(seeds_now):
+                if isinstance(s_item, dict) and s_item.get("status") != "done" and str(s_item.get("company_name") or "").strip():
+                    next_seed_idx = idx_s
+                    break
+
+            if next_seed_idx is None:
+                if stream_open:
+                    parent_now = await db['icp_task'].find_one({"_id": ObjectId(parent_task_id)}, {"status": 1})
+                    parent_active = parent_now is not None and parent_now.get("status") in ("waiting", "running")
+                    if parent_active:
+                        if not waited_empty_logged:
+                            waited_empty_logged = True
+                            await insert_syslog("info", "等待种子", "当前已产出企业种子已查重完毕，等待天眼查主任务继续推送新企业...")
+                        await asyncio.sleep(3.0)
+                        continue
+                    # 父任务已进入终态，自动封口种子流
+                    await _seal_seed_stream(task_id)
+                break
+
+            waited_empty_logged = False
+            seed_entry = dict(seeds_now[next_seed_idx])
+            c_name = str(seed_entry.get("company_name") or "").strip()
+            c_gid = str(seed_entry.get("gid") or "").strip()
+            seed_done_dims = list(seed_entry.get("done_dims") or [])
+            seed_partial_pages = dict(seed_entry.get("partial_pages") or {})
+
+            # 增量拉取天眼查快轨最新写入主任务的资产，确保跨轨去重与已知名称免查详情实时生效
+            await refresh_parent_index()
+            if hasattr(miit_proxy_router, "allow_primary_failback"):
+                miit_proxy_router.allow_primary_failback()
+
+            base_new_by_qt = dict(child_new_by_qt)
+            base_new_total = child_new_total
+            base_merged_total = child_merged_total
+
+            async def _on_seed_dim_progress(cur_done_dims, cur_partial_pages, delta_new, delta_merged, _gid=c_gid, _cname=c_name):
+                nonlocal child_new_total, child_merged_total, run_new_web
+                for k_qt in ("web", "app", "mapp", "kapp"):
+                    child_new_by_qt[k_qt] = base_new_by_qt[k_qt] + int(delta_new.get(k_qt, 0))
+                child_new_total = base_new_total + sum(int(v) for v in delta_new.values())
+                child_merged_total = base_merged_total + sum(int(v) for v in delta_merged.values())
+                async with seed_lock:
+                    cur_doc = await db['icp_task'].find_one({"_id": ObjectId(task_id)}, {"seed_companies": 1}) or {}
+                    cur_seeds = list(cur_doc.get("seed_companies") or [])
+                    for item_s in cur_seeds:
+                        if not isinstance(item_s, dict):
+                            continue
+                        if (_gid and str(item_s.get("gid") or "") == _gid) or str(item_s.get("company_name") or "").strip() == _cname:
+                            item_s["done_dims"] = list(cur_done_dims)
+                            item_s["partial_pages"] = dict(cur_partial_pages)
+                            item_s["updated_at"] = curr_date()
+                            break
+                    done_cnt = sum(1 for x in cur_seeds if isinstance(x, dict) and x.get("status") == "done")
+                    await db['icp_task'].update_one(
+                        {"_id": ObjectId(task_id)},
+                        {"$set": {
+                            "seed_companies": cur_seeds,
+                            "statistic": {
+                                "asset_cnt": child_new_total,
+                                "new_cnt": child_new_total,
+                                "merged_cnt": child_merged_total,
+                                "web_cnt": child_new_by_qt["web"],
+                                "app_cnt": child_new_by_qt["app"],
+                                "mapp_cnt": child_new_by_qt["mapp"],
+                                "kapp_cnt": child_new_by_qt["kapp"],
+                                "seed_total": len(cur_seeds),
+                                "seed_done": done_cnt,
+                                "seed_pending": max(0, len(cur_seeds) - done_cnt),
+                            },
+                        }},
+                    )
+
+            res_enrich = await _run_company_icp_enrichment(
+                task_id=task_id,
+                company_name=c_name,
+                myicp=myicp,
+                task_assets_index=task_assets_index,
+                counts=parent_counts,
+                total_assets_holder=parent_total_holder,
+                insert_syslog=insert_syslog,
+                update_stats=update_parent_stats,
+                proxy=sys_proxy,
+                known_named_lics=known_named_lics,
+                enabled_miit_types=enabled_miit_types,
+                doc_sources=doc_sources,
+                asset_task_id=parent_task_id,
+                asset_lock=parent_lock,
+                wait_tracker=wait_tracker,
+                done_dims=seed_done_dims,
+                partial_pages=seed_partial_pages,
+                on_dim_progress=_on_seed_dim_progress,
+            )
+
+            run_new_web += int((res_enrich.get("new_by_qt") or {}).get("web", 0))
+            for k_qt in ("web", "app", "mapp", "kapp"):
+                child_new_by_qt[k_qt] = base_new_by_qt[k_qt] + int((res_enrich.get("new_by_qt") or {}).get(k_qt, 0))
+            child_new_total = base_new_total + sum(int(v) for v in (res_enrich.get("new_by_qt") or {}).values())
+            child_merged_total = base_merged_total + sum(int(v) for v in (res_enrich.get("merged_by_qt") or {}).values())
+
+            if res_enrich.get("stopped") or not await _task_is_running(task_id):
+                stopped = True
+                return
+
+            # 持久化该种子的最新状态（仅当全部启用维度均完成时才标记 status="done"）
+            async with seed_lock:
+                cur_doc = await db['icp_task'].find_one({"_id": ObjectId(task_id)}, {"seed_companies": 1}) or {}
+                cur_seeds = list(cur_doc.get("seed_companies") or [])
+                for item_s in cur_seeds:
+                    if not isinstance(item_s, dict):
+                        continue
+                    if (c_gid and str(item_s.get("gid") or "") == c_gid) or str(item_s.get("company_name") or "").strip() == c_name:
+                        item_s["done_dims"] = sorted(res_enrich.get("done_dims") or [])
+                        item_s["partial_pages"] = dict(res_enrich.get("partial_pages") or {})
+                        if res_enrich.get("all_completed"):
+                            item_s["status"] = "done"
+                        item_s["updated_at"] = curr_date()
+                        break
+                done_cnt = sum(1 for x in cur_seeds if isinstance(x, dict) and x.get("status") == "done")
+                await db['icp_task'].update_one(
+                    {"_id": ObjectId(task_id)},
+                    {"$set": {
+                        "seed_companies": cur_seeds,
+                        "statistic": {
+                            "asset_cnt": child_new_total,
+                            "new_cnt": child_new_total,
+                            "merged_cnt": child_merged_total,
+                            "web_cnt": child_new_by_qt["web"],
+                            "app_cnt": child_new_by_qt["app"],
+                            "mapp_cnt": child_new_by_qt["mapp"],
+                            "kapp_cnt": child_new_by_qt["kapp"],
+                            "seed_total": len(cur_seeds),
+                            "seed_done": done_cnt,
+                            "seed_pending": max(0, len(cur_seeds) - done_cnt),
+                        },
+                        "recon_checkpoint": {
+                            "seed_total": len(cur_seeds),
+                            "seed_done": done_cnt,
+                            "completed": False,
+                            "updated_at": curr_date(),
+                        },
+                    }},
+                )
+
+            if res_enrich.get("timed_out"):
+                timed_out = True
+                error_notes.append(f"主体【{c_name}】因全出口封禁等待超时中断（已保留断点）")
+                break
+    finally:
+        await wait_tracker._clear_wait_state()
+        cleanup_fn = getattr(myicp, "cleanup", None)
+        if callable(cleanup_fn):
+            try:
+                await cleanup_fn()
+            except Exception:
+                pass
+
+    if stopped or not await _task_is_running(task_id):
+        return
+
+    final_doc = await db['icp_task'].find_one({"_id": ObjectId(task_id)}, {"seed_companies": 1}) or {}
+    final_seeds = list(final_doc.get("seed_companies") or [])
+    seed_total = len(final_seeds)
+    seed_done = sum(1 for x in final_seeds if isinstance(x, dict) and x.get("status") == "done")
+    seed_pending = max(0, seed_total - seed_done)
+    all_seeds_done = (seed_pending == 0)
+
+    is_partial = False
+    partial_reason = ""
+    if timed_out or not all_seeds_done:
+        if seed_done > 0 or child_new_total > 0 or child_merged_total > 0:
+            final_status = "done"
+            is_partial = True
+            partial_reason = "; ".join(error_notes) or f"因出口封禁等待超时，已完成 {seed_done}/{seed_total} 家企业，剩余 {seed_pending} 家已保留断点可补跑"
+        else:
+            final_status = "error"
+            partial_reason = "; ".join(error_notes) or "全出口封禁等待超时，未能完成任何企业查重"
+    else:
+        final_status = "done"
+
+    update_data = {
+        "$set": {
+            "status": final_status,
+            "end_time": curr_date(),
+            "is_partial": is_partial,
+            "partial_reason": partial_reason,
+            "statistic": {
+                "asset_cnt": child_new_total,
+                "new_cnt": child_new_total,
+                "merged_cnt": child_merged_total,
+                "web_cnt": child_new_by_qt["web"],
+                "app_cnt": child_new_by_qt["app"],
+                "mapp_cnt": child_new_by_qt["mapp"],
+                "kapp_cnt": child_new_by_qt["kapp"],
+                "seed_total": seed_total,
+                "seed_done": seed_done,
+                "seed_pending": seed_pending,
+            },
+            "recon_checkpoint": {
+                "seed_total": seed_total,
+                "seed_done": seed_done,
+                "completed": bool(final_status == "done" and all_seeds_done and not is_partial),
+                "updated_at": curr_date(),
+            },
+        }
+    }
+    if error_notes:
+        update_data["$set"]["error_msg"] = "; ".join(error_notes)
+    await _finish_recon_task(task_id, final_status, update_data)
+
+    # 校准一次主任务统计并触发 auto_group 增量追补标记（若主任务开启了自动建组且本次查出新域名）
+    try:
+        async with parent_lock:
+            await _recompute_task_statistic(parent_task_id)
+        if run_new_web > 0 or child_new_by_qt["web"] > 0:
+            parent_doc = await db['icp_task'].find_one(
+                {"_id": ObjectId(parent_task_id)},
+                {"auto_group": 1, "synced_scope_id": 1, "auto_group_result": 1},
+            )
+            if parent_doc and parent_doc.get("auto_group"):
+                await db['icp_task'].update_one(
+                    {"_id": ObjectId(parent_task_id)},
+                    {"$set": {
+                        "icp_enrich_sync_pending": True,
+                        "icp_enrich_sync_updated_at": curr_date(),
+                    }},
+                )
+    except Exception as sync_mark_err:
+        logger.warning(f"Failed to mark parent {parent_task_id} for incremental auto_group sync: {sync_mark_err}")
+
+    if is_partial:
+        await insert_syslog(
+            "warning",
+            "任务部分完成",
+            f"工信部双轨查重已处理 {seed_done}/{seed_total} 家企业（新增 {child_new_total} 条、补全强化 {child_merged_total} 条），"
+            f"剩余 {seed_pending} 家已保留断点，补充可用代理或解封后可点击「补跑未完成部分」。",
+        )
+    elif final_status == "error":
+        await insert_syslog("error", "任务失败", f"工信部双轨查重未完成任何企业：{partial_reason}")
+    else:
+        await insert_syslog(
+            "info",
+            "任务完成",
+            f"工信部双轨查重全部完成（共 {seed_done}/{seed_total} 家企业），新增漏网资产 {child_new_total} 条，补全强化 {child_merged_total} 条，已回填至主任务资产池。",
+        )
+    logger.info(f"ICP enrich task {task_id} (parent={parent_task_id}) finished (status={final_status}, partial={is_partial}).")
+
+
 async def run_tyc_job(options):
     task_id = options.get("task_id")
     gid = options.get("gid")
@@ -1240,11 +2226,15 @@ async def run_tyc_job(options):
         if task_id:
             await _abort_recon_task(task_id, "派发参数缺失", "任务派发参数不完整(缺少 task_id / 天眼查凭据)，无法启动测绘")
         return
-    allowed = ("waiting", "stop", "error") if is_resume else ("waiting",)
+    allowed = ("waiting", "stop", "error", "done") if is_resume else ("waiting",)
     if not await _claim_recon_task(task_id, allowed_statuses=allowed, is_resume=is_resume):
         logger.warning(f"TYC task {task_id} claim rejected (already running or not in claimable state)")
         await _log_rejected_claim(task_id, "TYC查询")
         return
+
+    existing_task_doc = await db['icp_task'].find_one({"_id": ObjectId(task_id)}) or {}
+    icp_child_task_id = str(options.get("icp_child_task_id") or existing_task_doc.get("icp_child_task_id") or "").strip()
+    use_decoupled_icp = bool(enable_icp and icp_child_task_id)
 
     raw_max_companies = options.get("max_companies")
     if raw_max_companies is None:
@@ -1267,7 +2257,7 @@ async def run_tyc_job(options):
 
     myicp = None
     icp_init_error = ""
-    if enable_icp:
+    if enable_icp and not use_decoupled_icp:
         try:
             import sys
             import os
@@ -1293,7 +2283,12 @@ async def run_tyc_job(options):
         except Exception:
             pass
 
+    parent_lock = _get_parent_asset_lock(task_id) if use_decoupled_icp else None
+
     async def update_stats():
+        if use_decoupled_icp:
+            await _recompute_task_statistic(task_id)
+            return
         await db['icp_task'].update_one({"_id": ObjectId(task_id)}, {"$set": {"statistic": {
             "asset_cnt": total_assets_holder[0],
             "invest_cnt": counts.get("invest", 0),
@@ -1315,11 +2310,11 @@ async def run_tyc_job(options):
         "invest": {}
     }
     doc_sources = {}
+    seen_doc_ids = set()
     gid_to_name = {}
     known_named_lics = {"app": set(), "mapp": set(), "kapp": set()}
     root_company_name = ""
 
-    existing_task_doc = await db['icp_task'].find_one({"_id": ObjectId(task_id)})
     if options.get("company_name"):
         root_company_name = options.get("company_name").strip()
     elif existing_task_doc and existing_task_doc.get("company_name"):
@@ -1328,15 +2323,26 @@ async def run_tyc_job(options):
     checkpoint = (existing_task_doc or {}).get("recon_checkpoint") or {}
     if is_resume:
         await _hydrate_task_state_from_db(
-            task_id, task_assets_index, doc_sources, known_named_lics, counts, total_assets_holder
+            task_id, task_assets_index, doc_sources, known_named_lics, counts, total_assets_holder,
+            seen_doc_ids=seen_doc_ids,
         )
         if isinstance(checkpoint.get("gid_to_name"), dict):
             gid_to_name.update({str(k): str(v) for k, v in checkpoint["gid_to_name"].items() if v})
+        if use_decoupled_icp:
+            try:
+                await db['icp_task'].update_one(
+                    {"_id": ObjectId(icp_child_task_id)},
+                    {"$set": {"seed_stream_open": True}},
+                )
+            except Exception:
+                pass
 
     sys_proxy = await _resolve_system_proxy(options)
     proxy_router = await _build_osint_proxy_router(options, syslog_cb=insert_syslog, service_scope="tyc")
-    miit_proxy_router = await _build_osint_proxy_router(options, syslog_cb=insert_syslog, service_scope="miit")
+    miit_proxy_router = await _build_osint_proxy_router(options, syslog_cb=insert_syslog, service_scope="miit") if not use_decoupled_icp else None
     client = AsyncTycClient(gid=tyc_id, token=tyc_token, proxy=sys_proxy, proxy_router=proxy_router)
+    tyc_wait_tracker = _EgressWaitTracker(task_id, proxy_router, "tyc", insert_syslog=insert_syslog)
+    miit_wait_tracker = _EgressWaitTracker(task_id, miit_proxy_router, "miit", insert_syslog=insert_syslog) if miit_proxy_router is not None else None
 
     truncation_notes = []
     truncation_seen = set()
@@ -1363,10 +2369,14 @@ async def run_tyc_job(options):
                 truncation_seen.add(note)
                 truncation_notes.append(note)
 
+        async def _tyc_blocked_cb(stage_label, reason):
+            return await tyc_wait_tracker.wait_until_ready(stage_label, reason)
+
         client.attach_task_hooks(
             progress_cb=_tyc_progress_cb,
             should_stop_cb=_tyc_should_stop_cb,
             issue_cb=_tyc_issue_cb,
+            on_all_exits_blocked_cb=_tyc_blocked_cb,
         )
 
     if hasattr(client, "inspect_token_status"):
@@ -1380,8 +2390,14 @@ async def run_tyc_job(options):
             await insert_syslog("warning", "凭据预检", msg)
             truncation_notes.append(f"tyc_token 已于 {expired_at} 过期")
 
-    if myicp and hasattr(myicp, "attach_proxy_router"):
+    if myicp and miit_proxy_router is not None and hasattr(myicp, "attach_proxy_router"):
         myicp.attach_proxy_router(miit_proxy_router)
+    if use_decoupled_icp:
+        await insert_syslog(
+            "info", "双轨解耦",
+            f"已启用天眼查快轨 + 工信部独立慢轨并发模式（关联 ICP 子任务: {icp_child_task_id}），"
+            f"每解析完一家企业将实时推送至工信部慢轨种子队列，天眼查跑完即先行交付数据。"
+        )
     if proxy_router.has_structured_policy and proxy_router.get_mode() != "direct_only":
         await insert_syslog(
             "info", "出口策略",
@@ -1480,25 +2496,38 @@ async def run_tyc_job(options):
             logger.debug(f"Failed to persist recon_checkpoint for {task_id}: {cp_err}")
 
     async def _ingest_tyc_batch(qt, raw_items, dedup_tip, syslog_title):
-        new_cnt = 0
-        merged_cnt = 0
-        for item in raw_items:
-            item = _normalize_tyc_asset(item, qt, company_name=current_company_name)
-            if qt in known_named_lics:
-                sn_val = (item.get("serviceName") or item.get("name") or item.get("appName") or "").strip()
-                lic_val = (item.get("serviceLicence") or item.get("serviceFilingNumber") or item.get("liscense") or "").strip().lower()
-                if sn_val and lic_val:
-                    known_named_lics[qt].add(lic_val)
-            is_new = await _upsert_task_asset(
-                task_id, qt, item, current_company_name, task_assets_index, source="tyc", doc_sources=doc_sources
-            )
-            if is_new:
-                new_cnt += 1
-            else:
-                merged_cnt += 1
-        counts[qt] += new_cnt
-        total_assets_holder[0] += new_cnt
-        await update_stats()
+        async def _do_ingest():
+            if use_decoupled_icp:
+                await _hydrate_task_state_from_db(
+                    task_id, task_assets_index, doc_sources, known_named_lics, counts, total_assets_holder,
+                    seen_doc_ids=seen_doc_ids,
+                )
+            new_cnt = 0
+            merged_cnt = 0
+            for item in raw_items:
+                item = _normalize_tyc_asset(item, qt, company_name=current_company_name)
+                if qt in known_named_lics:
+                    sn_val = (item.get("serviceName") or item.get("name") or item.get("appName") or "").strip()
+                    lic_val = (item.get("serviceLicence") or item.get("serviceFilingNumber") or item.get("liscense") or "").strip().lower()
+                    if sn_val and lic_val:
+                        known_named_lics[qt].add(lic_val)
+                is_new = await _upsert_task_asset(
+                    task_id, qt, item, current_company_name, task_assets_index, source="tyc", doc_sources=doc_sources
+                )
+                if is_new:
+                    new_cnt += 1
+                else:
+                    merged_cnt += 1
+            counts[qt] += new_cnt
+            total_assets_holder[0] += new_cnt
+            await update_stats()
+            return new_cnt, merged_cnt
+
+        if parent_lock is not None:
+            async with parent_lock:
+                new_cnt, merged_cnt = await _do_ingest()
+        else:
+            new_cnt, merged_cnt = await _do_ingest()
         log_tip = f"新增 {new_cnt} 条记录"
         if merged_cnt > 0:
             log_tip += f"，{dedup_tip} {merged_cnt} 条"
@@ -1506,8 +2535,10 @@ async def run_tyc_job(options):
 
     miit_queue = None
     miit_consumer_task = None
+    miit_timed_out = [False]
+    tyc_timed_out = [False]
     detail_waf_waited = [False]
-    if enable_icp and myicp and enabled_miit_types:
+    if enable_icp and not use_decoupled_icp and myicp and enabled_miit_types:
         miit_queue = asyncio.Queue()
 
         async def _miit_consumer():
@@ -1525,7 +2556,7 @@ async def run_tyc_job(options):
                     if hasattr(miit_proxy_router, "allow_primary_failback"):
                         miit_proxy_router.allow_primary_failback()
                     if c_name:
-                        await _run_company_icp_enrichment(
+                        res_en = await _run_company_icp_enrichment(
                             task_id=task_id,
                             company_name=c_name,
                             myicp=myicp,
@@ -1539,14 +2570,23 @@ async def run_tyc_job(options):
                             enabled_miit_types=enabled_miit_types,
                             doc_sources=doc_sources,
                             detail_waf_waited=detail_waf_waited,
+                            wait_tracker=miit_wait_tracker,
                         )
-                        if not await _task_is_running(task_id):
+                        if res_en.get("stopped") or not await _task_is_running(task_id):
                             stopped_flag[0] = True
                             break
+                        if res_en.get("timed_out"):
+                            miit_timed_out[0] = True
+                            error_msg.append(f"工信部查重主体【{c_name}】因全出口封禁等待超时中断")
+                            await _save_checkpoint(completed=False)
+                            break
+                        if res_en.get("all_completed"):
+                            miit_done_gids.add(str(c_gid))
+                        await _save_checkpoint(completed=False)
                     else:
                         await insert_syslog("warning", "工信部查重", f"企业 GID {c_gid} 未能获取到官方全称，跳过工信部二次查重")
-                    miit_done_gids.add(str(c_gid))
-                    await _save_checkpoint(completed=False)
+                        miit_done_gids.add(str(c_gid))
+                        await _save_checkpoint(completed=False)
                 finally:
                     miit_queue.task_done()
 
@@ -1660,9 +2700,15 @@ async def run_tyc_job(options):
 
                                 if is_passed:
                                     item = _normalize_tyc_asset(item, 'invest', company_name=current_company_name)
-                                    is_new = await _upsert_task_asset(
-                                        task_id, 'invest', item, current_company_name, task_assets_index, source="tyc", doc_sources=doc_sources
-                                    )
+                                    if parent_lock is not None:
+                                        async with parent_lock:
+                                            is_new = await _upsert_task_asset(
+                                                task_id, 'invest', item, current_company_name, task_assets_index, source="tyc", doc_sources=doc_sources
+                                            )
+                                    else:
+                                        is_new = await _upsert_task_asset(
+                                            task_id, 'invest', item, current_company_name, task_assets_index, source="tyc", doc_sources=doc_sources
+                                        )
                                     sub_gid = str(item.get("id"))
                                     sub_name = item.get("name")
                                     if sub_gid and sub_name:
@@ -1684,11 +2730,20 @@ async def run_tyc_job(options):
 
                             counts["invest"] += passed_count
                             total_assets_holder[0] += passed_count
-                            await update_stats()
+                            if parent_lock is not None:
+                                async with parent_lock:
+                                    await update_stats()
+                            else:
+                                await update_stats()
 
                             await insert_syslog("info", "投资查询", f"目标 {current_gid} 投资查询完成，共发现 {len(invest_list)} 家对外投资，其中 {passed_count} 家达标(入库并递归)，{dropped_count} 家因比例不足或缺失被丢弃。")
                             if dropped_unknown_names:
                                 await insert_syslog("info", "投资查询", f"目标 {current_gid} 的以下子公司因无具体投资比例数据，在最低投资比例限制下已被丢弃: {', '.join(dropped_unknown_names)}")
+                        await tyc_wait_tracker.mark_recovered()
+                    except TycAllExitsBlockedError as be:
+                        tyc_timed_out[0] = True
+                        error_msg.append(f"invest: {be}")
+                        break
                     except Exception as e:
                         logger.error(f"TYC Query exception for invest: {e}")
                         error_msg.append(f"invest error: {str(e)}")
@@ -1700,8 +2755,13 @@ async def run_tyc_job(options):
                     try:
                         await insert_syslog("info", "网站查询", f"正在查询目标 {current_gid} 的网站备案...")
                         web_list = await client.get_icp_record_list(current_gid)
+                        await tyc_wait_tracker.mark_recovered()
                         if web_list:
                             await _ingest_tyc_batch('web', web_list, "全局域名去重合并", "网站查询")
+                    except TycAllExitsBlockedError as be:
+                        tyc_timed_out[0] = True
+                        error_msg.append(f"web: {be}")
+                        break
                     except Exception as e:
                         logger.error(f"TYC Query exception for web: {e}")
                         error_msg.append(f"web error: {str(e)}")
@@ -1713,16 +2773,23 @@ async def run_tyc_job(options):
                     try:
                         await insert_syslog("info", "APP查询", f"正在查询目标 {current_gid} 的APP...")
                         app_list = list(await client.get_app_list(current_gid) or [])
+                        await tyc_wait_tracker.mark_recovered()
                         app_icp_fn = getattr(client, "get_app_icp_record_list", None)
                         if callable(app_icp_fn):
                             try:
                                 app_icp_list = await app_icp_fn(current_gid)
                                 if app_icp_list:
                                     app_list.extend(app_icp_list)
+                            except TycAllExitsBlockedError:
+                                raise
                             except Exception as app_icp_err:
                                 logger.warning(f"TYC appIcpRecordList exception for {current_gid}: {app_icp_err}")
                         if app_list:
                             await _ingest_tyc_batch('app', app_list, "同名APP去重合并", "APP查询")
+                    except TycAllExitsBlockedError as be:
+                        tyc_timed_out[0] = True
+                        error_msg.append(f"app: {be}")
+                        break
                     except Exception as e:
                         logger.error(f"TYC Query exception for app: {e}")
                         error_msg.append(f"app error: {str(e)}")
@@ -1734,8 +2801,13 @@ async def run_tyc_job(options):
                     try:
                         await insert_syslog("info", "微信查询", f"正在查询目标 {current_gid} 的微信公众号...")
                         wechat_list = await client.get_wechat_list(current_gid)
+                        await tyc_wait_tracker.mark_recovered()
                         if wechat_list:
                             await _ingest_tyc_batch('wechat', wechat_list, "同名公众号去重合并", "微信查询")
+                    except TycAllExitsBlockedError as be:
+                        tyc_timed_out[0] = True
+                        error_msg.append(f"wechat: {be}")
+                        break
                     except Exception as e:
                         logger.error(f"TYC Query exception for wechat: {e}")
                         error_msg.append(f"wechat error: {str(e)}")
@@ -1747,8 +2819,13 @@ async def run_tyc_job(options):
                     try:
                         await insert_syslog("info", "微博查询", f"正在查询目标 {current_gid} 的微博...")
                         weibo_list = await client.get_weibo_list(current_gid)
+                        await tyc_wait_tracker.mark_recovered()
                         if weibo_list:
                             await _ingest_tyc_batch('weibo', weibo_list, "同链接微博去重合并", "微博查询")
+                    except TycAllExitsBlockedError as be:
+                        tyc_timed_out[0] = True
+                        error_msg.append(f"weibo: {be}")
+                        break
                     except Exception as e:
                         logger.error(f"TYC Query exception for weibo: {e}")
                         error_msg.append(f"weibo error: {str(e)}")
@@ -1760,8 +2837,13 @@ async def run_tyc_job(options):
                     try:
                         await insert_syslog("info", "小程序查询", f"正在查询目标 {current_gid} 的小程序...")
                         mapp_list = await client.get_mini_program_list(current_gid)
+                        await tyc_wait_tracker.mark_recovered()
                         if mapp_list:
                             await _ingest_tyc_batch('mapp', mapp_list, "同名小程序去重合并", "小程序查询")
+                    except TycAllExitsBlockedError as be:
+                        tyc_timed_out[0] = True
+                        error_msg.append(f"mapp: {be}")
+                        break
                     except Exception as e:
                         logger.error(f"TYC Query exception for mapp: {e}")
                         error_msg.append(f"mapp error: {str(e)}")
@@ -1771,9 +2853,20 @@ async def run_tyc_job(options):
                 current_next_gids_holder[0] = list(next_gids)
                 await _save_checkpoint(completed=False)
 
-                # 投递至 MIIT 单消费者队列并发查重（TYC 生产者继续处理下一家主体）
-                if miit_queue is not None and str(current_gid) not in miit_done_gids:
+                # 双轨解耦模式：原子写入关联 ICP 子任务持久化种子队列；旧内联模式写入内存队列
+                if use_decoupled_icp:
+                    if current_company_name:
+                        pushed = await _push_seed_company(icp_child_task_id, current_gid, current_company_name)
+                        if pushed:
+                            await insert_syslog("info", "种子投喂", f"已将主体【{current_company_name}】投递至独立工信部双轨查重子任务。")
+                    else:
+                        await insert_syslog("warning", "种子投喂", f"企业 GID {current_gid} 未解析到官方工商全称，跳过投递工信部查重。")
+                elif miit_queue is not None and str(current_gid) not in miit_done_gids:
                     await miit_queue.put((current_gid, current_company_name))
+
+            if tyc_timed_out[0]:
+                await _save_checkpoint(completed=False)
+                break
 
             if stopped_flag[0] or not await _task_is_running(task_id):
                 stopped_flag[0] = True
@@ -1793,6 +2886,11 @@ async def run_tyc_job(options):
             if stopped_flag[0] or not await _task_is_running(task_id):
                 return
     finally:
+        await tyc_wait_tracker._clear_wait_state()
+        if miit_wait_tracker is not None:
+            await miit_wait_tracker._clear_wait_state()
+        if use_decoupled_icp:
+            await _seal_seed_stream(icp_child_task_id)
         if miit_consumer_task is not None and not miit_consumer_task.done():
             miit_consumer_task.cancel()
             try:
@@ -1809,31 +2907,54 @@ async def run_tyc_job(options):
         return
 
     all_errors = list(error_msg) + list(truncation_notes)
-    tyc_task_status = "done" if total_assets_holder[0] > 0 else ("error" if all_errors else "done")
+    any_timed_out = bool(tyc_timed_out[0] or miit_timed_out[0])
+    # 校准最终主任务统计（双轨模式下可能已有慢轨回填资产）
+    if use_decoupled_icp:
+        async with parent_lock:
+            final_stat = await _recompute_task_statistic(task_id)
+        total_final = int(final_stat.get("asset_cnt") or total_assets_holder[0])
+    else:
+        final_stat = {
+            "asset_cnt": total_assets_holder[0],
+            "invest_cnt": counts["invest"],
+            "web_cnt": counts["web"],
+            "app_cnt": counts["app"],
+            "mapp_cnt": counts["mapp"],
+            "wechat_cnt": counts["wechat"],
+            "weibo_cnt": counts["weibo"],
+            "kapp_cnt": counts["kapp"],
+        }
+        total_final = total_assets_holder[0]
+
+    is_partial = False
+    partial_reason = ""
+    if any_timed_out:
+        if total_final > 0:
+            tyc_task_status = "done"
+            is_partial = True
+            partial_reason = "; ".join(all_errors) or "因全出口封禁等待超时仅部分完成，已保留断点支持补跑"
+        else:
+            tyc_task_status = "error"
+    else:
+        tyc_task_status = "done" if total_final > 0 else ("error" if all_errors else "done")
+
     update_data = {
         "$set": {
             "status": tyc_task_status,
             "end_time": curr_date(),
-            "statistic": {
-                "asset_cnt": total_assets_holder[0],
-                "invest_cnt": counts["invest"],
-                "web_cnt": counts["web"],
-                "app_cnt": counts["app"],
-                "mapp_cnt": counts["mapp"],
-                "wechat_cnt": counts["wechat"],
-                "weibo_cnt": counts["weibo"],
-                "kapp_cnt": counts["kapp"]
-            },
+            "is_partial": is_partial,
+            "partial_reason": partial_reason,
+            "statistic": final_stat,
             "recon_checkpoint": {
                 "current_level": current_level_holder[0],
-                "level_gids": [],
-                "next_gids": [],
+                "level_gids": [str(x) for x in current_level_gids_holder[0]] if is_partial else [],
+                "next_gids": [str(x) for x in current_next_gids_holder[0]] if is_partial else [],
                 "visited_gids": sorted(visited_gids),
                 "gid_to_name": dict(gid_to_name),
                 "tyc_done_gids": sorted(tyc_done_gids),
                 "miit_done_gids": sorted(miit_done_gids),
                 "max_companies_reached": max_cap_logged,
-                "completed": True,
+                "completed": bool(tyc_task_status == "done" and not is_partial),
                 "updated_at": curr_date(),
             },
         }
@@ -1841,8 +2962,20 @@ async def run_tyc_job(options):
     if all_errors:
         update_data["$set"]["error_msg"] = "; ".join(all_errors)
     await _finish_recon_task(task_id, tyc_task_status, update_data)
-    await insert_syslog("info", "任务完成", f"TYC+工信部联合测绘任务执行结束，共获取 {total_assets_holder[0]} 条资产")
-    logger.info(f"TYC query task {task_id} completed.")
+    if use_decoupled_icp:
+        done_msg = (
+            f"天眼查快轨测绘部分完成（已获取 {total_final} 条资产，剩余已保留断点）；关联工信部双轨查重子任务已封口种子流并继续处理已投递企业。"
+            if is_partial
+            else f"天眼查快轨测绘执行结束，已先行交付 {total_final} 条资产；关联工信部双轨查重子任务 ({icp_child_task_id}) 将继续在后台慢轨增量回填。"
+        )
+    else:
+        done_msg = (
+            f"TYC+工信部联合测绘任务部分完成（已获取 {total_final} 条资产，未完成部分已保留断点可补跑）"
+            if is_partial
+            else f"TYC+工信部联合测绘任务执行结束，共获取 {total_final} 条资产"
+        )
+    await insert_syslog("warning" if is_partial else "info", "任务完成", done_msg)
+    logger.info(f"TYC query task {task_id} completed (status={tyc_task_status}, partial={is_partial}, decoupled={use_decoupled_icp}).")
 
 
 async def _read_cursor_docs(cursor, limit=50000):

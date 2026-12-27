@@ -1545,7 +1545,7 @@
             :placeholder="assetText('assets.selectACompletedEnterpriseDiscoveryTask')"
             show-search
             option-filter-prop="label"
-            :options="completedIcpTasks.map(t => ({
+            :options="completedIcpTasks.filter(t => t.task_type !== 'icp_enrich').map(t => ({
               value: t._id,
               label: t.task_type === 'tyc'
                 ? `${t.name || t.target} [TYC: ${t.gid || (t.target ? t.target.replace(/^TYC_/, '') : '')}]`

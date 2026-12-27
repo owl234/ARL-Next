@@ -960,8 +960,8 @@
                     <div class="page-dictionary-summary">
                       {{ pageText('pages.dictionaryDescriptionCount', { description: unifiedSelectedDesc, count: totalLines }) }}
                     </div>
-                    <div v-if="unifiedSelectedName === 'port_alive.txt'" class="page-dictionary-summary">
-                      {{ pageText('pages.aliveProbePortsUsageHint') }}
+                    <div v-if="selectedDictUsageHint" class="page-dictionary-summary">
+                      {{ selectedDictUsageHint }}
                     </div>
                   </div>
                   <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
@@ -998,6 +998,40 @@
                 </div>
 
                 <div class="arl-split-preview-area">
+                  <div v-if="isSelectedBlacklistDict" class="dict-test-bar">
+                    <span class="dict-test-label">
+                      <AimOutlined /> {{ pageText('pages.blacklistTestLabel') }}
+                    </span>
+                    <a-input
+                      v-model:value="blacklistTestInput"
+                      size="small"
+                      allow-clear
+                      class="dict-test-input"
+                      :placeholder="blacklistTestPlaceholder"
+                      @change="blacklistTestResult = null"
+                      @pressEnter="handleBlacklistTestMatch"
+                    />
+                    <a-button
+                      size="small"
+                      type="primary"
+                      ghost
+                      :loading="blacklistTestLoading"
+                      @click="handleBlacklistTestMatch"
+                    >
+                      {{ pageText('pages.blacklistTestAction') }}
+                    </a-button>
+                    <div v-if="blacklistTestResult" class="dict-test-result">
+                      <a-tag v-if="!blacklistTestResult.valid_target" color="warning">
+                        {{ pageText('pages.blacklistTestInvalidTarget') }}
+                      </a-tag>
+                      <a-tag v-else-if="blacklistTestResult.matched" color="error">
+                        {{ pageText('pages.blacklistTestMatched', { rule: blacklistTestResult.matched_rule }) }}
+                      </a-tag>
+                      <a-tag v-else color="success">
+                        {{ pageText('pages.blacklistTestNotMatched') }}
+                      </a-tag>
+                    </div>
+                  </div>
                   <div class="dict-preview-bar">
                     <span class="dict-preview-title">
                       {{ pageText('pages.dictionaryPreviewCount', { shown: previewLimit, total: totalLines }) }}
@@ -1105,7 +1139,10 @@
           <a-tabs v-model:activeKey="appendMode" style="margin-bottom: 16px;">
             <a-tab-pane key="text" :tab="pageText('pages.pasteText')">
               <div class="page-compact-description">{{ pageText('pages.pasteEntriesToAppendOnePerLine') }}</div>
-              <a-textarea v-model:value="newEntries" :rows="22" @paste="handlePasteNewEntries" :placeholder="pageText('pages.eGAdminRoot')" class="page-code-preview" />
+              <div v-if="isSelectedBlacklistDict" class="page-dictionary-summary dict-append-hint">
+                {{ selectedDictUsageHint }}
+              </div>
+              <a-textarea v-model:value="newEntries" :rows="22" @paste="handlePasteNewEntries" :placeholder="appendTextareaPlaceholder" class="page-code-preview" />
               <div style="display: flex; justify-content: flex-end; gap: 12px;">
                 <a-button @click="appendDrawerVisible = false">{{ pageText('tasks.cancel') }}</a-button>
                 <a-button type="primary" @click="handleAppendAndClose" :loading="submitLoading" :disabled="!newEntries.trim()">{{ pageText('pages.saveEntries') }}</a-button>
@@ -1204,6 +1241,7 @@
                 <a-col :xs="24" :sm="12" :md="8" :xl="6" class="page-form-spacing"><a-checkbox value="github_tools">{{ pageText('pages.githubSecurityToolUpdate') }}</a-checkbox></a-col>
                 <a-col :xs="24" :sm="12" :md="8" :xl="6"><a-checkbox value="github_hackers">{{ pageText('pages.githubResearcherActivity') }}</a-checkbox></a-col>
                 <a-col :xs="24" :sm="12" :md="8" :xl="6"><a-checkbox value="asset_site">{{ pageText('pages.websiteMonitoringUpdate') }}</a-checkbox></a-col>
+                <a-col :xs="24" :sm="12" :md="8" :xl="6"><a-checkbox value="osint_egress_alert">{{ pageText('pages.osintEgressAlertEvent') }}</a-checkbox></a-col>
               </a-row>
             </a-checkbox-group>
             <div v-if="(generalForm.push_options || []).includes('nuclei_vuln')" class="nuclei-push-severity-box" style="margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--border-color-split, #f0f0f0);">
@@ -3106,7 +3144,7 @@ const generalForm = ref({
   telegram: { bot_token: '', chat_id: '' },
   email: { host: '', port: 465, username: '', password: '', to: '' },
   query_plugin_config: {},
-  push_options: ['task_complete', 'nuclei_vuln', 'github_leak', 'github_cve', 'github_tools', 'github_hackers', 'asset_site'],
+  push_options: ['task_complete', 'nuclei_vuln', 'github_leak', 'github_cve', 'github_tools', 'github_hackers', 'asset_site', 'osint_egress_alert'],
   nuclei_push_severities: ['critical', 'high', 'medium', 'low'],
 });
 captureBaseline();
@@ -3443,6 +3481,8 @@ const handleUnifiedSelect = (selectedKeys) => {
   searchKeyword.value = '';
   searchResult.value = null;
   newEntries.value = '';
+  blacklistTestInput.value = '';
+  blacklistTestResult.value = null;
   previewContent.value = '';
   totalLines.value = 0;
   if (key && key.startsWith('asset__')) {
@@ -3524,6 +3564,145 @@ const copyPreviewContent = async () => {
 const searchKeyword = ref('');
 const searchResult = ref(null);
 const newEntries = ref('');
+
+const BLACKLIST_DICTS = new Set(['black_asset_site.txt', 'blackdomain.txt', 'blackhexie.txt']);
+const blacklistTestInput = ref('');
+const blacklistTestLoading = ref(false);
+const blacklistTestResult = ref(null);
+
+const isSelectedBlacklistDict = computed(() => (
+  unifiedSelectedType.value === 'asset' && BLACKLIST_DICTS.has(unifiedSelectedName.value)
+));
+
+const selectedDictUsageHint = computed(() => {
+  const name = unifiedSelectedName.value;
+  if (name === 'port_alive.txt') return pageText('pages.aliveProbePortsUsageHint');
+  if (name === 'black_asset_site.txt') return pageText('pages.blackAssetSiteUsageHint');
+  if (name === 'blackdomain.txt') return pageText('pages.blackDomainUsageHint');
+  if (name === 'blackhexie.txt') return pageText('pages.blackHexieUsageHint');
+  return '';
+});
+
+const appendTextareaPlaceholder = computed(() => {
+  const name = unifiedSelectedName.value;
+  if (name === 'black_asset_site.txt') return pageText('pages.blacklistRulePlaceholderSite');
+  if (name === 'blackdomain.txt') return pageText('pages.blacklistRulePlaceholderDomain');
+  if (name === 'blackhexie.txt') return pageText('pages.blacklistRulePlaceholderHexie');
+  return pageText('pages.eGAdminRoot');
+});
+
+const blacklistTestPlaceholder = computed(() => (
+  unifiedSelectedName.value === 'black_asset_site.txt'
+    ? pageText('pages.blacklistTestPlaceholderSite')
+    : pageText('pages.blacklistTestPlaceholderDomain')
+));
+
+const validateBlacklistDraft = (dictName, rawText) => {
+  const rawLines = String(rawText || '').split('\n');
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const lineNo = i + 1;
+    const entry = rawLines[i].trim().replace(/^\ufeff/, '');
+    if (!entry || entry.startsWith('#')) continue;
+
+    if (/\s/.test(entry)) {
+      return pageText('pages.blacklistRuleInvalidDetail', {
+        line: lineNo,
+        reason: pageText('pages.blacklistRuleHasWhitespace', { entry }),
+      });
+    }
+
+    if (dictName === 'black_asset_site.txt') {
+      let rest = entry;
+      if (entry.includes('://')) {
+        const [scheme, afterScheme] = entry.split('://');
+        const schemeLower = scheme.toLowerCase();
+        if (schemeLower !== 'http' && schemeLower !== 'https') {
+          return pageText('pages.blacklistRuleInvalidDetail', {
+            line: lineNo,
+            reason: pageText('pages.blacklistRuleInvalidScheme', { entry }),
+          });
+        }
+        rest = afterScheme || '';
+      }
+      const noFrag = rest.split('#')[0];
+      const authority = noFrag.split(/[/?]/)[0];
+      let host = authority;
+      if (authority.startsWith('[')) {
+        const endIdx = authority.indexOf(']');
+        host = endIdx > 0 ? authority.slice(1, endIdx) : '';
+      } else if ((authority.match(/:/g) || []).length === 1) {
+        host = authority.split(':')[0];
+      }
+      const hostNorm = host.trim().toLowerCase().replace(/\.$/, '');
+      const literal = hostNorm.replace(/[*?.[\]:]/g, '');
+      const hasWildcard = hostNorm.includes('*') || hostNorm.includes('?');
+      if (!hostNorm || !literal || (hasWildcard && !hostNorm.includes('.') && !hostNorm.includes(':'))) {
+        return pageText('pages.blacklistRuleInvalidDetail', {
+          line: lineNo,
+          reason: pageText('pages.blacklistRuleTooBroad', { entry }),
+        });
+      }
+    } else if (dictName === 'blackdomain.txt') {
+      if (entry.includes('://') || entry.includes('/') || entry.includes(':')) {
+        return pageText('pages.blacklistRuleInvalidDetail', {
+          line: lineNo,
+          reason: pageText('pages.blacklistDomainRuleNoUrl', { entry }),
+        });
+      }
+      const pattern = entry.toLowerCase().replace(/\.$/, '');
+      if (!/^[a-z0-9._*?-]+$/.test(pattern)) {
+        return pageText('pages.blacklistRuleInvalidDetail', {
+          line: lineNo,
+          reason: pageText('pages.blacklistDomainRuleInvalidChars', { entry }),
+        });
+      }
+      const literal = pattern.replace(/[*?.]/g, '');
+      const hasWildcard = pattern.includes('*') || pattern.includes('?');
+      if (!literal || (hasWildcard && !pattern.includes('.'))) {
+        return pageText('pages.blacklistRuleInvalidDetail', {
+          line: lineNo,
+          reason: pageText('pages.blacklistRuleTooBroad', { entry }),
+        });
+      }
+    } else if (dictName === 'blackhexie.txt') {
+      if (entry === '*' || entry === '.' || entry === '**' || entry === '*.*') {
+        return pageText('pages.blacklistRuleInvalidDetail', {
+          line: lineNo,
+          reason: pageText('pages.blacklistRuleTooBroad', { entry }),
+        });
+      }
+    }
+  }
+  return '';
+};
+
+const handleBlacklistTestMatch = async () => {
+  if (!isSelectedBlacklistDict.value || !selectedDict.value) return;
+  const target = blacklistTestInput.value.trim();
+  if (!target) {
+    message.warning(pageText('pages.blacklistTestEnterTarget'));
+    return;
+  }
+  blacklistTestLoading.value = true;
+  try {
+    const res = await request.post('/api/dictionary/test_match', {
+      name: selectedDict.value,
+      target,
+    });
+    if (res.code === 200) {
+      blacklistTestResult.value = res.data;
+    } else {
+      blacklistTestResult.value = null;
+      message.error(res.message || pageText('pages.blacklistTestFailed'));
+    }
+  } catch (error) {
+    blacklistTestResult.value = null;
+    message.error(pageText('pages.blacklistTestFailed'));
+    console.error(error);
+  } finally {
+    blacklistTestLoading.value = false;
+  }
+};
 
 const dictApiBase = computed(() => (
   unifiedSelectedType.value === 'brute' ? '/api/brute_dict' : '/api/dictionary'
@@ -3611,7 +3790,13 @@ const handleAppend = async () => {
       message.error(pageText('pages.invalidPortNumberEGPortEnterIntegersFrom', { port: invalidPorts[0] }));
       return false;
     }
-  } else if (selectedDict.value && selectedDict.value.includes('domain')) {
+  } else if (selectedDict.value && BLACKLIST_DICTS.has(selectedDict.value)) {
+    const validationErr = validateBlacklistDraft(selectedDict.value, newEntries.value);
+    if (validationErr) {
+      message.error(validationErr);
+      return false;
+    }
+  } else if (selectedDict.value && (selectedDict.value.startsWith('domain_') || selectedDict.value.startsWith('altdns'))) {
     const invalidDomains = lines.filter((d) => /[\s,;!@#%^&*()<>{}[\]]/.test(d));
     if (invalidDomains.length > 0) {
       message.error(pageText('pages.theSubdomainDictionaryContainsInvalidCharactersSuchAsSpaces'));
@@ -3628,6 +3813,7 @@ const handleAppend = async () => {
     if (res.code === 200) {
       message.success(pageText('pages.savedSubmittedSubmittedNewEntriesAddedAdded', { submitted: res.data.total_submitted, added: res.data.added }));
       newEntries.value = '';
+      blacklistTestResult.value = null;
       fetchDictList();
       fetchBruteDictList();
       fetchPreview(selectedDict.value);
@@ -3715,6 +3901,7 @@ const deleteEntries = async (content) => {
     });
     if (res.code === 200) {
       message.success(pageText('pages.deletionCompletedSubmittedSubmittedDeletedDeleted', { submitted: res.data.total_submitted, deleted: res.data.deleted }));
+      blacklistTestResult.value = null;
       fetchDictList();
       fetchBruteDictList();
       fetchPreview(selectedDict.value);
@@ -4579,6 +4766,41 @@ onBeforeRouteLeave(() => {
   padding: 8px 14px;
   border-radius: 6px;
   border: 1px solid var(--arl-border-color);
+}
+
+.dict-test-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  background: var(--arl-bg-card);
+  padding: 8px 14px;
+  margin-bottom: 10px;
+  border-radius: 6px;
+  border: 1px solid var(--arl-border-color);
+}
+
+.dict-test-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--arl-text-color);
+  white-space: nowrap;
+}
+
+.dict-test-input {
+  flex: 1;
+  min-width: 220px;
+  max-width: 420px;
+}
+
+.dict-test-result {
+  display: flex;
+  align-items: center;
+}
+
+.dict-append-hint {
+  margin-bottom: 10px;
+  line-height: 1.6;
 }
 
 .dict-preview-title {

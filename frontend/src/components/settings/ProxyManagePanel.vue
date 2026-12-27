@@ -209,6 +209,30 @@
                     addon-after="s"
                   />
                 </a-form-item>
+
+                <a-form-item :label="pageText('pages.proxyOsintProbeIntervalLabel')">
+                  <a-input-number
+                    v-model:value="policyForm.osint.probe_interval_sec"
+                    :min="60"
+                    :max="3600"
+                    :step="60"
+                    style="width: 100%;"
+                    addon-after="s"
+                  />
+                  <div class="switch-hint" style="margin-top: 4px;">{{ pageText('pages.proxyOsintProbeIntervalHint') }}</div>
+                </a-form-item>
+
+                <a-form-item :label="pageText('pages.proxyOsintMaxBlockWaitLabel')">
+                  <a-input-number
+                    v-model:value="policyForm.osint.max_block_wait_min"
+                    :min="0"
+                    :max="10080"
+                    :step="60"
+                    style="width: 100%;"
+                    :addon-after="pageText('pages.minutesUnit')"
+                  />
+                  <div class="switch-hint" style="margin-top: 4px;">{{ pageText('pages.proxyOsintMaxBlockWaitHint') }}</div>
+                </a-form-item>
               </a-form>
 
               <div
@@ -540,7 +564,7 @@ const capabilities = reactive({
 const config = reactive({
   nodes: [],
   policies: {
-    osint: { mode: 'direct_only', node_ids: [], include_direct: false, cooldown_sec: 300 },
+    osint: { mode: 'direct_only', node_ids: [], include_direct: false, cooldown_sec: 300, probe_interval_sec: 600, max_block_wait_sec: 86400 },
     scan: { mode: 'direct_only', node_ids: [], include_direct: false, apply_to_nuclei: true, apply_to_npoc: true, apply_to_puppeteer: false },
     intel: { mode: 'direct_only', node_ids: [], include_direct: false },
   },
@@ -563,7 +587,7 @@ const runtime = reactive({
 });
 
 const policyForm = reactive({
-  osint: { mode: 'direct_only', node_ids: [], include_direct: false, cooldown_sec: 300 },
+  osint: { mode: 'direct_only', node_ids: [], include_direct: false, cooldown_sec: 300, probe_interval_sec: 600, max_block_wait_min: 1440 },
   scan: { mode: 'direct_only', node_ids: [], include_direct: false, apply_to_nuclei: true, apply_to_npoc: true, apply_to_puppeteer: false },
   intel: { mode: 'direct_only', node_ids: [], include_direct: false },
 });
@@ -604,34 +628,40 @@ const parseNoProxyList = (text) => {
   return Array.from(new Set(parts));
 };
 
-const currentPolicySnapshot = () => JSON.stringify({
-  policies: {
-    osint: {
-      mode: policyForm.osint.mode,
-      node_ids: [...(policyForm.osint.node_ids || [])],
-      include_direct: !!policyForm.osint.include_direct,
-      cooldown_sec: Number(policyForm.osint.cooldown_sec || 300),
+const currentPolicySnapshot = () => {
+  const rawWaitMin = Number(policyForm.osint.max_block_wait_min ?? 1440);
+  const maxBlockWaitSec = rawWaitMin <= 0 ? 0 : Math.max(300, Math.min(604800, Math.round(rawWaitMin * 60)));
+  return JSON.stringify({
+    policies: {
+      osint: {
+        mode: policyForm.osint.mode,
+        node_ids: [...(policyForm.osint.node_ids || [])],
+        include_direct: !!policyForm.osint.include_direct,
+        cooldown_sec: Number(policyForm.osint.cooldown_sec || 300),
+        probe_interval_sec: Number(policyForm.osint.probe_interval_sec || 600),
+        max_block_wait_sec: maxBlockWaitSec,
+      },
+      scan: {
+        mode: policyForm.scan.mode,
+        node_ids: [...(policyForm.scan.node_ids || [])],
+        include_direct: !!policyForm.scan.include_direct,
+        apply_to_nuclei: !!policyForm.scan.apply_to_nuclei,
+        apply_to_npoc: !!policyForm.scan.apply_to_npoc,
+        apply_to_puppeteer: !!policyForm.scan.apply_to_puppeteer,
+      },
+      intel: {
+        mode: policyForm.intel.mode,
+        node_ids: [...(policyForm.intel.node_ids || [])],
+        include_direct: !!policyForm.intel.include_direct,
+      },
     },
-    scan: {
-      mode: policyForm.scan.mode,
-      node_ids: [...(policyForm.scan.node_ids || [])],
-      include_direct: !!policyForm.scan.include_direct,
-      apply_to_nuclei: !!policyForm.scan.apply_to_nuclei,
-      apply_to_npoc: !!policyForm.scan.apply_to_npoc,
-      apply_to_puppeteer: !!policyForm.scan.apply_to_puppeteer,
+    bypass: {
+      bypass_private_cidr: !!bypassForm.bypass_private_cidr,
+      bypass_domestic_webhooks: !!bypassForm.bypass_domestic_webhooks,
+      custom_no_proxy: parseNoProxyList(customNoProxyText.value),
     },
-    intel: {
-      mode: policyForm.intel.mode,
-      node_ids: [...(policyForm.intel.node_ids || [])],
-      include_direct: !!policyForm.intel.include_direct,
-    },
-  },
-  bypass: {
-    bypass_private_cidr: !!bypassForm.bypass_private_cidr,
-    bypass_domestic_webhooks: !!bypassForm.bypass_domestic_webhooks,
-    custom_no_proxy: parseNoProxyList(customNoProxyText.value),
-  },
-});
+  });
+};
 
 const isPolicyDirty = computed(() => {
   if (!baselineSnapshot.value) return false;
@@ -759,11 +789,14 @@ const syncPolicyFormFromConfig = (cfg, { resetDirty = false } = {}) => {
   const by = cfg?.bypass || {};
 
   if (resetDirty || !isPolicyDirty.value) {
+    const serverWaitSec = pol.osint?.max_block_wait_sec !== undefined ? Number(pol.osint.max_block_wait_sec) : 86400;
     Object.assign(policyForm.osint, {
       mode: pol.osint?.mode || 'direct_only',
       node_ids: [...(pol.osint?.node_ids || [])],
       include_direct: !!pol.osint?.include_direct,
       cooldown_sec: Number(pol.osint?.cooldown_sec || 300),
+      probe_interval_sec: Number(pol.osint?.probe_interval_sec || 600),
+      max_block_wait_min: serverWaitSec <= 0 ? 0 : Math.round(serverWaitSec / 60),
     });
     Object.assign(policyForm.scan, {
       mode: pol.scan?.mode || 'direct_only',

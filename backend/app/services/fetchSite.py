@@ -72,6 +72,11 @@ class FetchSite(BaseThread):
         if max_redirect <= 0:
             return
 
+        is_black_site = getattr(utils, "is_black_asset_site", None)
+        if callable(is_black_site) and is_black_site(site):
+            logger.debug("skip blacklisted site in FetchSite: {}".format(site))
+            return
+
         parsed = urlparse(site)
         hostname = parsed.hostname
         is_https = (parsed.scheme.lower() == "https") or site.startswith("https://")
@@ -103,6 +108,8 @@ class FetchSite(BaseThread):
             base_url = f"{parsed.scheme}://{parsed.netloc}"
             for gpath in GATEWAY_PATHS:
                 probe_url = base_url + gpath
+                if callable(is_black_site) and is_black_site(probe_url):
+                    continue
                 try:
                     fb_conn = utils.http_req(probe_url, timeout=self.http_timeout, verify=False, proxy_domain="scan")
                 except (requests.exceptions.SSLError, requests.exceptions.ConnectionError):

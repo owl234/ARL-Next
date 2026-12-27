@@ -215,6 +215,7 @@ class beian:
         self._detail_cb = None
         self._should_stop_cb = None
         self._skip_detail_fn = None
+        self._on_all_exits_blocked_cb = None
         self._wait_on_detail_waf = False
 
     def _get_exit_state(self, exit_id=None):
@@ -282,15 +283,29 @@ class beian:
         detail_cb=None,
         should_stop_cb=None,
         skip_detail_fn=None,
+        on_all_exits_blocked_cb=None,
         wait_on_detail_waf=False,
     ):
-        """挂载任务级进度日志、增量落库、详情回写与协同终止回调"""
+        """挂载任务级进度日志、增量落库、详情回写、全出口封禁挂起探活与协同终止回调"""
         self._progress_cb = progress_cb
         self._page_cb = page_cb
         self._detail_cb = detail_cb
         self._should_stop_cb = should_stop_cb
         self._skip_detail_fn = skip_detail_fn
+        self._on_all_exits_blocked_cb = on_all_exits_blocked_cb
         self._wait_on_detail_waf = bool(wait_on_detail_waf)
+
+    def reset_waf_state(self):
+        """清空实例级列表 WAF 熔断时间戳，供 10 分钟探活或代理池热重载唤醒后重新探测。"""
+        self._waf_block_ts = 0.0
+
+    async def _invoke_all_exits_blocked_cb(self, sp, stage_label, reason):
+        if self._on_all_exits_blocked_cb is None:
+            return False
+        res = self._on_all_exits_blocked_cb(sp, stage_label, reason)
+        if inspect.isawaitable(res):
+            return bool(await res)
+        return bool(res)
 
     def _get_system_int_config(self, key, default):
         val = getattr(getattr(config, "system", object()), key, None)
@@ -1474,12 +1489,16 @@ class beian:
             sp_label = sp_labels.get(sp, "备案资产")
             target_prefix = f"主体【{target_name}】" if target_name else ""
 
-            # 详情熔断检查：默认跳过不阻塞；当显式允许有限等待冷却时等待一次并支持协同停止
+            # 详情熔断检查：主任务列表阶段默认降级跳过不拖长主流程；独立补全详情时允许等待并热感知新代理
             if self._detail_waf_open():
                 waited_ok = False
                 if wait_on_detail_waf:
+                    router = getattr(self, "proxy_router", None)
                     rem = self.get_detail_waf_remaining()
-                    if 0 < rem <= float(self.detail_waf_cooldown):
+                    max_detail_wait = float(self.detail_waf_cooldown)
+                    if router is not None and router.has_structured_policy:
+                        max_detail_wait = max(max_detail_wait, float(router.get_cooldown_sec()))
+                    if 0 < rem <= max_detail_wait:
                         logger.info(f"{target_prefix}{sp_label}详情补全命中冷却，等待 {int(rem)}s 后恢复补全")
                         await self._emit_progress(
                             sp,
@@ -1491,10 +1510,18 @@ class beian:
                             if await self._check_should_stop():
                                 result["params"]["_stopped"] = True
                                 return result
+                            if router is not None and router.has_structured_policy and slept > 0 and int(slept) % 5 == 0:
+                                try:
+                                    if await router.reload_config_from_db():
+                                        break
+                                except Exception:
+                                    pass
                             step = min(2.0, rem - slept)
                             await asyncio.sleep(step)
                             slept += step
                         self.reset_detail_waf()
+                        if router is not None and router.has_structured_policy and not router.has_healthy_exit():
+                            router.release_for_probe()
                         waited_ok = not self._detail_waf_open()
                 if not waited_ok:
                     result["params"]["_detail_missing"] = len(candidate_indices)
@@ -1825,22 +1852,48 @@ class beian:
 
         return result
 
-    async def getbeian(self, name, sp, pageNum, pageSize, proxy=""):
+    async def _query_beian_page_with_recovery(self, name, sp, page_num, page_size, proxy="", stage_label=""):
+        """执行单页查询；若命中全出口封禁且挂载了挂起探活回调，则自动等待解封/新代理并原位重试。"""
+        while True:
+            if await self._check_should_stop():
+                return False, "_stopped", None
+            ok, payload, detail_ctx = await self._query_beian_page(name, sp, page_num, page_size, proxy)
+            if ok:
+                return True, payload, detail_ctx
+            if self._is_global_waf_blocked() and self._on_all_exits_blocked_cb is not None:
+                recovered = await self._invoke_all_exits_blocked_cb(
+                    sp,
+                    stage_label or f"第 {page_num} 页列表查询",
+                    str(payload or "所有可用出口均被封禁"),
+                )
+                if recovered:
+                    self.reset_waf_state()
+                    continue
+                return False, f"_waf_timeout:{payload}", None
+            return False, payload, detail_ctx
+
+    async def getbeian(self, name, sp, pageNum, pageSize, proxy="", start_page=1):
         if await self._check_should_stop():
             return True, {"code": 200, "success": True, "params": {"list": [], "_stopped": True}}
 
         auto_pagination = self._is_auto_pagination(pageNum, pageSize)
         if auto_pagination:
-            first_page = 1
+            first_page = max(1, int(start_page or 1))
             page_size = 26
         else:
             first_page = int(pageNum or 1)
             page_size = int(pageSize or 26)
 
-        success, result, detail_context = await self._query_beian_page(
-            name, sp, first_page, page_size, proxy
+        sp_labels = {0: "网站备案", 1: "移动APP", 2: "小程序", 3: "快应用"}
+        sp_label = sp_labels.get(sp, "备案资产")
+
+        success, result, detail_context = await self._query_beian_page_with_recovery(
+            name, sp, first_page, page_size, proxy,
+            stage_label=f"主体【{name}】{sp_label}第 {first_page} 页",
         )
         if not success:
+            if result == "_stopped":
+                return True, {"code": 200, "success": True, "params": {"list": [], "_stopped": True}}
             return False, result
 
         if not auto_pagination:
@@ -1860,19 +1913,20 @@ class beian:
 
         page_step = max(1, self._get_system_int_config("progress_log_page_step", 5))
         interval_sec = max(1, self._get_system_int_config("progress_log_interval_sec", 30))
-        sp_labels = {0: "网站备案", 1: "移动APP", 2: "小程序", 3: "快应用"}
-        sp_label = sp_labels.get(sp, "备案资产")
 
         last_log_ts = time.monotonic()
         if total_pages > page_step:
             await self._emit_progress(
                 sp,
                 "list",
-                f"正在拉取主体【{name}】工信部 {sp_label} 列表：共 {total_records} 条（约 {total_pages} 页），第 1/{total_pages} 页，累计 {len(all_items)} 条",
+                f"正在拉取主体【{name}】工信部 {sp_label} 列表：共 {total_records} 条（约 {total_pages} 页），第 {first_page}/{total_pages} 页，累计 {len(all_items)} 条",
             )
 
         stopped = False
-        for current_page in range(2, total_pages + 1):
+        truncated_page = None
+        partial_reason = ""
+        waf_timeout = False
+        for current_page in range(first_page + 1, total_pages + 1):
             if await self._check_should_stop():
                 stopped = True
                 logger.info(f"任务已中止，停止工信部 {sp_label} 后续分页抓取（已完成第 {current_page - 1}/{total_pages} 页）")
@@ -1884,17 +1938,27 @@ class beian:
                 logger.info(f"任务已中止，停止工信部 {sp_label} 后续分页抓取（已完成第 {current_page - 1}/{total_pages} 页）")
                 break
 
-            success, page_result, page_detail_context = await self._query_beian_page(
-                name, sp, current_page, page_size, proxy
+            success, page_result, page_detail_context = await self._query_beian_page_with_recovery(
+                name, sp, current_page, page_size, proxy,
+                stage_label=f"主体【{name}】{sp_label}第 {current_page}/{total_pages} 页",
             )
             if not success:
-                logger.warning(f"分页获取失败，已抓取至第 {current_page-1} 页，停止继续翻页")
+                if page_result == "_stopped":
+                    stopped = True
+                    break
+                err_str = str(page_result or "")
+                if err_str.startswith("_waf_timeout:"):
+                    waf_timeout = True
+                    err_str = err_str[len("_waf_timeout:"):] or "全出口封禁等待超时"
+                truncated_page = current_page
+                partial_reason = err_str
+                logger.warning(f"分页获取失败，已抓取至第 {current_page-1} 页，停止继续翻页: {err_str}")
                 await self._emit_progress(
                     sp,
                     "list",
-                    f"主体【{name}】工信部 {sp_label} 列表分页在第 {current_page}/{total_pages} 页提前停止（累计 {len(all_items)} 条，原因: {page_result}）",
+                    f"主体【{name}】工信部 {sp_label} 列表分页在第 {current_page}/{total_pages} 页提前停止（累计 {len(all_items)} 条，原因: {err_str}）",
                 )
-                break  # 不直接抛出错误，而是保留已获取的前几页数据
+                break  # 保留已获取的前序页数据，并向上回传精确页级断点
 
             page_params = page_result.get("params", {})
             page_items = list(page_params.get("list") or [])
@@ -1917,13 +1981,19 @@ class beian:
                 last_log_ts = now_ts
 
         params["list"] = all_items
-        params["pageNum"] = 1
+        params["pageNum"] = first_page
         params["pageSize"] = len(all_items)
         if stopped:
             params["_stopped"] = True
+        if truncated_page is not None:
+            params["_truncated_page"] = truncated_page
+            params["_total_pages"] = total_pages
+            params["_partial_reason"] = partial_reason
+            if waf_timeout:
+                params["_waf_timeout"] = True
         result["params"] = params
 
-        if stopped:
+        if stopped or waf_timeout:
             return True, result
 
         result = await self._enrich_app_details(
@@ -2032,44 +2102,47 @@ class beian:
 
         return False, last_err
 
-    async def autoget(self, name, sp, pageNum="", pageSize="", proxy="", b=1):
+    async def autoget(self, name, sp, pageNum="", pageSize="", proxy="", b=1, start_page=1):
         try:
             if proxy != "":
-                success,data = (
-                    await self.getbeian(name, sp, pageNum, pageSize, proxy)
+                success, data = (
+                    await self.getbeian(name, sp, pageNum, pageSize, proxy, start_page=start_page)
                     if b == 1
                     else await self.getblackbeian(name, sp, proxy)
                 )
             else:
-                success,data = (
-                    await self.getbeian(name, sp, pageNum, pageSize)
+                success, data = (
+                    await self.getbeian(name, sp, pageNum, pageSize, start_page=start_page)
                     if b == 1
                     else await self.getblackbeian(name, sp)
                 )
             if not success:
-                return {"code":500,"message":data}
+                msg = str(data or "")
+                if msg.startswith("_waf_timeout:"):
+                    return {"code": 503, "waf_timeout": True, "message": msg[len("_waf_timeout:"):] or "全出口封禁等待超时"}
+                return {"code": 500, "message": data}
             if data["code"] == 500 or not success:
                 return {"code": 122, "message": "工信部服务器异常"}
         except Exception as e:
-            return {"code": 122, "message": "查询失败","error":str(e)}
-        
+            return {"code": 122, "message": "查询失败", "error": str(e)}
+
         return data
 
     # APP备案查询
-    async def ymApp(self, name, pageNum="", pageSize="", proxy=""):
-        return await self.autoget(name, 1, pageNum, pageSize, proxy)
+    async def ymApp(self, name, pageNum="", pageSize="", proxy="", start_page=1):
+        return await self.autoget(name, 1, pageNum, pageSize, proxy, start_page=start_page)
 
     # 网站备案查询
-    async def ymWeb(self, name, pageNum="", pageSize="", proxy=""):
-        return await self.autoget(name, 0, pageNum, pageSize, proxy)
+    async def ymWeb(self, name, pageNum="", pageSize="", proxy="", start_page=1):
+        return await self.autoget(name, 0, pageNum, pageSize, proxy, start_page=start_page)
 
     # 小程序备案查询
-    async def ymMiniApp(self, name, pageNum="", pageSize="", proxy=""):
-        return await self.autoget(name, 2, pageNum, pageSize, proxy)
+    async def ymMiniApp(self, name, pageNum="", pageSize="", proxy="", start_page=1):
+        return await self.autoget(name, 2, pageNum, pageSize, proxy, start_page=start_page)
 
     # 快应用备案查询
-    async def ymKuaiApp(self, name, pageNum="", pageSize="", proxy=""):
-        return await self.autoget(name, 3, pageNum, pageSize, proxy)
+    async def ymKuaiApp(self, name, pageNum="", pageSize="", proxy="", start_page=1):
+        return await self.autoget(name, 3, pageNum, pageSize, proxy, start_page=start_page)
 
 
 

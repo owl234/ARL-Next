@@ -26,6 +26,8 @@ DIRECT_EXIT_ID = "__direct__"
 PROXY_CONFIG_DOC_ID = "proxy_config"
 PROXY_RUNTIME_DOC_ID = "proxy_runtime_status"
 DEFAULT_COOLDOWN_SEC = 300
+DEFAULT_PROBE_INTERVAL_SEC = 600
+DEFAULT_MAX_BLOCK_WAIT_SEC = 86400
 TRANSPORT_COOLDOWN_SEC = 60
 
 _GLOBAL_STATE_LOCK = threading.Lock()
@@ -33,6 +35,43 @@ _GLOBAL_RESET_EPOCH = 0
 _PROCESS_RATE_LOCK_GUARD = threading.Lock()
 _PROCESS_RATE_LOCKS = {}
 _PROCESS_LAST_REQ_TS = {}
+_PROCESS_PROBE_LOCK_GUARD = threading.Lock()
+_PROCESS_PROBE_LOCKS = {}
+_PROCESS_LAST_PROBE_FAIL_TS = {}
+
+
+def get_scope_probe_lock(service_scope=""):
+    """按 (event_loop, service_scope) 返回进程级探测互斥锁，防多并发惊群同时探测刚解封出口。"""
+    scope = str(service_scope or "default").strip().lower() or "default"
+    try:
+        loop_id = id(asyncio.get_running_loop())
+    except RuntimeError:
+        loop_id = 0
+    key = (loop_id, scope)
+    with _PROCESS_PROBE_LOCK_GUARD:
+        lock = _PROCESS_PROBE_LOCKS.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            _PROCESS_PROBE_LOCKS[key] = lock
+        return lock
+
+
+def mark_scope_probe_failed(service_scope=""):
+    scope = str(service_scope or "default").strip().lower() or "default"
+    with _PROCESS_PROBE_LOCK_GUARD:
+        _PROCESS_LAST_PROBE_FAIL_TS[scope] = time.time()
+
+
+def get_scope_last_probe_failed_ts(service_scope=""):
+    scope = str(service_scope or "default").strip().lower() or "default"
+    with _PROCESS_PROBE_LOCK_GUARD:
+        return float(_PROCESS_LAST_PROBE_FAIL_TS.get(scope, 0.0) or 0.0)
+
+
+def clear_scope_probe_failed(service_scope=""):
+    scope = str(service_scope or "default").strip().lower() or "default"
+    with _PROCESS_PROBE_LOCK_GUARD:
+        _PROCESS_LAST_PROBE_FAIL_TS.pop(scope, None)
 
 
 def bump_global_reset_epoch():
@@ -86,6 +125,25 @@ def mask_proxy_url_secret(proxy_url):
 
 def _safe_exit_id_key(raw_id):
     return re.sub(r"[.$]+", "_", str(raw_id or DIRECT_EXIT_ID))
+
+
+def _scoped_blocked_key(exit_id, service_scope=""):
+    safe_eid = _safe_exit_id_key(exit_id)
+    scope = str(service_scope or "").strip().lower()
+    if scope:
+        return f"{scope}:{safe_eid}"
+    return safe_eid
+
+
+def _parse_scoped_blocked_key(raw_key, info=None):
+    key_str = str(raw_key or "")
+    info_scope = str((info or {}).get("service_scope") or "").strip().lower() if isinstance(info, dict) else ""
+    info_eid = str((info or {}).get("exit_id") or "").strip() if isinstance(info, dict) else ""
+    if ":" in key_str:
+        prefix, rest = key_str.split(":", 1)
+        if prefix in ("miit", "tyc", "osint"):
+            return prefix, info_eid or rest
+    return info_scope, info_eid or key_str
 
 
 def extract_proxy_ip(proxy_url):
@@ -217,7 +275,7 @@ class OsintProxyRouter:
             if bundle.get("legacy_proxy_url"):
                 self.legacy_proxy = normalize_proxy_url(bundle.get("legacy_proxy_url"))
 
-    async def sync_from_db(self, db=None):
+    async def sync_from_db(self, db=None, *, preserve_local_blocks=False):
         target_db = db if db is not None else self.db
         if target_db is None:
             return
@@ -268,19 +326,25 @@ class OsintProxyRouter:
                     self.legacy_proxy = normalize_proxy_url(gen.get("proxy_url"))
 
             if rt_doc:
-                self._sync_blocked_from_doc(rt_doc)
+                self._sync_blocked_from_doc(rt_doc, preserve_local_blocks=preserve_local_blocks)
         except Exception as exc:
             logger.debug(f"OsintProxyRouter sync_from_db warning: {exc}")
 
-    def _sync_blocked_from_doc(self, rt_doc):
+    async def reload_config_from_db(self, db=None):
+        """运行中热重载代理池、出口策略及冷却状态（新增/启用节点或管理员重置冷却时立即生效）。"""
+        self._check_reset_epoch()
+        await self.sync_from_db(db=db, preserve_local_blocks=True)
+        return self.has_healthy_exit()
+
+    def _sync_blocked_from_doc(self, rt_doc, *, preserve_local_blocks=False):
         now = time.time()
         raw_blocked = rt_doc.get("blocked_exits") if isinstance(rt_doc.get("blocked_exits"), dict) else {}
         with self._lock:
             cleaned = {}
-            for eid, info in raw_blocked.items():
+            for raw_key, info in raw_blocked.items():
                 if not isinstance(info, dict):
                     continue
-                entry_scope = str(info.get("service_scope") or "").strip().lower()
+                entry_scope, eid = _parse_scoped_blocked_key(raw_key, info)
                 if self.service_scope and entry_scope and entry_scope != self.service_scope:
                     continue
                 try:
@@ -289,16 +353,37 @@ class OsintProxyRouter:
                     until_ts = 0
                 if until_ts > now:
                     entry = {
+                        "exit_id": eid,
                         "until_ts": until_ts,
                         "reason": str(info.get("reason") or ""),
                         "ip": str(info.get("ip") or ""),
                     }
-                    if entry_scope:
-                        entry["service_scope"] = entry_scope
+                    if entry_scope or self.service_scope:
+                        entry["service_scope"] = entry_scope or self.service_scope
                     if info.get("streak"):
                         entry["streak"] = int(info.get("streak") or 1)
-                    cleaned[str(eid)] = entry
-            self.blocked_exits = cleaned
+                    prev = cleaned.get(eid)
+                    if prev is None or entry["until_ts"] > prev["until_ts"]:
+                        cleaned[eid] = entry
+            if preserve_local_blocks and not raw_blocked:
+                # 管理员已通过重置冷却清空 DB blocked_exits，同步清掉本地缓存
+                self.blocked_exits.clear()
+                self._fail_streak.clear()
+            elif preserve_local_blocks:
+                # 合并 DB 中较新的同域冷却，同时保留本地尚未落盘的新冷却（已过期的自然淘汰）
+                merged = dict(cleaned)
+                for eid, local_info in self.blocked_exits.items():
+                    if float(local_info.get("until_ts") or 0) <= now:
+                        continue
+                    if eid not in merged:
+                        # 若 DB 中其他记录仍在但该键已被删除，视为管理员或他处已解除该节点冷却
+                        if eid in self._dirty_blocked_keys:
+                            merged[eid] = local_info
+                    elif float(local_info.get("until_ts") or 0) > float(merged[eid].get("until_ts") or 0):
+                        merged[eid] = local_info
+                self.blocked_exits = merged
+            else:
+                self.blocked_exits = cleaned
             if rt_doc.get("active_exit_id"):
                 self.active_exit_id = str(rt_doc.get("active_exit_id"))
 
@@ -353,11 +438,63 @@ class OsintProxyRouter:
         except (TypeError, ValueError):
             return DEFAULT_COOLDOWN_SEC
 
-    def get_max_failovers(self):
+    def get_probe_interval_sec(self):
+        """全出口封禁后的周期探活间隔（默认 600s / 10 分钟，范围 60~3600s）。"""
         try:
-            return max(0, int(self.policy.get("max_failovers") if self.policy.get("max_failovers") is not None else 2))
+            raw = self.policy.get("probe_interval_sec")
+            if raw is None or raw == "":
+                return DEFAULT_PROBE_INTERVAL_SEC
+            return max(60, min(3600, int(raw)))
         except (TypeError, ValueError):
-            return 2
+            return DEFAULT_PROBE_INTERVAL_SEC
+
+    def get_max_block_wait_sec(self):
+        """连续全封禁的最大挂起等待秒数（默认 86400s / 24h；0 表示不限时）。"""
+        try:
+            raw = self.policy.get("max_block_wait_sec")
+            if raw is None or raw == "":
+                return DEFAULT_MAX_BLOCK_WAIT_SEC
+            val = int(raw)
+            if val <= 0:
+                return 0
+            return max(300, min(604800, val))
+        except (TypeError, ValueError):
+            return DEFAULT_MAX_BLOCK_WAIT_SEC
+
+    def compute_probe_wait_sec(self, *, jitter_ratio=0.1):
+        """计算下一轮全封禁探活等待秒数（带 ±10% 随机抖动，约 9~11 分钟）。"""
+        base = float(self.get_probe_interval_sec())
+        if jitter_ratio and jitter_ratio > 0:
+            low = max(10.0, base * (1.0 - jitter_ratio))
+            high = base * (1.0 + jitter_ratio)
+            return random.uniform(low, high)
+        return base
+
+    def release_for_probe(self):
+        """到达 10 分钟探活点时，释放已到探测窗口的冷却出口以便执行单次轻量探活。"""
+        with self._lock:
+            allowed_ids = [c.exit_id for c in self._all_allowed_exits()]
+            if not allowed_ids:
+                return False
+            self._prune_expired_locked()
+            if any(eid not in self.blocked_exits for eid in allowed_ids):
+                return True
+            for eid in allowed_ids:
+                if eid in self.blocked_exits:
+                    self.blocked_exits.pop(eid, None)
+                    self._dirty_cleared_keys.add(eid)
+                    self._dirty_blocked_keys.discard(eid)
+            self._sticky_backup_exit_id = None
+            return True
+
+    def get_max_failovers(self):
+        raw = self.policy.get("max_failovers")
+        if raw is None or raw == "":
+            return None
+        try:
+            return max(0, int(raw))
+        except (TypeError, ValueError):
+            return None
 
     def _all_allowed_exits(self):
         mode = self.get_mode()
@@ -409,7 +546,10 @@ class OsintProxyRouter:
                 idx = self._rr_index % len(healthy)
                 self._rr_index += 1
                 healthy = healthy[idx:] + healthy[:idx]
-            max_attempts = 1 + self.get_max_failovers()
+            max_failovers = self.get_max_failovers()
+            if max_failovers is None:
+                return healthy
+            max_attempts = 1 + max_failovers
             return healthy[:max_attempts]
 
     def has_healthy_exit(self, explicit_proxy=None):
@@ -455,6 +595,7 @@ class OsintProxyRouter:
             if self._sticky_backup_exit_id == exit_id:
                 self._sticky_backup_exit_id = None
             entry = {
+                "exit_id": exit_id,
                 "until_ts": now + cd,
                 "reason": str(reason or "触发风控限制")[:200],
                 "ip": str(ip or ""),
@@ -484,6 +625,7 @@ class OsintProxyRouter:
             if prev != exit_id:
                 self.last_switch_at = int(time.time())
                 self.last_switch_reason = reason or f"切换至出口 {exit_id}"
+        clear_scope_probe_failed(self.service_scope)
 
     async def persist_runtime_status(self):
         if self.db is None:
@@ -511,14 +653,19 @@ class OsintProxyRouter:
                 "updated_at": now_int,
             }
             unset_ops = {}
-            if full_reset or (not dirty_blocked and not dirty_cleared and not self.blocked_exits):
-                set_ops["blocked_exits"] = dict(self.blocked_exits)
+            if full_reset:
+                set_ops["blocked_exits"] = {}
+            elif not dirty_blocked and not dirty_cleared:
+                if not self.service_scope and not self.blocked_exits:
+                    set_ops["blocked_exits"] = {}
             else:
                 for k, v in dirty_blocked.items():
-                    set_ops[f"blocked_exits.{_safe_exit_id_key(k)}"] = v
+                    scoped_k = _scoped_blocked_key(k, self.service_scope)
+                    set_ops[f"blocked_exits.{scoped_k}"] = v
                 for k in dirty_cleared:
                     if k not in dirty_blocked:
-                        unset_ops[f"blocked_exits.{_safe_exit_id_key(k)}"] = ""
+                        scoped_k = _scoped_blocked_key(k, self.service_scope)
+                        unset_ops[f"blocked_exits.{scoped_k}"] = ""
 
         update_doc = {"$set": set_ops}
         if unset_ops:

@@ -83,6 +83,11 @@ class CheckHTTP(BaseThread):
         return item
 
     def work(self, url):
+        is_black_site = getattr(utils, "is_black_asset_site", None)
+        if callable(is_black_site) and is_black_site(url):
+            logger.debug("skip blacklisted site in CheckHTTP: {}".format(url))
+            return
+
         parsed = urllib.parse.urlsplit(url)
         path = parsed.path or "/"
         is_root = (path == "/" or path == "")
@@ -108,6 +113,8 @@ class CheckHTTP(BaseThread):
             base_url = f"{parsed.scheme}://{parsed.netloc}"
             for gpath in GATEWAY_PATHS:
                 probe_url = base_url + gpath
+                if callable(is_black_site) and is_black_site(probe_url):
+                    continue
                 try:
                     fb_out = self.check(probe_url)
                     if fb_out is not None and (fb_out.get("status", 0) < 400 or fb_out.get("status", 0) in (401, 403)):

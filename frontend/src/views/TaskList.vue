@@ -727,7 +727,25 @@
         >
           <template #bodyCell="{ column, record }">
             <template v-if="column.key === 'name'">
-              <a class="task-title-link" @click="viewEnterpriseTask(record)">{{ record.name }}</a>
+              <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                <a class="task-title-link" @click="viewEnterpriseTask(record)">{{ record.name }}</a>
+                <a-tag
+                  v-if="record.task_type === 'tyc' && record.icp_child_task_id"
+                  :color="record.icp_child_egress_waiting ? 'warning' : (record.icp_child_is_partial ? 'orange' : (record.icp_child_status === 'done' ? 'success' : 'processing'))"
+                  style="margin: 0; font-size: 11px; cursor: pointer;"
+                  @click.stop="openLinkedEnterpriseTask(record.icp_child_task_id, 'icp_enrich', record.icp_child_name)"
+                >
+                  {{ taskText('tasks.linkedIcpChildBadge', { status: record.icp_child_egress_waiting ? taskText('tasks.egressWaitingShort') : (record.icp_child_is_partial ? taskText('tasks.partialCompleteTag') : formatEnterpriseStatusText(record.icp_child_status || 'waiting')) }) }}
+                </a-tag>
+                <a-tag
+                  v-else-if="record.task_type === 'icp_enrich' && record.parent_task_id"
+                  color="geekblue"
+                  style="margin: 0; font-size: 11px; cursor: pointer;"
+                  @click.stop="openLinkedEnterpriseTask(record.parent_task_id, 'tyc', record.parent_task_name)"
+                >
+                  {{ taskText('tasks.linkedParentTaskBadge') }}
+                </a-tag>
+              </div>
             </template>
 
             <template v-else-if="column.key === 'target'">
@@ -737,6 +755,9 @@
             <template v-else-if="column.key === 'task_type'">
               <a-tag v-if="record.task_type === 'tyc'" color="blue" style="margin: 0; font-size: 12px; border-radius: 4px; padding: 1px 6px;">
                 {{ taskText('tasks.combinedOsint') }}
+              </a-tag>
+              <a-tag v-else-if="record.task_type === 'icp_enrich'" color="cyan" style="margin: 0; font-size: 12px; border-radius: 4px; padding: 1px 6px;">
+                {{ taskText('tasks.icpDualTrackEnrichTag') }}
               </a-tag>
               <a-tag v-else color="purple" style="margin: 0; font-size: 12px; border-radius: 4px; padding: 1px 6px;">
                 {{ taskText('tasks.officialIcpRecords') }}
@@ -774,14 +795,49 @@
             </template>
 
             <template v-else-if="column.key === 'status'">
-              <a-tag :color="getEnterpriseStatusColor(record.status)" class="task-status-tag">
-                <component :is="getEnterpriseStatusIcon(record.status)" :spin="record.status === 'running'" />
-                <span>{{ formatEnterpriseStatusText(record.status) }}</span>
-              </a-tag>
+              <div style="display: flex; align-items: center; gap: 4px; flex-wrap: wrap;">
+                <a-tag :color="getEnterpriseStatusColor(record.status)" class="task-status-tag">
+                  <component :is="getEnterpriseStatusIcon(record.status)" :spin="record.status === 'running'" />
+                  <span>{{ formatEnterpriseStatusText(record.status) }}</span>
+                </a-tag>
+                <a-tooltip
+                  v-if="record.status === 'running' && record.egress_wait_state?.waiting"
+                  :title="formatEgressWaitTooltip(record.egress_wait_state)"
+                >
+                  <a-tag color="warning" style="margin: 0; font-size: 11px;">
+                    {{ taskText('tasks.egressWaitingBadge', { round: record.egress_wait_state.wait_rounds || 1 }) }}
+                  </a-tag>
+                </a-tooltip>
+                <a-tooltip
+                  v-else-if="record.status === 'done' && record.is_partial"
+                  :title="record.partial_reason || taskText('tasks.partialCompleteHint')"
+                >
+                  <a-tag color="orange" style="margin: 0; font-size: 11px;">
+                    {{ taskText('tasks.partialCompleteTag') }}
+                  </a-tag>
+                </a-tooltip>
+              </div>
             </template>
 
             <template v-else-if="column.key === 'statistic'">
-              <div v-if="record.statistic" class="task-stats-capsules">
+              <div v-if="record.task_type === 'icp_enrich'" class="task-stats-capsules">
+                <a-tooltip :title="taskText('tasks.seedProgressTooltip', { done: record.seed_summary?.done ?? record.statistic?.seed_done ?? 0, total: record.seed_summary?.total ?? record.statistic?.seed_total ?? 0 })">
+                  <span class="stat-capsule core">
+                    <span class="stat-lbl">{{ taskText('tasks.seedCompaniesShort') }}</span>
+                    <span class="stat-num">{{ record.seed_summary?.done ?? record.statistic?.seed_done ?? 0 }}/{{ record.seed_summary?.total ?? record.statistic?.seed_total ?? 0 }}</span>
+                  </span>
+                </a-tooltip>
+                <a-tooltip :title="taskText('tasks.icpEnrichDeltaTooltip', { added: record.statistic?.new_cnt ?? record.statistic?.asset_cnt ?? 0, merged: record.statistic?.merged_cnt ?? 0 })">
+                  <span
+                    class="stat-capsule invest"
+                    :class="{ 'is-zero': (record.statistic?.new_cnt ?? record.statistic?.asset_cnt ?? 0) <= 0 }"
+                  >
+                    <span class="stat-lbl">+</span>
+                    <span class="stat-num">{{ record.statistic?.new_cnt ?? record.statistic?.asset_cnt ?? 0 }}</span>
+                  </span>
+                </a-tooltip>
+              </div>
+              <div v-else-if="record.statistic" class="task-stats-capsules">
                 <a-tooltip :title="taskText('tasks.coreAssetsCount', { count: (record.statistic.asset_cnt || 0) - (record.statistic.invest_cnt || 0) })">
                   <span
                     class="stat-capsule core"
@@ -805,7 +861,14 @@
             </template>
 
             <template v-else-if="column.key === 'sync_status'">
-              <span v-if="record.sync_badge_status === 'no_web'" class="sync-empty-text">
+              <a
+                v-if="record.task_type === 'icp_enrich' && record.parent_task_id"
+                style="font-size: 12px;"
+                @click="openLinkedEnterpriseTask(record.parent_task_id, 'tyc', record.parent_task_name)"
+              >
+                {{ taskText('tasks.backfillToParentTask') }}
+              </a>
+              <span v-else-if="record.sync_badge_status === 'no_web'" class="sync-empty-text">
                 {{ taskText('tasks.noWebsiteAssets') }}
               </span>
               <div v-else-if="record.synced_scope_id" class="synced-badge-wrapper">
@@ -829,7 +892,17 @@
               <div class="task-action-cell">
                 <a-button type="link" size="small" class="primary-table-btn" @click="viewEnterpriseTask(record)">{{ taskText('tasks.details') }}</a-button>
 
-                <template v-if="record.sync_badge_status === 'no_web'">
+                <template v-if="record.task_type === 'icp_enrich'">
+                  <a-button
+                    v-if="record.parent_task_id"
+                    type="link"
+                    size="small"
+                    @click="openLinkedEnterpriseTask(record.parent_task_id, 'tyc', record.parent_task_name)"
+                  >
+                    {{ taskText('tasks.viewParentAssets') }}
+                  </a-button>
+                </template>
+                <template v-else-if="record.sync_badge_status === 'no_web'">
                   <a-tooltip :title="taskText('tasks.thisTaskHasNoWebsiteAssetsToSync')">
                     <a-button type="link" size="small" disabled>{{ taskText('tasks.sync') }}</a-button>
                   </a-tooltip>
@@ -847,7 +920,14 @@
                 <a-dropdown>
                   <template #overlay>
                     <a-menu>
-                      <a-menu-item key="export" @click="handleExportEnterprise(record)">
+                      <a-menu-item
+                        v-if="['stop', 'error', 'done'].includes(record.status) && record.has_checkpoint"
+                        key="resume"
+                        @click="handleResumeEnterprise(record)"
+                      >
+                        <sync-outlined /> {{ record.status === 'done' && record.is_partial ? taskText('tasks.resumePartialBtn') : taskText('tasks.resumeFromCheckpointBtn') }}
+                      </a-menu-item>
+                      <a-menu-item v-if="record.task_type !== 'icp_enrich'" key="export" @click="handleExportEnterprise(record)">
                         <export-outlined /> {{ taskText('tasks.exportExcelReport') }}
                       </a-menu-item>
                       <a-menu-item
@@ -1790,6 +1870,7 @@ const viewEnterpriseTask = (record) => {
       name: record.name,
       target: record.target,
       task_type: record.task_type || 'icp',
+      tab: record.task_type === 'icp_enrich' ? 'seeds' : 'web',
       web_cnt: stats.web_cnt || 0,
       app_cnt: stats.app_cnt || 0,
       mapp_cnt: stats.mapp_cnt || 0,
@@ -1799,6 +1880,44 @@ const viewEnterpriseTask = (record) => {
       weibo_cnt: stats.weibo_cnt || 0,
     }
   });
+};
+
+const openLinkedEnterpriseTask = (targetTaskId, targetTaskType, targetName = '') => {
+  if (!targetTaskId) return;
+  router.push({
+    path: '/taskList/taskDetail',
+    query: {
+      task_id: String(targetTaskId),
+      name: targetName || '',
+      task_type: targetTaskType || 'tyc',
+      tab: targetTaskType === 'icp_enrich' ? 'seeds' : 'web',
+    },
+  });
+};
+
+const formatEgressWaitTooltip = (waitState) => {
+  if (!waitState) return '';
+  const scopeLbl = waitState.scope === 'tyc' ? taskText('tasks.scopeTycLabel') : taskText('tasks.scopeMiitLabel');
+  const nextSec = Math.max(0, Math.round((Number(waitState.next_probe_at || 0) * 1000 - Date.now()) / 1000));
+  return taskText('tasks.egressWaitingTooltip', {
+    scope: scopeLbl,
+    sec: nextSec,
+    reason: waitState.reason || '',
+  });
+};
+
+const handleResumeEnterprise = async (record) => {
+  try {
+    const res = await request.post(`/icp/resume/${record._id}`);
+    if (res && res.code === 200) {
+      message.success(taskText('tasks.resumeFromCheckpointStarted'));
+      fetchEnterpriseTasks(enterprisePagination.current, enterprisePagination.pageSize);
+    } else {
+      message.error(res?.data?.error || res?.message || taskText('tasks.resumeFromCheckpointFailed'));
+    }
+  } catch (error) {
+    message.error(taskText('tasks.networkRequestFailed'));
+  }
 };
 
 const handleExportEnterprise = async (record) => {

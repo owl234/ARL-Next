@@ -89,14 +89,14 @@ class TycClient:
                     res = requests.get(url, headers=self.headers, params=params, timeout=15, proxies=proxies)
             except requests.exceptions.Timeout:
                 if record_osint_exit_event:
-                    record_osint_exit_event(candidate_proxy, blocked=True, cooldown_sec=60, reason="天眼查 API 请求超时")
+                    record_osint_exit_event(candidate_proxy, blocked=True, cooldown_sec=60, reason="天眼查 API 请求超时", service_scope="tyc")
                 if has_next:
                     logger.warning("TycClient exit [%s] timeout, failing over to next exit", exit_label)
                     continue
                 raise TycException("天眼查 API 请求超时")
             except requests.exceptions.RequestException as e:
                 if record_osint_exit_event:
-                    record_osint_exit_event(candidate_proxy, blocked=True, cooldown_sec=60, reason=f"网络异常: {type(e).__name__}")
+                    record_osint_exit_event(candidate_proxy, blocked=True, cooldown_sec=60, reason=f"网络异常: {type(e).__name__}", service_scope="tyc")
                 if has_next:
                     logger.warning("TycClient exit [%s] request error (%s), failing over to next exit", exit_label, type(e).__name__)
                     continue
@@ -107,7 +107,7 @@ class TycClient:
                 raise TycTokenExpiredException("TYC Token 已失效，请在系统设置中更新。")
             elif res.status_code == 419 or "bannedLocation" in body_text or "301000" in body_text:
                 if record_osint_exit_event:
-                    record_osint_exit_event(candidate_proxy, blocked=True, cooldown_sec=300, reason="天眼查地域围栏拦截 (419 bannedLocation)")
+                    record_osint_exit_event(candidate_proxy, blocked=True, cooldown_sec=300, reason="天眼查地域围栏拦截 (419 bannedLocation)", service_scope="tyc")
                 if has_next:
                     logger.warning("TycClient exit [%s] hit bannedLocation, failing over to next exit", exit_label)
                     continue
@@ -117,7 +117,7 @@ class TycClient:
                 )
             elif res.status_code in [403, 429]:
                 if record_osint_exit_event:
-                    record_osint_exit_event(candidate_proxy, blocked=True, cooldown_sec=180, reason=f"天眼查风控或限流 (HTTP {res.status_code})")
+                    record_osint_exit_event(candidate_proxy, blocked=True, cooldown_sec=180, reason=f"天眼查风控或限流 (HTTP {res.status_code})", service_scope="tyc")
                 if has_next:
                     logger.warning("TycClient exit [%s] hit HTTP %s, failing over to next exit", exit_label, res.status_code)
                     continue
@@ -134,7 +134,7 @@ class TycClient:
                 str(data.get("message", "")) == "bannedLocation" or str(data.get("errorCode", "")) == "301000"
             ):
                 if record_osint_exit_event:
-                    record_osint_exit_event(candidate_proxy, blocked=True, cooldown_sec=300, reason="天眼查地域围栏拦截 (bannedLocation)")
+                    record_osint_exit_event(candidate_proxy, blocked=True, cooldown_sec=300, reason="天眼查地域围栏拦截 (bannedLocation)", service_scope="tyc")
                 if has_next:
                     logger.warning("TycClient exit [%s] JSON bannedLocation, failing over to next exit", exit_label)
                     continue
@@ -151,14 +151,14 @@ class TycClient:
                         raise TycTokenExpiredException(f"TYC Token 已失效或未登录: {message}")
                     if any(k in message for k in ("频繁", "验证码", "机器人", "操作过快")):
                         if record_osint_exit_event:
-                            record_osint_exit_event(candidate_proxy, blocked=True, cooldown_sec=180, reason=f"天眼查风控: {message[:80]}")
+                            record_osint_exit_event(candidate_proxy, blocked=True, cooldown_sec=180, reason=f"天眼查风控: {message[:80]}", service_scope="tyc")
                         if has_next:
                             logger.warning("TycClient exit [%s] hit risk control (%s), failing over to next exit", exit_label, message)
                             continue
                         raise TycRiskControlException(f"触发天眼查风控拦截: {message}")
 
             if record_osint_exit_event:
-                record_osint_exit_event(candidate_proxy, blocked=False)
+                record_osint_exit_event(candidate_proxy, blocked=False, service_scope="tyc")
 
             if 'data' not in data:
                 return None
