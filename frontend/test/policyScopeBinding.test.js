@@ -7,6 +7,8 @@ import { parse, compileScript } from 'vue/compiler-sfc';
 import {
   RISK_IMPORT_SITE_LIMIT,
   normalizeScopeArrays,
+  normalizeIpScopeToken,
+  isIpTargetInScope,
   extractScopeQuickTargets,
   extractRiskDirectScopeEntries,
   findUnsupportedRiskTargets,
@@ -16,7 +18,7 @@ import {
   summarizePolicyRiskCapabilities,
   buildPolicyTaskName,
 } from '../src/utils/scopeTargetCheck.js';
-import { describeTaskFanout, estimateDirectScanWarning } from '../src/utils/targetParse.js';
+import { describeTaskFanout, estimateTaskFanout, countExpandedTargetIps, estimateDirectScanWarning } from '../src/utils/targetParse.js';
 import { i18n } from '../src/i18n/index.js';
 
 const plain = (value) => JSON.parse(JSON.stringify(value));
@@ -83,6 +85,48 @@ test('scopeTargetCheck: 资产侦查目标精确校验域名后缀、fuzz 父域
   assert.equal(
     removeOutOfScopeTargets('api.example.com\nevil-example.com\n192.0.2.15\n192.0.3.1', res.outOfScope),
     'api.example.com\n192.0.2.15'
+  );
+});
+
+test('scopeTargetCheck & targetParse: IPv4 区间规范化、并集覆盖判定与任务扇出计数准确', () => {
+  assert.equal(normalizeIpScopeToken('192.0.2.1-15'), '192.0.2.1-192.0.2.15');
+  assert.equal(normalizeIpScopeToken('192.0.2.1-192.0.2.15'), '192.0.2.1-192.0.2.15');
+  assert.equal(normalizeIpScopeToken('192.0.2.0-192.0.2.15'), '192.0.2.0-192.0.2.15');
+  assert.equal(normalizeIpScopeToken('192.0.2.250-192.0.3.5'), '192.0.2.250-192.0.3.5');
+  assert.equal(normalizeIpScopeToken('192.0.2.1-192.0.2.1'), '192.0.2.1');
+  assert.equal(normalizeIpScopeToken('192.0.2.1/28'), '192.0.2.0/28');
+  assert.equal(normalizeIpScopeToken('192.0.2.1/32'), '192.0.2.1');
+  assert.equal(normalizeIpScopeToken('192.0.2.15-192.0.2.1'), null);
+  assert.equal(normalizeIpScopeToken('192.0.2.1-256'), null);
+  assert.equal(normalizeIpScopeToken('192.0.2.01-15'), null);
+  assert.equal(normalizeIpScopeToken('example.com'), null);
+
+  // 相邻区间并集覆盖判定
+  const adjacentScope = ['192.0.2.1-192.0.2.10', '192.0.2.11-192.0.2.15'];
+  assert.equal(isIpTargetInScope('192.0.2.1-192.0.2.15', adjacentScope), true);
+  assert.equal(isIpTargetInScope('192.0.2.1-15', adjacentScope), true);
+  assert.equal(isIpTargetInScope('192.0.2.8/29', adjacentScope), true);
+  assert.equal(isIpTargetInScope('192.0.2.0/28', adjacentScope), false);
+  assert.equal(isIpTargetInScope('192.0.2.1-192.0.2.16', adjacentScope), false);
+
+  // 存在空洞时不通过
+  const gappedScope = ['192.0.2.1-192.0.2.10', '192.0.2.12-192.0.2.15'];
+  assert.equal(isIpTargetInScope('192.0.2.1-192.0.2.15', gappedScope), false);
+  assert.equal(isIpTargetInScope('192.0.2.11', gappedScope), false);
+  assert.equal(isIpTargetInScope('192.0.2.12', gappedScope), true);
+
+  // 跨 C 段区间范围校验与扇出计数（应归入 IP 任务而非域名任务）
+  const fanout = estimateTaskFanout('192.0.2.1-15, 192.0.2.1-192.0.2.15, 192.0.2.250-192.0.3.5, example.com');
+  assert.deepEqual(fanout, { ipCount: 2, domainCount: 1, taskCount: 2, total: 3, urlCount: 0 });
+  assert.equal(countExpandedTargetIps('192.0.2.1-192.0.2.15\n192.0.2.250-192.0.3.5'), 27);
+
+  // 一键移除越界目标：后端返回规范化全写区间或网络 CIDR 时，应准确移除用户输入中的简写与等价写法
+  assert.equal(
+    removeOutOfScopeTargets(
+      '192.0.2.5\n192.0.3.1-15\n192.0.3.1/28\n192.0.3.9-9\napi.example.com',
+      ['192.0.3.1-192.0.3.15', '192.0.3.0/28', '192.0.3.9']
+    ),
+    '192.0.2.5\napi.example.com'
   );
 });
 

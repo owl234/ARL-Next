@@ -709,24 +709,13 @@ class IPExecutor(IPTask):
         self.set_asset_ip()
         
         target_set = set(self.ip_target.split())
+        target_scopes = list(target_set)
         
-        # 解析当前的输入目标范围
-        import ipaddress
-        target_networks = []
-        for t in target_set:
-            try:
-                target_networks.append(ipaddress.ip_network(t, strict=False))
-            except Exception:
-                pass
-                
-        # 仅合并属于当前目标网段的历史 IP
+        # 仅合并属于当前目标范围（单 IP / CIDR / IPv4 区间）的历史 IP
+        from app.utils.ip import ip_in_scope
         for ip in self.asset_ip_info_map.keys():
-            try:
-                ip_obj = ipaddress.ip_address(ip)
-                if any(ip_obj in net for net in target_networks):
-                    target_set.add(ip)
-            except Exception:
-                pass
+            if ip_in_scope(ip, target_scopes):
+                target_set.add(ip)
             
         self.ip_target = " ".join(target_set)
         

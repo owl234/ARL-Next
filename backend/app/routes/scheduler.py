@@ -112,6 +112,8 @@ class AddARLScheduler(ARLResource):
         domains = domain.split(",")
         domain_targets = []
         ip_targets = []
+        seen_domains = set()
+        seen_ips = set()
 
         for x in domains:
             curr_target = x.strip()
@@ -119,17 +121,25 @@ class AddARLScheduler(ARLResource):
                 continue
 
             if curr_target not in scope_data["scope_array"]:
-                return utils.build_ret(ErrorMsg.DomainNotFoundViaScope,
-                                       {"domain": curr_target, "scope_id": scope_id})
+                norm_target = None if utils.is_valid_domain(curr_target) else utils.normalize_ip_target(curr_target)
+                if norm_target and norm_target in scope_data["scope_array"]:
+                    curr_target = norm_target
+                else:
+                    return utils.build_ret(ErrorMsg.DomainNotFoundViaScope,
+                                           {"domain": curr_target, "scope_id": scope_id})
 
             if curr_target in monitor_domain:
                 return utils.build_ret(ErrorMsg.DomainViaJob,
                                        {"domain": curr_target, "scope_id": scope_id})
 
             if utils.is_valid_domain(curr_target):
-                domain_targets.append(curr_target)
+                if curr_target not in seen_domains:
+                    seen_domains.add(curr_target)
+                    domain_targets.append(curr_target)
             else:
-                ip_targets.append(curr_target)
+                if curr_target not in seen_ips:
+                    seen_ips.add(curr_target)
+                    ip_targets.append(curr_target)
 
         ret_data = []
 
@@ -502,14 +512,31 @@ class OneTimeScanScheduler(ARLResource):
         domains = domain.split(",")
         domain_targets = []
         ip_targets = []
+        seen_domains = set()
+        seen_ips = set()
+        scope_array = scope_data.get("scope_array", []) if isinstance(scope_data, dict) else []
+
         for x in domains:
             curr_target = x.strip()
             if not curr_target:
                 continue
+
+            if curr_target not in scope_array:
+                norm_target = None if utils.is_valid_domain(curr_target) else utils.normalize_ip_target(curr_target)
+                if norm_target and norm_target in scope_array:
+                    curr_target = norm_target
+                else:
+                    return utils.build_ret(ErrorMsg.DomainNotFoundViaScope,
+                                           {"domain": curr_target, "scope_id": scope_id})
+
             if utils.is_valid_domain(curr_target):
-                domain_targets.append(curr_target)
+                if curr_target not in seen_domains:
+                    seen_domains.add(curr_target)
+                    domain_targets.append(curr_target)
             else:
-                ip_targets.append(curr_target)
+                if curr_target not in seen_ips:
+                    seen_ips.add(curr_target)
+                    ip_targets.append(curr_target)
                 
         if not domain_targets and not ip_targets:
             return utils.build_ret(ErrorMsg.DomainInvalid, {"domain": domain})

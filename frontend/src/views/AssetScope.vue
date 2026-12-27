@@ -1687,6 +1687,7 @@ import {
 import { useRoute, useRouter } from 'vue-router';
 import { useGlobalPageSize } from '../utils/useGlobalPageSize';
 import { copyText as copyToClipboard } from '../utils/clipboard';
+import { normalizeIpScopeToken } from '../utils/scopeTargetCheck';
 
 const { t: assetText, locale: assetLocale } = useI18n({ useScope: 'global' });
 
@@ -1774,17 +1775,20 @@ const getDomainTooltip = (record, domain) => {
   return assetText('assets.domainDomainStatusStatusUpdatedTime', { domain: domain, status: statusLabel, time: time });
 };
 
-// 解析文本中的目标数组（去重去空小写）
+// 解析文本中的目标数组（按空白/逗号切分、规整 IP/CIDR/IPv4 区间并去重保序）
 const parseScopeList = (text) => {
   if (!text) return [];
-  const rawList = text.split(/[\n,]+/);
+  const rawList = text.split(/[\s,]+/);
   const seen = new Set();
   const result = [];
   for (let item of rawList) {
     item = item.trim().toLowerCase();
-    if (item && !seen.has(item)) {
-      seen.add(item);
-      result.push(item);
+    if (!item) continue;
+    const normalizedIp = typeof normalizeIpScopeToken === 'function' ? normalizeIpScopeToken(item) : null;
+    const value = normalizedIp || item;
+    if (!seen.has(value)) {
+      seen.add(value);
+      result.push(value);
     }
   }
   return result;

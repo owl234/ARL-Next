@@ -10,6 +10,7 @@ import en from '../src/i18n/en-US.js';
 import { buildAssetFilterParams, formatAssetFilterOperator } from '../src/utils/assetFilters.js';
 import { buildEnterpriseOsintColumns } from '../src/utils/enterpriseOsint.js';
 import { formatTaskStatus } from '../src/constants/taskStatus.js';
+import { normalizeIpScopeToken } from '../src/utils/scopeTargetCheck.js';
 
 const assetText = (...args) => i18n.global.t(...args);
 const plain = value => JSON.parse(JSON.stringify(value));
@@ -29,7 +30,7 @@ function component(file, initial = {}) {
     sources.set(file, { bindings, descriptor });
   }
   const { bindings, descriptor } = sources.get(file);
-  const context = vm.createContext({ assetText, computed, reactive, ref, console, ...initial });
+  const context = vm.createContext({ assetText, computed, reactive, ref, console, normalizeIpScopeToken, ...initial });
   return {
     context, descriptor,
     read(name) {
@@ -248,6 +249,38 @@ test('中英文移除资产范围均等待确认，保留警告、被移除目�
   }
   assert.deepEqual(results[1], results[0]);
   assert.deepEqual(results[0], [{ url: '/asset_scope/update/', payload: { _id: 'scope-a', group_id: 'company-a', name: '用户资产组', scope: 'example.test' } }]);
+});
+
+test('编辑资产组时等价 IPv4 区间简写与全写自动规整去重，不误触发级联移除确认', async () => {
+  const calls = [];
+  const confirmations = [];
+  const fixture = component('views/AssetScope.vue', {
+    editGroupMode: ref('text'),
+    editGroupScopeList: ref(['192.0.2.1-192.0.2.15']),
+    editGroupForm: { _id: 'scope-a', group_id: 'company-a', name: '区间组', scope: '192.0.2.1-15\n192.0.2.1-192.0.2.15\n192.0.2.5-5' },
+    editGroupFormRef: ref({ validate: async () => {} }),
+    editGroupLoading: ref(false),
+    editGroupModalVisible: ref(true),
+    currentRecord: ref({ scope_array: ['192.0.2.1-192.0.2.15'] }),
+    fetchData() {},
+    notifyAssetMutated() {},
+    assetMutationVersion: ref(0),
+    lastObservedMutationVersion: 0,
+    Modal: { confirm: value => confirmations.push(value) },
+    ExclamationCircleOutlined: {},
+    createVNode: (tag, props, children) => ({ tag, props, children }),
+    message: { success() {}, error(error) { assert.fail(error); } },
+    request: { async post(url, payload) { calls.push({ url, payload: plain(payload) }); return { code: 200 }; } },
+  });
+  const parseScopeList = fixture.read('parseScopeList');
+  assert.deepEqual(plain(parseScopeList('192.0.2.1-15, 192.0.2.1-192.0.2.15 192.0.2.5-5')), ['192.0.2.1-192.0.2.15', '192.0.2.5']);
+  fixture.read('submitEditGroupUpdate');
+  await fixture.read('handleEditGroupSubmit')();
+  assert.equal(confirmations.length, 0);
+  assert.deepEqual(calls, [{
+    url: '/asset_scope/update/',
+    payload: { _id: 'scope-a', group_id: 'company-a', name: '区间组', scope: '192.0.2.1-192.0.2.15,192.0.2.5' },
+  }]);
 });
 
 test('内置标签仅翻译显示文本，中英文下移除入口标签都发送原始值', async () => {

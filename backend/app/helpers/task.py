@@ -93,12 +93,18 @@ def get_ip_domain_list(target):
 
         item = url_target_to_host(item)
 
-        # 【安检通道 A：IP 地址】
-        # 判断是不是合法的 IP 地址（原作者这里拼写错了：vaild -> valid，理解即可）
+        # 【安检通道 A：IP 地址 / CIDR / IPv4 区间】
+        # 判断是不是合法的 IP 目标（原作者这里拼写错了：vaild -> valid，保持兼容）
         if utils.is_vaild_ip_target(item):
             # 查黑名单：如果在黑名单里，立刻拉响警报（抛出异常，中断任务）
             if not utils.not_in_black_ips(item):
                 raise Exception("{} 在黑名单IP中".format(item))
+            # 统一规整为标准格式（如 192.168.0.1-15 -> 192.168.0.1-192.168.0.15），与资产组口径一致
+            norm_fn = getattr(utils, "normalize_ip_target", None)
+            if callable(norm_fn):
+                norm_item = norm_fn(item)
+                if norm_item:
+                    item = norm_item
             # 没问题，扔进 IP 筐
             ip_list.add(item)
 

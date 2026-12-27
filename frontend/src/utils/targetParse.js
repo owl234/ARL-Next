@@ -1,4 +1,5 @@
 import { i18n } from '../i18n/index.js';
+import { parseIpInterval, normalizeIpScopeToken } from './scopeTargetCheck.js';
 
 const taskText = (key, params) => i18n.global.t(key, params);
 
@@ -6,27 +7,33 @@ const taskText = (key, params) => i18n.global.t(key, params);
  * 任务目标解析工具（与后端 app/helpers/task.py 的 target2list / get_ip_domain_list 保持一致）
  *
  * 后端下发规则：
- *   - 所有目标按「逗号或任意空白符」切分、去空、去重；
- *   - 同一批目标中，所有 IP / IP 掩码段会被合并为【1 个】任务；
+ *   - 所有目标按「逗号或任意空白符」切分、去空、规整 IP/CIDR/区间并去重；
+ *   - 同一批目标中，所有 IP / IP 区间 / CIDR 段会被合并为【1 个】任务；
  *   - 其余每个域名【各自建立 1 个独立任务】。
  * 因此「探测目标」文本框的输入行数与实际创建的任务数并非一一对应，
  * 本模块用于在提交前向用户如实预告将创建的任务数量与构成。
  */
 
-// IPv4 及 CIDR 掩码段（与后端 is_vaild_ip_target 的判定范围对齐）
-const IP_OR_CIDR_RE = /^(?:\d{1,3}\.){3}\d{1,3}(?:\/\d{1,2})?$/;
-
 const URL_TARGET_SCHEMES = ['http', 'https'];
-
 /**
- * 将原始目标字符串切分为去重后的目标列表。
+ * 将原始目标字符串切分为去重后的目标列表（等价 IP 区间/CIDR 规整去重）。
  * @param {string} target 用户输入的原始目标
  * @returns {string[]} 清洗后的目标列表
  */
 export function splitTargets(target) {
   if (!target || typeof target !== 'string') return [];
   const parts = target.trim().toLowerCase().split(/[,\s]+/).filter(Boolean);
-  return Array.from(new Set(parts));
+  const seen = new Set();
+  const result = [];
+  for (const part of parts) {
+    const normIp = normalizeIpScopeToken(part);
+    const key = normIp || part;
+    if (!seen.has(key)) {
+      seen.add(key);
+      result.push(key);
+    }
+  }
+  return result;
 }
 
 export function urlTargetToHost(item) {
@@ -61,7 +68,7 @@ export function urlTargetToHost(item) {
  * 预估该目标串将创建的任务数量与构成，不发起任何请求。
  * @param {string} target 用户输入的原始目标
  * @returns {{ipCount: number, domainCount: number, taskCount: number, total: number}}
- *   ipCount: 归并进同一个任务的 IP / CIDR 目标数
+ *   ipCount: 归并进同一个任务的 IP / IP 区间 / CIDR 目标数
  *   domainCount: 将各自建任务的域名数
  *   taskCount: 实际将创建的任务总数（IP 段非空时 +1）
  *   total: 去重后的目标总数
@@ -79,8 +86,8 @@ export function estimateTaskFanout(target) {
   let ipCount = 0;
   let domainCount = 0;
   hosts.forEach((item) => {
-    // 对齐后端分流顺序：先判 IP / CIDR，其余归入域名筐
-    if (IP_OR_CIDR_RE.test(item)) {
+    // 对齐后端分流顺序：先判 IP / CIDR / IPv4 区间，其余归入域名筐
+    if (parseIpInterval(item) !== null) {
       ipCount += 1;
     } else {
       domainCount += 1;
@@ -123,8 +130,6 @@ export function describeTaskFanout(target) {
   return { taskCount, total, text };
 }
 
-const IPV4_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
-const SHORT_IPV4_RANGE_RE = /^(\d{1,3}\.\d{1,3}\.\d{1,3}\.)(\d{1,3})-(\d{1,3})$/;
 const ALL_PORT_SCAN_TYPES = new Set(['all', 'port_all', 'port_all.txt']);
 const WIDE_PORT_SCAN_TYPES = new Set([
   'top100', 'port_top100', 'port_top100.txt',
@@ -132,56 +137,10 @@ const WIDE_PORT_SCAN_TYPES = new Set([
   'test'
 ]);
 
-function parseIpv4ToInt(token) {
-  const match = IPV4_RE.exec(token);
-  if (!match) return null;
-  let value = 0;
-  for (let i = 1; i <= 4; i += 1) {
-    const octet = Number(match[i]);
-    if (!Number.isInteger(octet) || octet < 0 || octet > 255) return null;
-    value = ((value << 8) | octet) >>> 0;
-  }
-  return value;
-}
-
 function countSingleExpandedIps(token) {
-  if (!token) return 0;
-  if (parseIpv4ToInt(token) !== null) return 1;
-
-  if (token.includes('/')) {
-    const parts = token.split('/');
-    if (parts.length === 2 && /^\d{1,2}$/.test(parts[1]) && parseIpv4ToInt(parts[0]) !== null) {
-      const prefix = Number(parts[1]);
-      if (prefix >= 0 && prefix <= 32) {
-        return Math.pow(2, 32 - prefix);
-      }
-    }
-    return 0;
-  }
-
-  const shortMatch = SHORT_IPV4_RANGE_RE.exec(token);
-  if (shortMatch) {
-    const [, prefix, startStr, endStr] = shortMatch;
-    const start = Number(startStr);
-    const end = Number(endStr);
-    if (parseIpv4ToInt(`${prefix}${startStr}`) !== null && end >= start && end <= 255) {
-      return end - start + 1;
-    }
-    return 0;
-  }
-
-  if (token.includes('-')) {
-    const parts = token.split('-');
-    if (parts.length === 2) {
-      const startInt = parseIpv4ToInt(parts[0].trim());
-      const endInt = parseIpv4ToInt(parts[1].trim());
-      if (startInt !== null && endInt !== null && endInt >= startInt) {
-        return endInt - startInt + 1;
-      }
-    }
-  }
-
-  return 0;
+  const interval = parseIpInterval(token);
+  if (!interval) return 0;
+  return interval.end - interval.start + 1;
 }
 
 /**

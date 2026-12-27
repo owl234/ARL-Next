@@ -127,7 +127,8 @@ URL 的解析规则：
 ```
 
 - **范围与归属校验**：
-  - 资产侦查任务（`POST /api/task/` 与 `POST /api/task/policy/` 中 `task_tag="task"`）：批量创建前校验资产组存在性及全部域名、IP/CIDR 目标是否落在资产组范围内；保留系统原有目标与黑名单校验。越界时 `POST /api/task/policy/` 返回业务错误码 `TaskTargetNotInScope` 并在 `data.out_of_scope` 返回越界目标清单。
+  - **IP 目标格式与规范化（资产组与侦查任务统一）**：`POST /api/asset_scope/`、`POST /api/asset_scope/add/`、`POST /api/asset_scope/update/`、`POST /api/task/`、`POST /api/task/policy/`（`task_tag="task"`）及监控任务均支持单 IP、CIDR 与 IPv4 区间（全写如 `192.0.2.1-192.0.2.15`、跨 C 段如 `192.0.2.250-192.0.3.5` 与同 C 段简写如 `192.0.2.1-15`）。服务端入库及派发时统一规整：同 C 段简写转为全写 `起始IP-结束IP`，起止相同收敛为单 IP，显式 CIDR 规整为标准网络地址（`/32` 收敛为单 IP），即使区间恰好对齐 CIDR 边界也保持区间原貌存储；Nmap 端口扫描执行前自动将 IPv4 区间透明拆分为精确 CIDR 列表。范围归属判定（`ip_in_scope`、`GET /api/task/sync_scope/`、`POST /api/asset_site/`）统一采用闭区间并集覆盖语义；资产组录入不做黑名单拦截（允许纳管内网资产组），扫描任务派发与执行阶段按黑名单策略校验区间交集。
+  - 资产侦查任务（`POST /api/task/` 与 `POST /api/task/policy/` 中 `task_tag="task"`）：批量创建前校验资产组存在性及全部域名、IP/CIDR/IPv4 区间目标是否落在资产组范围内；保留系统原有目标与黑名单校验。越界时 `POST /api/task/policy/` 返回业务错误码 `TaskTargetNotInScope` 并在 `data.out_of_scope` 返回越界目标清单。
   - 风险巡航任务（`POST /api/task/policy/` 中 `task_tag="risk_cruising"`）：
     - 支持传入 `use_scope_sites: true`（需搭配有效 `related_scope_id`）由后端在校验策略与资产组后单请求原子打包该组全部 `asset_site` 生成结果集（派发异常自动回滚清理，避免残留孤儿结果集）；亦继续支持外部传入 `result_set_id`（`GET` / `POST /api/asset_site/save_result_set/` 生成的结果集会持久化 `scope_id`，跨组结果集将被拒绝）。任务文档记录 `result_set_scope_id` 与 `related_scope_name`。
     - 手工传入 `target` 时，统一拦截 CIDR 网段/IP 区间（返回 `code: 400` 及 `data.invalid_targets`，引导先执行资产侦查或填写具体 URL/单 IP/域名）及黑名单 IP/禁止域名；若绑定 `related_scope_id`，按主机名与单 IP 执行严格范围校验，并按 Origin（`scheme://host[:port]`）兼容该资产组 `asset_site` 已沉淀站点（含带路径 URL）及 `asset_ip`，越界返回 `TaskTargetNotInScope` 与 `data.out_of_scope`。

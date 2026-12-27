@@ -54,7 +54,19 @@ from .blacklist import (
     test_blacklist_match,
     clear_blacklist_cache,
 )
-from .ip import is_vaild_ip_target, not_in_black_ips, get_ip_asn, get_ip_city, get_ip_type, is_v4_ip, is_v6_ip
+from .ip import (
+    is_vaild_ip_target,
+    not_in_black_ips,
+    get_ip_asn,
+    get_ip_city,
+    get_ip_type,
+    is_v4_ip,
+    is_v6_ip,
+    parse_ip_interval,
+    normalize_ip_target,
+    expand_ip_target_for_nmap,
+    expand_targets_for_nmap,
+)
 from .arl import arl_domain, get_asset_domain_by_id
 from .time import curr_date, time2date, curr_date_obj, date2time, to_datetime_obj, format_datetime_str
 from .url import rm_similar_url, get_hostname, normal_url, same_netloc, verify_cert, url_ext

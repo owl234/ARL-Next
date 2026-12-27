@@ -5,6 +5,8 @@
  * - 风险巡航 CIDR/IP 区间识别与可直填范围筛选、策略风险能力摘要、任务默认名称联动
  */
 
+const IPV4_OCTET_RE = /^(?:0|[1-9]\d{0,2})$/;
+const IPV4_PREFIX_RE = /^(?:0|[1-9]\d?)$/;
 const IPV4_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 const SHORT_IPV4_RANGE_RE = /^(\d{1,3}\.\d{1,3}\.\d{1,3}\.)(\d{1,3})-(\d{1,3})$/;
 const CIDR_RE = /^\d+\.\d+\.\d+\.\d+\/\d+$/;
@@ -137,11 +139,18 @@ export function parseIpv4ToInt(token) {
   if (!match) return null;
   let value = 0;
   for (let i = 1; i <= 4; i += 1) {
-    const octet = Number(match[i]);
+    const part = match[i];
+    if (!IPV4_OCTET_RE.test(part)) return null;
+    const octet = Number(part);
     if (!Number.isInteger(octet) || octet < 0 || octet > 255) return null;
     value = ((value << 8) | octet) >>> 0;
   }
   return value;
+}
+
+export function intToIpv4(value) {
+  const n = value >>> 0;
+  return `${(n >>> 24) & 255}.${(n >>> 16) & 255}.${(n >>> 8) & 255}.${n & 255}`;
 }
 
 /**
@@ -182,7 +191,7 @@ export function findUnsupportedRiskTargets(target) {
 export function parseIpInterval(raw) {
   if (!raw || typeof raw !== 'string') return null;
   const token = raw.trim();
-  if (!token) return null;
+  if (!token || /\s/.test(token)) return null;
 
   const single = parseIpv4ToInt(token);
   if (single !== null) {
@@ -191,7 +200,7 @@ export function parseIpInterval(raw) {
 
   if (token.includes('/')) {
     const parts = token.split('/');
-    if (parts.length !== 2 || !/^\d{1,2}$/.test(parts[1])) return null;
+    if (parts.length !== 2 || !IPV4_PREFIX_RE.test(parts[1])) return null;
     const base = parseIpv4ToInt(parts[0]);
     const prefix = Number(parts[1]);
     if (base === null || prefix < 0 || prefix > 32) return null;
@@ -204,6 +213,7 @@ export function parseIpInterval(raw) {
   const shortMatch = SHORT_IPV4_RANGE_RE.exec(token);
   if (shortMatch) {
     const [, prefix, startStr, endStr] = shortMatch;
+    if (!IPV4_OCTET_RE.test(endStr)) return null;
     const start = parseIpv4ToInt(`${prefix}${startStr}`);
     const end = parseIpv4ToInt(`${prefix}${endStr}`);
     if (start !== null && end !== null && end >= start) {
@@ -226,16 +236,73 @@ export function parseIpInterval(raw) {
   return null;
 }
 
+/**
+ * 将 IPv4 / CIDR / 短范围 / 全范围 规范化为与后端 normalize_ip_target 一致的标准存储字符串：
+ * - 单 IP（含 /32 及起止相同的区间）→ 192.168.0.1
+ * - 显式 CIDR → 网络地址/掩码（192.168.0.1/28 -> 192.168.0.0/28）
+ * - IPv4 区间（start < end）→ 全写 起始IP-结束IP（192.168.0.1-15 -> 192.168.0.1-192.168.0.15）
+ * 非 IPv4 目标返回 null。
+ * @param {string} raw
+ * @returns {string|null}
+ */
+export function normalizeIpScopeToken(raw) {
+  if (!raw || typeof raw !== 'string') return null;
+  const token = raw.trim();
+  if (!token || /\s/.test(token)) return null;
+
+  const single = parseIpv4ToInt(token);
+  if (single !== null) {
+    return intToIpv4(single);
+  }
+
+  if (token.includes('/')) {
+    const parts = token.split('/');
+    if (parts.length !== 2 || !IPV4_PREFIX_RE.test(parts[1])) return null;
+    const base = parseIpv4ToInt(parts[0]);
+    const prefix = Number(parts[1]);
+    if (base === null || prefix < 0 || prefix > 32) return null;
+    const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0;
+    const start = (base & mask) >>> 0;
+    return prefix === 32 ? intToIpv4(start) : `${intToIpv4(start)}/${prefix}`;
+  }
+
+  const interval = parseIpInterval(token);
+  if (!interval) return null;
+  if (interval.start === interval.end) {
+    return intToIpv4(interval.start);
+  }
+  return `${intToIpv4(interval.start)}-${intToIpv4(interval.end)}`;
+}
+
+/**
+ * 基于闭区间并集覆盖判定目标（单 IP / CIDR / IPv4 区间）是否完整落入资产组 ipArray 覆盖范围内。
+ */
 export function isIpTargetInScope(target, ipArray) {
   const interval = parseIpInterval(target);
   if (!interval) return false;
+
+  const intervals = [];
   for (const scopeEntry of ipArray || []) {
     const scopeInterval = parseIpInterval(scopeEntry);
-    if (scopeInterval && interval.start >= scopeInterval.start && interval.end <= scopeInterval.end) {
-      return true;
+    if (scopeInterval) {
+      intervals.push([scopeInterval.start, scopeInterval.end]);
     }
   }
-  return false;
+  if (intervals.length === 0) return false;
+
+  intervals.sort((a, b) => (a[0] - b[0]) || (a[1] - b[1]));
+  const merged = [intervals[0]];
+  for (let i = 1; i < intervals.length; i += 1) {
+    const [s, e] = intervals[i];
+    const prev = merged[merged.length - 1];
+    if (s <= prev[1] + 1) {
+      if (e > prev[1]) prev[1] = e;
+    } else {
+      merged.push([s, e]);
+    }
+  }
+
+  return merged.some(([mStart, mEnd]) => interval.start >= mStart && interval.end <= mEnd);
 }
 
 function extractFuzzParentDomain(domain) {
@@ -407,10 +474,22 @@ export function checkTargetsAgainstScope({ target, taskTag = 'task', scope, know
  * @returns {string}
  */
 export function removeOutOfScopeTargets(target, dropList) {
-  const dropSet = new Set((dropList || []).map((x) => String(x || '').trim().toLowerCase()));
+  const dropSet = new Set();
+  for (const raw of dropList || []) {
+    const lower = String(raw || '').trim().toLowerCase();
+    if (!lower) continue;
+    dropSet.add(lower);
+    const norm = normalizeIpScopeToken(lower);
+    if (norm) dropSet.add(norm);
+  }
   if (dropSet.size === 0) return target || '';
   return splitRawTargets(target)
-    .filter((item) => !dropSet.has(item.toLowerCase()))
+    .filter((item) => {
+      const lower = item.toLowerCase();
+      if (dropSet.has(lower)) return false;
+      const norm = normalizeIpScopeToken(lower);
+      return !(norm && dropSet.has(norm));
+    })
     .join('\n');
 }
 

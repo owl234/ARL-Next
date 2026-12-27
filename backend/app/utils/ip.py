@@ -12,12 +12,85 @@ from .xdb_searcher import XdbSearcher
 from .geo_pinyin import parse_ip2region_record
 
 
+def _parse_ip_spec(target):
+    """
+    单一 IP 目标解析器，返回 (version, start_int, end_int, canonical_str, is_v4_task_target)；
+    非法输入返回 None。
+    - IPv4 区间（a.b.c.d-e.f.g.h / a.b.c.d-e，start <= end）：规整为全写或单 IP，is_v4_task_target=True
+    - CIDR（IPv4/IPv6，拒绝数字前缀前导零）：规整为网络地址（/32、/128 收敛为单 IP），
+      仅 IPv4 且十进制前缀（0..32）标记 is_v4_task_target=True
+    - 单 IP（IPv4/IPv6）：规整为标准地址，仅 IPv4 标记 is_v4_task_target=True
+    """
+    import ipaddress
+
+    if not isinstance(target, str):
+        return None
+    raw = target.strip()
+    if not raw or any(ch.isspace() for ch in raw):
+        return None
+
+    if "-" in raw:
+        parts = raw.split("-")
+        if len(parts) != 2 or not parts[0] or not parts[1]:
+            return None
+        left, right = parts
+        try:
+            start_ip = ipaddress.IPv4Address(left)
+            if re.fullmatch(r"\d+", right):
+                end_ip = ipaddress.IPv4Address(f"{left.rsplit('.', 1)[0]}.{right}")
+            else:
+                end_ip = ipaddress.IPv4Address(right)
+        except ValueError:
+            return None
+        if int(start_ip) > int(end_ip):
+            return None
+        canonical = str(start_ip) if start_ip == end_ip else f"{start_ip}-{end_ip}"
+        return (4, int(start_ip), int(end_ip), canonical, True)
+
+    if "/" in raw:
+        parts = raw.split("/")
+        if len(parts) != 2 or not parts[0] or not parts[1]:
+            return None
+        if parts[1].isdigit() and len(parts[1]) > 1 and parts[1].startswith("0"):
+            return None
+        try:
+            net = ipaddress.ip_network(raw, strict=False)
+        except ValueError:
+            return None
+        canonical = str(net.network_address) if net.prefixlen == net.max_prefixlen else str(net)
+        is_v4_task = net.version == 4 and bool(re.fullmatch(r"0|[1-9]\d?", parts[1]))
+        return (net.version, int(net.network_address), int(net.broadcast_address), canonical, is_v4_task)
+
+    try:
+        addr = ipaddress.ip_address(raw)
+    except ValueError:
+        return None
+    return (addr.version, int(addr), int(addr), str(addr), addr.version == 4)
+
+
+def parse_ip_interval(target):
+    """
+    将单 IP（IPv4/IPv6）、CIDR（IPv4/IPv6）或 IPv4 区间（a.b.c.d-e.f.g.h / a.b.c.d-e）
+    解析为闭区间 (version, start_int, end_int)；非法输入返回 None。
+    """
+    spec = _parse_ip_spec(target)
+    return None if spec is None else (spec[0], spec[1], spec[2])
+
+
+def normalize_ip_target(target):
+    """
+    将目标 IP / CIDR / IPv4 区间规整为标准存储表示（无日志副作用）：
+    - 单 IP（含 /32、/128 及起止相同的 IPv4 区间）→ 单 IP（如 192.168.0.1）
+    - 显式 CIDR → 标准网络地址表示（如 192.168.0.1/28 -> 192.168.0.0/28）
+    - IPv4 区间（a.b.c.d-e 或 a.b.c.d-e.f.g.h，start < end）→ 全写区间（如 192.168.0.1-192.168.0.15）
+    """
+    spec = _parse_ip_spec(target)
+    return None if spec is None else spec[3]
+
+
 def is_vaild_ip_target(ip):
-    if re.match(
-            r"^\d+\.\d+\.\d+\.\d+$|^\d+\.\d+\.\d+\.\d+/\d+$|^\d+\.\d+\.\d+.\d+-\d+$", ip):
-        return True
-    else:
-        return False
+    spec = _parse_ip_spec(ip)
+    return bool(spec is not None and spec[4])
 
 
 def is_v4_ip(ip_str):
@@ -38,15 +111,61 @@ def is_v6_ip(ip_str):
 
 def transfer_ip_scope(target):
     """
-    将目标IP,IP段转换为合法的CIDR表示方法
+    将目标 IP、CIDR 或 IPv4 区间规整为标准资产范围表示方法
     """
     from . import get_logger
     logger = get_logger()
 
-    try:
-        return IP(target, make_net=True).strNormal(1)
-    except Exception as e:
-        logger.warn("error on ip_scope {} {}".format(target, e))
+    normalized = normalize_ip_target(target)
+    if normalized is None:
+        logger.warning("error on ip_scope {}".format(target))
+    return normalized
+
+
+def expand_ip_target_for_nmap(target):
+    """
+    将单个目标转换为 Nmap 原生可扫描的目标列表：
+    - IPv4 区间（a.b.c.d-e.f.g.h / a.b.c.d-e）通过 summarize_address_range 精确拆分为最少 CIDR（最多 62 段）
+    - 单 IP、CIDR 及其他目标原样返回
+    """
+    import ipaddress
+
+    if not isinstance(target, str):
+        return []
+    raw = target.strip()
+    if not raw:
+        return []
+    if "-" in raw:
+        parsed = parse_ip_interval(raw)
+        if parsed is not None and parsed[0] == 4:
+            _, start_int, end_int = parsed
+            start_ip = ipaddress.IPv4Address(start_int)
+            end_ip = ipaddress.IPv4Address(end_int)
+            if start_ip == end_ip:
+                return [str(start_ip)]
+            return [
+                str(net.network_address) if net.prefixlen == 32 else str(net)
+                for net in ipaddress.summarize_address_range(start_ip, end_ip)
+            ]
+    return [raw]
+
+
+def expand_targets_for_nmap(targets):
+    """批量展开目标列表（兼容字符串或可迭代对象）为去重保序的 Nmap 目标列表。"""
+    if not targets:
+        return []
+    raw_items = [targets] if isinstance(targets, str) else targets
+    result = []
+    seen = set()
+    for item in raw_items:
+        if not item:
+            continue
+        for token in str(item).split():
+            for expanded in expand_ip_target_for_nmap(token):
+                if expanded not in seen:
+                    seen.add(expanded)
+                    result.append(expanded)
+    return result
 
 
 def not_in_black_ips(target):
@@ -314,13 +433,35 @@ def get_ip_type(ip):
 
 
 def ip_in_scope(ip, scope_list):
-    from . import get_logger
-    logger = get_logger()
+    """
+    基于闭区间并集覆盖判定目标（单 IP / CIDR / IPv4 区间）是否完整落入 scope_list 覆盖范围内。
+    """
+    target_interval = parse_ip_interval(ip)
+    if target_interval is None:
+        return False
 
-    for item in scope_list:
-        try:
-            if IP(ip) in IP(item):
-                return True
-        except Exception as e:
-            logger.warning("{} {} {}".format(e, ip, item))
+    target_ver, t_start, t_end = target_interval
+    intervals = []
+    for item in scope_list or []:
+        parsed = parse_ip_interval(item)
+        if parsed is not None and parsed[0] == target_ver:
+            intervals.append((parsed[1], parsed[2]))
+
+    if not intervals:
+        return False
+
+    intervals.sort()
+    merged = [intervals[0]]
+    for s, e in intervals[1:]:
+        prev_s, prev_e = merged[-1]
+        if s <= prev_e + 1:
+            if e > prev_e:
+                merged[-1] = (prev_s, e)
+        else:
+            merged.append((s, e))
+
+    for m_s, m_e in merged:
+        if m_s <= t_start and t_end <= m_e:
+            return True
+    return False
 

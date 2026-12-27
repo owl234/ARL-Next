@@ -231,19 +231,27 @@ class ARLAssetScope(ARLResource):
         new_scope_array = []
         domain_array = []
         ip_array = []
+        seen = set()
 
-        # 4. 【核心验证】：智能探测并分流
-        for x in scope_array:
+        # 4. 【核心验证】：智能探测、规整并去重分流
+        for raw_x in scope_array:
+            x = raw_x.strip().lower()
+            if not x:
+                continue
             if utils.is_valid_domain(x):
-                new_scope_array.append(x)
-                domain_array.append(x)
+                if x not in seen:
+                    seen.add(x)
+                    new_scope_array.append(x)
+                    domain_array.append(x)
             else:
                 transfer = utils.ip.transfer_ip_scope(x)
                 if transfer is not None:
-                    new_scope_array.append(transfer)
-                    ip_array.append(transfer)
+                    if transfer not in seen:
+                        seen.add(transfer)
+                        new_scope_array.append(transfer)
+                        ip_array.append(transfer)
                 else:
-                    return utils.build_ret(ErrorMsg.DomainInvalid, {"scope": x, "error": "非法的域名或IP格式"})
+                    return utils.build_ret(ErrorMsg.DomainInvalid, {"scope": raw_x, "error": "非法的域名或IP格式"})
 
         if not new_scope_array:
             return utils.build_ret(ErrorMsg.DomainInvalid, {"scope": ""})
@@ -327,9 +335,13 @@ class DeleteARLAssetScope(ARLResource):
 
         query = {'_id': ObjectId(scope_id)}
 
-        # 防御：要删的东西根本不在这里面
+        # 防御：要删的东西根本不在这里面（兼容 IP 简写区间/非规范 CIDR 传参）
         if scope not in scope_data.get("scope_array", []):
-            return utils.build_ret(ErrorMsg.NotFoundScope, {"scope_id": scope_id, "scope":scope})
+            norm_scope = None if utils.is_valid_domain(scope) else utils.normalize_ip_target(scope)
+            if norm_scope and norm_scope in scope_data.get("scope_array", []):
+                scope = norm_scope
+            else:
+                return utils.build_ret(ErrorMsg.NotFoundScope, {"scope_id": scope_id, "scope": scope})
 
         # 防御：资产组必须保留至少一个资产范围，禁止清空
         if len(scope_data.get("scope_array", [])) <= 1:
@@ -450,23 +462,41 @@ class AddARLAssetScope(ARLResource):
         if not scope_array:
             return utils.build_ret(ErrorMsg.DomainInvalid, {"scope": ""})
 
-        for x in scope_array:
-            new_scope = x
+        existing_scopes = set(scope_data.get("scope_array", []))
+        batch_seen = set()
+        new_scopes = []
+        new_domains = []
+        new_ips = []
+
+        for raw_x in scope_array:
+            x = raw_x.strip().lower()
+            if not x:
+                continue
             if utils.is_valid_domain(x):
-                if new_scope in scope_data.get("scope_array", []):
-                    return utils.build_ret(ErrorMsg.ExistScope, {"scope_id": scope_id, "scope": x})
-                scope_data["scope_array"].append(new_scope)
-                scope_data["domain_array"].append(new_scope)
+                if x in existing_scopes:
+                    return utils.build_ret(ErrorMsg.ExistScope, {"scope_id": scope_id, "scope": raw_x})
+                if x not in batch_seen:
+                    batch_seen.add(x)
+                    new_scopes.append(x)
+                    new_domains.append(x)
             else:
                 transfer = utils.ip.transfer_ip_scope(x)
                 if transfer is not None:
-                    new_scope = transfer
-                    if new_scope in scope_data.get("scope_array", []):
-                        return utils.build_ret(ErrorMsg.ExistScope, {"scope_id": scope_id, "scope": x})
-                    scope_data["scope_array"].append(new_scope)
-                    scope_data["ip_array"].append(new_scope)
+                    if transfer in existing_scopes:
+                        return utils.build_ret(ErrorMsg.ExistScope, {"scope_id": scope_id, "scope": raw_x})
+                    if transfer not in batch_seen:
+                        batch_seen.add(transfer)
+                        new_scopes.append(transfer)
+                        new_ips.append(transfer)
                 else:
-                    return utils.build_ret(ErrorMsg.DomainInvalid, {"scope": x, "error": "非法的域名或IP格式"})
+                    return utils.build_ret(ErrorMsg.DomainInvalid, {"scope": raw_x, "error": "非法的域名或IP格式"})
+
+        if not new_scopes:
+            return utils.build_ret(ErrorMsg.DomainInvalid, {"scope": ""})
+
+        scope_data["scope_array"].extend(new_scopes)
+        scope_data["domain_array"].extend(new_domains)
+        scope_data["ip_array"].extend(new_ips)
 
         domain_status = scope_data.get("domain_status", {})
         if not isinstance(domain_status, dict):

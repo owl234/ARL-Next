@@ -99,7 +99,9 @@ class ScopeFixture(unittest.TestCase):
             'is_valid_domain', 'is_valid_fuzz_domain', 'extract_fuzz_parent_domain',
             'is_in_scope', 'is_in_scopes', 'check_domain_black', 'is_forbidden_domain'
         ])
-        load_nodes('app/utils/ip.py', ip_env, ['is_vaild_ip_target', 'ip_in_scope', 'not_in_black_ips'])
+        load_nodes('app/utils/ip.py', ip_env, [
+            '_parse_ip_spec', 'parse_ip_interval', 'normalize_ip_target', 'is_vaild_ip_target', 'ip_in_scope', 'not_in_black_ips'
+        ])
         parse_env = dict(get_tld=tld.get_tld)
         load_nodes('app/utils/__init__.py', parse_env, ['domain_parsed', 'get_fld'])
         self.utils.domain_parsed = parse_env['domain_parsed']
@@ -109,6 +111,8 @@ class ScopeFixture(unittest.TestCase):
             setattr(self.utils, name, domain_env[name])
         self.domain_env = domain_env
         self.utils.is_vaild_ip_target = ip_env['is_vaild_ip_target']
+        self.utils.normalize_ip_target = ip_env['normalize_ip_target']
+        self.utils.parse_ip_interval = ip_env['parse_ip_interval']
         self.utils.not_in_black_ips = ip_env['not_in_black_ips']
         constants = modules['app.modules'].__dict__
         load_nodes('app/modules/__init__.py', constants, ['TaskStatus', 'TaskTag', 'TaskType', 'SchedulerStatus', 'TaskSyncStatus', 'ScopeValidationError', 'CeleryAction', 'CeleryRoutingKey'])

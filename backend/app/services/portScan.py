@@ -1,7 +1,6 @@
-import ipaddress
-import re
 from app import utils
 from app.utils import nmap, is_valid_exclude_ports
+from app.utils.ip import expand_targets_for_nmap, parse_ip_interval
 from app.utils.packet_lease import acquire_packet_slot
 from app.modules import get_alive_ports, get_scan_ports, ScanPortType
 
@@ -133,36 +132,9 @@ def _count_single_target_ips(token):
     """Estimate expanded IP count for one target token (IP, CIDR, IPv4 range, or host)."""
     if not token:
         return 0
-    try:
-        ipaddress.ip_address(token)
-        return 1
-    except ValueError:
-        pass
-    if "/" in token:
-        try:
-            return ipaddress.ip_network(token, strict=False).num_addresses
-        except ValueError:
-            pass
-    short_range = re.fullmatch(r"(\d+\.\d+\.\d+\.)(\d+)-(\d+)", token)
-    if short_range:
-        prefix, start_s, end_s = short_range.groups()
-        try:
-            ipaddress.IPv4Address(prefix + start_s)
-            end_octet = int(end_s)
-            start_octet = int(start_s)
-            if 0 <= end_octet <= 255 and end_octet >= start_octet:
-                return end_octet - start_octet + 1
-        except ValueError:
-            pass
-    if "-" in token:
-        left, right = token.split("-", 1)
-        try:
-            start_ip = ipaddress.IPv4Address(left.strip())
-            end_ip = ipaddress.IPv4Address(right.strip())
-            if int(end_ip) >= int(start_ip):
-                return int(end_ip) - int(start_ip) + 1
-        except ValueError:
-            pass
+    parsed = parse_ip_interval(token)
+    if parsed is not None:
+        return parsed[2] - parsed[1] + 1
     return 1
 
 
@@ -197,10 +169,11 @@ class PortScan:
                  port_parallelism=None, port_min_rate=None, custom_host_timeout=None,
                  exclude_ports=None, alive_port=None, host_discovery_mode="skip",
                  ):
-        self.targets = " ".join(targets)
+        expanded_targets = expand_targets_for_nmap(targets)
+        self.targets = " ".join(expanded_targets)
         self.ports = ports
         self.host_discovery_mode = normalize_host_discovery_mode(host_discovery_mode)
-        self.target_ip_count = _count_target_ips(targets)
+        self.target_ip_count = _count_target_ips(expanded_targets)
         self.expanded_port_count = _count_expanded_ports(self.ports)
         self.max_host_group = 32 # Nmap 每次并行扫描的 IP 组大小
         # 存活探测端口集：如果不用 ICMP (ping)，就靠探测这些高频端口来判断主机是否存活

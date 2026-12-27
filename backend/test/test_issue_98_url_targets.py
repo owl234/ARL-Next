@@ -63,14 +63,15 @@ class UrlTargetFixture(unittest.TestCase):
         domain_env = dict(__name__='app.utils.domain', __package__='app.utils', re=re, tld=tld,
                           blackdomain_list=SYSTEM_BLACK_DOMAINS, blackhexie_list=[])
         load_nodes('app/utils/domain.py', domain_env,
-                   ['is_valid_domain', 'is_valid_fuzz_domain', 'check_domain_black', 'is_forbidden_domain'])
+                   ['is_valid_domain', 'is_valid_fuzz_domain', 'extract_fuzz_parent_domain', 'check_domain_black', 'is_forbidden_domain'])
         ip_env = dict(__name__='app.utils.ip', __package__='app.utils', re=re)
-        load_nodes('app/utils/ip.py', ip_env, ['is_vaild_ip_target', 'not_in_black_ips'])
+        load_nodes('app/utils/ip.py', ip_env, ['_parse_ip_spec', 'normalize_ip_target', 'is_vaild_ip_target', 'not_in_black_ips'])
 
         utils.domain = types.SimpleNamespace(is_forbidden_domain=domain_env['is_forbidden_domain'])
-        for name in ('is_valid_domain', 'is_valid_fuzz_domain', 'check_domain_black'):
+        for name in ('is_valid_domain', 'is_valid_fuzz_domain', 'extract_fuzz_parent_domain', 'check_domain_black'):
             setattr(utils, name, domain_env[name])
         utils.is_vaild_ip_target = ip_env['is_vaild_ip_target']
+        utils.normalize_ip_target = ip_env['normalize_ip_target']
         utils.not_in_black_ips = ip_env['not_in_black_ips']
 
         task_env = dict(utils=utils, re=re)
