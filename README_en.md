@@ -698,7 +698,7 @@ Ongoing maintenance and development of ARL-Next are supported by the open-source
 </p>
 
 <p align="center">
-  Also thanks to: <b>等风几许</b>
+  Also thanks to: <b>等风几许</b>, <b>cyber57k</b>
 </p>
 
 ---
