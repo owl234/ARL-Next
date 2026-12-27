@@ -1,5 +1,12 @@
 import { i18n } from '../i18n/index.js';
-import { parseIpInterval, normalizeIpScopeToken } from './scopeTargetCheck.js';
+import {
+  parseIpInterval,
+  normalizeIpScopeToken,
+  urlTargetToHost,
+  extractValidTaskUrlHost,
+} from './scopeTargetCheck.js';
+
+export { urlTargetToHost, extractValidTaskUrlHost };
 
 const taskText = (key, params) => i18n.global.t(key, params);
 
@@ -14,7 +21,6 @@ const taskText = (key, params) => i18n.global.t(key, params);
  * 本模块用于在提交前向用户如实预告将创建的任务数量与构成。
  */
 
-const URL_TARGET_SCHEMES = ['http', 'https'];
 /**
  * 将原始目标字符串切分为去重后的目标列表（等价 IP 区间/CIDR 规整去重）。
  * @param {string} target 用户输入的原始目标
@@ -36,34 +42,6 @@ export function splitTargets(target) {
   return result;
 }
 
-export function urlTargetToHost(item) {
-  const sep = item.indexOf('://');
-  if (sep < 0 || !URL_TARGET_SCHEMES.includes(item.slice(0, sep).toLowerCase())) return null;
-
-  const rest = item.slice(sep + 3);
-  const end = rest.search(/[/?#]/);
-  const authority = end < 0 ? rest : rest.slice(0, end);
-  const hostPort = authority.slice(authority.lastIndexOf('@') + 1);
-
-  let host;
-  let port;
-  if (hostPort.startsWith('[')) {
-    const close = hostPort.indexOf(']');
-    const after = close < 0 ? '' : hostPort.slice(close + 1);
-    if (close < 0 || (after && !after.startsWith(':'))) return null;
-    host = hostPort.slice(1, close);
-    port = after.slice(1);
-  } else {
-    const colon = hostPort.indexOf(':');
-    host = colon < 0 ? hostPort : hostPort.slice(0, colon);
-    port = colon < 0 ? '' : hostPort.slice(colon + 1);
-    if (/[[\]]/.test(host)) return null;
-  }
-
-  if (!/^[0-9]*$/.test(port) || Number(port) > 65535) return null;
-  return host.toLowerCase() || null;
-}
-
 /**
  * 预估该目标串将创建的任务数量与构成，不发起任何请求。
  * @param {string} target 用户输入的原始目标
@@ -78,13 +56,20 @@ export function estimateTaskFanout(target) {
   let urlCount = 0;
 
   splitTargets(target).forEach((item) => {
-    const host = urlTargetToHost(item);
-    if (host) urlCount += 1;
-    hosts.add(host || item);
+    if (item.includes('://')) {
+      const urlHost = extractValidTaskUrlHost(item);
+      if (urlHost) {
+        urlCount += 1;
+        hosts.add(urlHost);
+      }
+      return;
+    }
+    hosts.add(item);
   });
 
   let ipCount = 0;
   let domainCount = 0;
+
   hosts.forEach((item) => {
     // 对齐后端分流顺序：先判 IP / CIDR / IPv4 区间，其余归入域名筐
     if (parseIpInterval(item) !== null) {
@@ -149,7 +134,15 @@ function countSingleExpandedIps(token) {
  * @returns {number} 展开后的 IPv4 数量
  */
 export function countExpandedTargetIps(target) {
-  const hosts = new Set(splitTargets(target).map((token) => urlTargetToHost(token) || token));
+  const hosts = new Set();
+  for (const token of splitTargets(target)) {
+    if (token.includes('://')) {
+      const urlHost = extractValidTaskUrlHost(token);
+      if (urlHost) hosts.add(urlHost);
+    } else {
+      hosts.add(token);
+    }
+  }
   return Array.from(hosts).reduce((sum, token) => sum + countSingleExpandedIps(token), 0);
 }
 

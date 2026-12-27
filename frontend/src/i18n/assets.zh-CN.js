@@ -302,7 +302,7 @@ export default {
   "assets": "项资产",
   "theWebsiteWillBeScannedForItsTitle": "会对站点进行探测，获取标题、headers, finger等信息。示例：https://www.freebuf.com/",
   "selectedTargets": "选择目标数",
-  "aDiscoveryTaskWillRetrieveIpsWebsitesAnd": "会对子域名自动下发侦察任务，获取子域名关联的ip、站点等信息。示例：live.freebuf.com",
+  "aDiscoveryTaskWillRetrieveIpsWebsitesAnd": "会对子域名自动下发侦察任务，获取子域名关联的 IP、站点等信息。支持域名（如 live.example.com）或 http/https 域名 URL（仅提取主机名，不支持 IP）",
   "changeLinkedOrganization": "重新绑定企业主体",
   "linkOrganization": "绑定企业主体",
   "linkMethod": "绑定方式",

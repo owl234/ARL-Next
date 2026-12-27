@@ -381,10 +381,34 @@
         <a-textarea
           v-model:value="dispatchForm.target"
           :rows="5"
-          :status="(effectiveOutOfScope.length > 0 || unsupportedRiskRanges.length > 0) ? 'error' : undefined"
+          :status="(effectiveOutOfScope.length > 0 || unsupportedRiskRanges.length > 0 || invalidTaskUrls.length > 0) ? 'error' : undefined"
           :placeholder="dispatchForm.task_tag === 'risk_cruising' ? pageText('pages.policyRiskManualPlaceholder') : pageText('pages.enterTargetIpsOrDomainsOnePerLine')"
           @input="onTargetInput"
         />
+
+        <!-- 资产侦查非法 URL 格式告警与一键移除 -->
+        <a-alert
+          v-if="dispatchForm.task_tag === 'task' && invalidTaskUrls.length > 0"
+          type="error"
+          show-icon
+          class="policy-out-of-scope-alert"
+          :message="pageText('pages.policyTaskInvalidUrlsTitle', { count: invalidTaskUrls.length })"
+        >
+          <template #description>
+            <div class="policy-risk-range-desc">{{ pageText('pages.policyTaskInvalidUrlsDesc') }}</div>
+            <div class="policy-out-of-scope-list">
+              <a-tag v-for="item in invalidTaskUrls.slice(0, 8)" :key="item" color="error">{{ item }}</a-tag>
+              <a-tag v-if="invalidTaskUrls.length > 8" color="error">
+                {{ pageText('pages.policyOutOfScopeMore', { count: invalidTaskUrls.length - 8 }) }}
+              </a-tag>
+            </div>
+          </template>
+          <template #action>
+            <a-button type="link" size="small" danger @click="handleRemoveInvalidTaskUrls">
+              {{ pageText('pages.policyTaskRemoveInvalidUrls') }}
+            </a-button>
+          </template>
+        </a-alert>
 
         <!-- 风险巡航禁止 CIDR/IP 区间告警与一键移除 -->
         <a-alert
@@ -474,6 +498,7 @@ import {
   extractScopeQuickTargets,
   extractRiskDirectScopeEntries,
   findUnsupportedRiskTargets,
+  findInvalidTaskUrlTargets,
   getScopeFilterCounts,
   checkTargetsAgainstScope,
   removeOutOfScopeTargets,
@@ -674,6 +699,12 @@ const unsupportedRiskRanges = computed(() => (
     : []
 ));
 
+const invalidTaskUrls = computed(() => (
+  dispatchForm.task_tag === 'task'
+    ? findInvalidTaskUrlTargets(dispatchForm.target)
+    : []
+));
+
 const clientScopeCheck = computed(() => {
   if (!dispatchForm.related_scope_id || !selectedScopeDetail.value || isRiskScopeSitesMode.value) {
     return { total: 0, validTargets: [], outOfScope: [], unsupportedTargets: [], hasOutOfScope: false };
@@ -781,6 +812,11 @@ const handleRemoveOutOfScope = () => {
 
 const handleRemoveUnsupportedRanges = () => {
   dispatchForm.target = removeOutOfScopeTargets(dispatchForm.target, unsupportedRiskRanges.value);
+  serverOutOfScope.value = [];
+};
+
+const handleRemoveInvalidTaskUrls = () => {
+  dispatchForm.target = removeOutOfScopeTargets(dispatchForm.target, invalidTaskUrls.value);
   serverOutOfScope.value = [];
 };
 
@@ -1030,6 +1066,9 @@ const submitDispatch = async () => {
     }
     if (dispatchForm.task_tag === 'risk_cruising' && unsupportedRiskRanges.value.length > 0) {
       return message.warning(pageText('pages.policyRiskUnsupportedRangesToast'));
+    }
+    if (dispatchForm.task_tag === 'task' && invalidTaskUrls.value.length > 0) {
+      return message.warning(pageText('pages.policyTaskInvalidUrlsToast'));
     }
     if (dispatchForm.related_scope_id && clientScopeCheck.value.hasOutOfScope) {
       return message.warning(pageText('pages.policyOutOfScopeBlockedToast'));

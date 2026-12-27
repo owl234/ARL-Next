@@ -1508,7 +1508,7 @@ const submitAdd = async () => {
         addModalVisible.value = false;
         await fetchAllSchedules();
       } else {
-        message.error(res.message || taskText('tasks.failedToCreateTask'));
+        message.error(res.data?.error || res.message || taskText('tasks.failedToCreateTask'));
       }
     } catch (error) {
       message.error(taskText('tasks.requestFailedTaskWasNotCreated'));

@@ -12,8 +12,78 @@ const SHORT_IPV4_RANGE_RE = /^(\d{1,3}\.\d{1,3}\.\d{1,3}\.)(\d{1,3})-(\d{1,3})$/
 const CIDR_RE = /^\d+\.\d+\.\d+\.\d+\/\d+$/;
 const ANY_IP_RANGE_RE = /^\d+\.\d+\.\d+\.\d+-(?:\d+|\d+\.\d+\.\d+\.\d+)$/;
 const DOMAIN_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+const URL_TARGET_SCHEMES = ['http', 'https'];
 
 export const RISK_IMPORT_SITE_LIMIT = 200;
+
+/**
+ * 从 http/https URL 中线性提取小写主机名（去掉用户信息、端口、路径、查询和片段，IPv6 去掉方括号）。
+ * 非 URL、非 http/https、端口非法（含 :0 或 >65535）或格式错误时返回 null；保留 RFC 3986 空端口写法。
+ * @param {string} item
+ * @returns {string|null}
+ */
+export function urlTargetToHost(item) {
+  if (!item || typeof item !== 'string') return null;
+  const sep = item.indexOf('://');
+  if (sep < 0 || !URL_TARGET_SCHEMES.includes(item.slice(0, sep).toLowerCase())) return null;
+
+  const rest = item.slice(sep + 3);
+  const end = rest.search(/[/?#]/);
+  const authority = end < 0 ? rest : rest.slice(0, end);
+  const hostPort = authority.slice(authority.lastIndexOf('@') + 1);
+
+  let host;
+  let port;
+  if (hostPort.startsWith('[')) {
+    const close = hostPort.indexOf(']');
+    const after = close < 0 ? '' : hostPort.slice(close + 1);
+    if (close < 0 || (after && !after.startsWith(':'))) return null;
+    host = hostPort.slice(1, close);
+    port = after.slice(1);
+  } else {
+    const colon = hostPort.indexOf(':');
+    host = colon < 0 ? hostPort : hostPort.slice(0, colon);
+    port = colon < 0 ? '' : hostPort.slice(colon + 1);
+    if (/[[\]]/.test(host)) return null;
+  }
+
+  if (port) {
+    if (!/^[0-9]+$/.test(port)) return null;
+    const portDigits = port.replace(/^0+/, '');
+    if (!portDigits || portDigits.length > 5 || Number(portDigits) > 65535) return null;
+  }
+
+  return host.toLowerCase() || null;
+}
+
+/**
+ * 校验资产侦查 URL 目标并返回合法主机名（仅允许单 IPv4 或标准域名，拒绝 IPv4 区间、{fuzz} 模板与 IPv6）。
+ * 非 URL 或非法 URL 返回 null。
+ * @param {string} raw
+ * @returns {string|null}
+ */
+export function extractValidTaskUrlHost(raw) {
+  const token = String(raw || '').trim();
+  if (!token || !token.includes('://')) return null;
+  const host = urlTargetToHost(token);
+  if (!host) return null;
+  if (parseIpv4ToInt(host) !== null) return host;
+  if (parseIpInterval(host) !== null || ANY_IP_RANGE_RE.test(host)) return null;
+  if (!isValidDomainSyntax(host)) return null;
+  const lastLabel = host.split('.').pop();
+  if (!lastLabel || /^\d+$/.test(lastLabel)) return null;
+  return host;
+}
+
+/**
+ * 检测资产侦查目标串中非法的 URL 条目（非 http/https、端口 0/超范围、畸形 URL，
+ * 或主机位为 IPv6 / IPv4 区间 / {fuzz} 模板等）。
+ * @param {string} target
+ * @returns {string[]}
+ */
+export function findInvalidTaskUrlTargets(target) {
+  return splitRawTargets(target).filter((item) => item.includes('://') && !extractValidTaskUrlHost(item));
+}
 
 /**
  * 按逗号或任意空白切分目标并去重（保留原始大小写便于 URL 路径无损展示，按规范化值去重）。
@@ -37,9 +107,20 @@ export function splitRawTargets(target) {
 
 function isValidDomainSyntax(domain) {
   if (!domain || typeof domain !== 'string') return false;
-  if (domain.includes('..') || domain.startsWith('.') || domain.endsWith('.') || !domain.includes('.')) return false;
+  if (/\s/.test(domain) || domain.includes('..') || domain.startsWith('.') || domain.endsWith('.') || !domain.includes('.')) return false;
   if (domain.length > 253) return false;
-  return domain.split('.').every((label) => DOMAIN_LABEL_RE.test(label));
+  let asciiDomain = domain;
+  if (/[^\x00-\x7f]/.test(domain)) {
+    try {
+      const parsed = new URL(`http://${domain}`);
+      if (parsed.pathname !== '/' || parsed.search || parsed.hash || parsed.port) return false;
+      asciiDomain = parsed.hostname;
+    } catch {
+      return false;
+    }
+  }
+  if (!asciiDomain || asciiDomain.length > 253 || !asciiDomain.includes('.')) return false;
+  return asciiDomain.split('.').every((label) => DOMAIN_LABEL_RE.test(label));
 }
 
 /**
@@ -449,12 +530,25 @@ export function checkTargetsAgainstScope({ target, taskTag = 'task', scope, know
       if (matched) validTargets.push(raw);
       else outOfScope.push(raw);
     } else {
-      const lower = raw.toLowerCase();
-      const matched = parseIpInterval(lower) !== null
-        ? isIpTargetInScope(lower, ipArray)
-        : isDomainInScope(lower, domainArray);
-      if (matched) validTargets.push(raw);
-      else outOfScope.push(raw);
+      if (raw.includes('://')) {
+        const urlHost = extractValidTaskUrlHost(raw);
+        if (!urlHost) {
+          unsupportedTargets.push(raw);
+          continue;
+        }
+        const matched = parseIpv4ToInt(urlHost) !== null
+          ? isIpTargetInScope(urlHost, ipArray)
+          : isDomainInScope(urlHost, domainArray);
+        if (matched) validTargets.push(raw);
+        else outOfScope.push(raw);
+      } else {
+        const lower = raw.toLowerCase();
+        const matched = parseIpInterval(lower) !== null
+          ? isIpTargetInScope(lower, ipArray)
+          : isDomainInScope(lower, domainArray);
+        if (matched) validTargets.push(raw);
+        else outOfScope.push(raw);
+      }
     }
   }
 
@@ -488,7 +582,10 @@ export function removeOutOfScopeTargets(target, dropList) {
       const lower = item.toLowerCase();
       if (dropSet.has(lower)) return false;
       const norm = normalizeIpScopeToken(lower);
-      return !(norm && dropSet.has(norm));
+      if (norm && dropSet.has(norm)) return false;
+      const urlHost = extractValidTaskUrlHost(item);
+      if (urlHost && dropSet.has(urlHost)) return false;
+      return true;
     })
     .join('\n');
 }

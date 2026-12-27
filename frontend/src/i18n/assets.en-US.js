@@ -302,7 +302,7 @@ export default {
   "assets": "assets",
   "theWebsiteWillBeScannedForItsTitle": "The website will be scanned for its title, headers and fingerprints. Example: https://www.freebuf.com/",
   "selectedTargets": "Selected targets",
-  "aDiscoveryTaskWillRetrieveIpsWebsitesAnd": "A discovery task will retrieve IPs, websites and related assets for the subdomain. Example: live.freebuf.com",
+  "aDiscoveryTaskWillRetrieveIpsWebsitesAnd": "A discovery task will retrieve IPs, websites and related assets for the subdomain. Accepts domains (e.g. live.example.com) or http/https domain URLs (host name only; IP targets are not accepted).",
   "changeLinkedOrganization": "Change linked organization",
   "linkOrganization": "Link organization",
   "linkMethod": "Link method",

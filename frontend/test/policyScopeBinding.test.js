@@ -12,6 +12,7 @@ import {
   extractScopeQuickTargets,
   extractRiskDirectScopeEntries,
   findUnsupportedRiskTargets,
+  findInvalidTaskUrlTargets,
   getScopeFilterCounts,
   checkTargetsAgainstScope,
   removeOutOfScopeTargets,
@@ -217,6 +218,7 @@ function createPolicyDispatchHarness({ scopes = {}, siteTotals = {}, failNextSco
     extractScopeQuickTargets,
     extractRiskDirectScopeEntries,
     findUnsupportedRiskTargets,
+    findInvalidTaskUrlTargets,
     getScopeFilterCounts,
     checkTargetsAgainstScope,
     removeOutOfScopeTargets,
@@ -269,11 +271,11 @@ function createPolicyDispatchHarness({ scopes = {}, siteTotals = {}, failNextSco
     'scopeDetailLoading', 'scopeDetailError', 'scopeSiteTotal', 'scopeSiteLoading',
     'riskImportLoading', 'importedScopeSites', 'serverOutOfScope', 'scopeLoadSeq',
     'selectedScopeName', 'scopeFilterCounts', 'riskDirectScopeInfo', 'riskCapabilities',
-    'isRiskScopeSitesMode', 'unsupportedRiskRanges',
+    'isRiskScopeSitesMode', 'unsupportedRiskRanges', 'invalidTaskUrls',
     'clientScopeCheck', 'effectiveOutOfScope', 'fanoutHint', 'directScanWarning',
     'syncAutoTaskName', 'resetScopeBindingState', 'openDispatchModal',
     'applyScopeQuickFilter', 'onTargetInput', 'handleRemoveOutOfScope',
-    'handleRemoveUnsupportedRanges', 'goToEditCurrentPolicy', 'switchToDiscoveryTask',
+    'handleRemoveUnsupportedRanges', 'handleRemoveInvalidTaskUrls', 'goToEditCurrentPolicy', 'switchToDiscoveryTask',
     'retryLoadSelectedScope', 'onRiskModeChange', 'reloadTargetsFromSelectedScope',
     'onScopeChange', 'onTaskTagChange', 'handleImportScopeSites',
     'handleFillScopeEntriesForRisk', 'openScopeDetailForFilter',
@@ -365,4 +367,40 @@ test('Policy.vue 下发弹窗：状态隔离、CIDR 拦截、重试加载与单�
   c.switchToDiscoveryTask();
   assert.equal(c.dispatchForm.task_tag, 'task');
   assert.equal(c.dispatchForm.target, '192.0.2.0/24');
+
+  // 7. 资产侦查支持粘贴 http/https URL：范围内 URL 正常放行，越界 URL 判越界，非法 URL 独立阻断（无论是否绑定资产组）
+  c.openDispatchModal({ _id: 'pol-1', name: '标准扫描', policy: {} });
+  c.dispatchForm.task_tag = 'task';
+  c.dispatchForm.target = 'https://www.example.com:8443/login\nftp://www.example.com/pub\nhttp://www.example.com:0/\nhttp://192.0.2.1-15/login\nhttp://{fuzz}.example.com/a';
+  c.onTargetInput();
+  assert.deepEqual(plain(c.invalidTaskUrls.value), [
+    'ftp://www.example.com/pub',
+    'http://www.example.com:0/',
+    'http://192.0.2.1-15/login',
+    'http://{fuzz}.example.com/a',
+  ]);
+  const postsBeforeInvalidUrl = h.posts.length;
+  await c.submitDispatch();
+  assert.equal(h.posts.length, postsBeforeInvalidUrl);
+  c.handleRemoveInvalidTaskUrls();
+  assert.equal(c.dispatchForm.target, 'https://www.example.com:8443/login');
+
+  // 绑定资产组后，合法范围 URL 不误报越界，越界 URL 精准移除，非法 URL 仍归独立告警而非越界
+  c.dispatchForm.related_scope_id = 'scope-a';
+  await c.onScopeChange('scope-a', { value: 'scope-a', label: '核心业务组' });
+  c.dispatchForm.target = 'https://www.example.com:8443/login\nhttp://192.0.2.10:8080/x\nhttps://evil.org:8443/admin\nftp://www.example.com/pub';
+  c.onTargetInput();
+  assert.deepEqual(plain(c.invalidTaskUrls.value), ['ftp://www.example.com/pub']);
+  assert.deepEqual(plain(c.clientScopeCheck.value.validTargets), [
+    'https://www.example.com:8443/login',
+    'http://192.0.2.10:8080/x',
+  ]);
+  assert.deepEqual(plain(c.clientScopeCheck.value.outOfScope), ['https://evil.org:8443/admin']);
+  assert.equal(
+    removeOutOfScopeTargets(c.dispatchForm.target, ['evil.org']),
+    'https://www.example.com:8443/login\nhttp://192.0.2.10:8080/x\nftp://www.example.com/pub'
+  );
+
+  // IDN 国际化域名 URL 不应被误判为非法 URL
+  assert.deepEqual(findInvalidTaskUrlTargets('https://münchen.de:8443/path\nhttps://中国.cn/index'), []);
 });

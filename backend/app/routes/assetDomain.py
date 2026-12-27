@@ -80,10 +80,15 @@ class ARLAssetDomain(ARLResource):
         policy_id = args.pop("policy_id")
 
         try:
-            # 1. 文本处理：把用户填的一长串文本，提取成干净的域名列表
-            _, domain_list = get_ip_domain_list(raw_domain)
+            # 1. 文本处理：把用户填的一长串文本，提取成干净的域名列表（拒绝 IP / IP-URL 静默丢弃）
+            ip_list, domain_list = get_ip_domain_list(raw_domain)
         except Exception as e:
             return utils.build_ret(ErrorMsg.Error, {"error": str(e)})
+
+        if ip_list:
+            return utils.build_ret(ErrorMsg.Error, {
+                "error": "添加域名仅支持域名或域名 URL，不支持 IP 目标：{}".format(", ".join(sorted(ip_list)))
+            })
 
         # 2. 校验资产组是否存在
         scope_data = utils.conn_db('asset_scope').find_one({"_id": ObjectId(scope_id)})

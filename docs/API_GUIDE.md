@@ -93,14 +93,14 @@
 | 格式 | 示例 | 处理方式 |
 | :--- | :--- | :--- |
 | 域名 | `example.com` | 每个域名单独创建一个域名任务 |
-| IPv4 / CIDR / IP 段 | `192.0.2.1`、`192.0.2.0/24`、`192.0.2.1-20` | 同一批的 IP 目标合并为一个 IP 任务 |
-| http / https URL | `https://a.example.com:8090/abc?q=123` | 只提取主机名 `a.example.com`，再按域名或 IP 处理 |
+| IPv4 / CIDR / IP 区间 | `192.0.2.1`、`192.0.2.0/24`、`192.0.2.1-192.0.2.15`、`192.0.2.1-15` | 同一批的 IP 目标合并为一个 IP 任务 |
+| http / https URL | `https://a.example.com:8090/abc?q=123` | 只提取主机名 `a.example.com`，再按单 IPv4 或普通域名处理 |
 
 URL 的解析规则：
 
 - 只接受 `http://` 和 `https://`（不区分大小写），其他 scheme（如 `ftp://`、`file://`）按无效目标拒绝；
-- 去掉用户信息、端口、路径、查询参数和片段。端口和路径**不会保留**，任务按所选策略扫描该主机；
-- IPv6 地址的方括号会被去掉，但现有流程只支持 IPv4 目标，因此 `http://[2001:db8::1]/` 与直接输入 IPv6 地址一样返回无效目标；
+- 去掉用户信息、端口、路径、查询参数和片段。端口非空时仅接受 `1`–`65535`（拒绝 `:0`、超范围或非数字端口，保留 RFC 3986 空端口写法如 `http://example.com:/`）；端口和路径**不会保留**，任务按所选策略扫描该主机；
+- 从 URL 提取的主机位仅接受单个 IPv4 或标准域名，不支持 IPv6（如 `http://[2001:db8::1]/`）、IPv4 区间（如 `http://192.0.2.1-15/`）或 `{fuzz}` 模板（如 `http://{fuzz}.example.com/`）；
 - 提取出的主机名与直接输入的目标走同样的检查：IP 黑名单、禁止域名、系统黑名单，关联资产组时还会校验范围；任务记录的 `target` 保存主机名；
 - 同一批目标按主机名去重，例如 `example.com` 与 `https://example.com/login` 只创建一个任务；
 - 任一目标无效时整批拒绝，不创建任何任务；
@@ -114,7 +114,7 @@ URL 的解析规则：
 
 上例创建 3 个任务：`a.example.com` 和 `example.com` 两个域名任务，以及包含 `192.0.2.10` 的 1 个 IP 任务。
 
-同样的规则适用于 `POST /api/task/policy/`（`task_tag` 为 `task`）、`POST /api/task_schedule/`（`task_tag` 为 `task`）、`POST /api/asset_domain/` 的 `domain` 字段以及 MCP 工具 `create_scan_task`。风险巡航任务和添加站点接口原本就接受完整 URL，行为不变；资产组范围（`/api/asset_scope/`）的新建和追加仍只接受域名或 IP 段。
+同样的规则适用于 `POST /api/task/policy/`（`task_tag` 为 `task`）、`POST /api/task_schedule/`（`task_tag` 为 `task`）、`POST /api/asset_domain/` 的 `domain` 字段（仅接受域名或域名 URL，传入 IP 或 IP URL 将显式拒绝）以及 MCP 工具 `create_scan_task`。风险巡航任务和添加站点接口原本就接受完整 URL，行为不变；资产组范围（`/api/asset_scope/`）的新建和追加仍只接受域名或 IP/CIDR/IP 区间。
 
 ### 新建任务与策略下发关联资产组
 

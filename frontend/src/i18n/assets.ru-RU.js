@@ -302,7 +302,7 @@ export default {
   "assets": "активов",
   "theWebsiteWillBeScannedForItsTitle": "Для сайта будут получены заголовок страницы, HTTP-заголовки и отпечатки. Пример: https://www.freebuf.com/",
   "selectedTargets": "Выбранные цели",
-  "aDiscoveryTaskWillRetrieveIpsWebsitesAnd": "Задача обнаружения получит IP, сайты и связанные активы поддомена. Пример: live.freebuf.com",
+  "aDiscoveryTaskWillRetrieveIpsWebsitesAnd": "Задача обнаружения получит IP, сайты и связанные активы поддомена. Поддерживаются домены (например, live.example.com) или http/https URL доменов (извлекается только имя хоста; IP-цели не принимаются).",
   "changeLinkedOrganization": "Изменить связанную организацию",
   "linkOrganization": "Привязать организацию",
   "linkMethod": "Способ привязки",

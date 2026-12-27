@@ -93,14 +93,14 @@ The `target` field of `POST /api/task/` accepts multiple targets separated by co
 | Format | Example | Handling |
 | :--- | :--- | :--- |
 | Domain | `example.com` | Each domain creates its own domain task |
-| IPv4 / CIDR / IP range | `192.0.2.1`, `192.0.2.0/24`, `192.0.2.1-20` | All IP targets in one batch are combined into a single IP task |
-| http / https URL | `https://a.example.com:8090/abc?q=123` | Only the host name `a.example.com` is kept, then handled as a domain or IP |
+| IPv4 / CIDR / IP range | `192.0.2.1`, `192.0.2.0/24`, `192.0.2.1-192.0.2.15`, `192.0.2.1-15` | All IP targets in one batch are combined into a single IP task |
+| http / https URL | `https://a.example.com:8090/abc?q=123` | Only the host name `a.example.com` is kept, then handled as a single IPv4 or standard domain |
 
 URL parsing rules:
 
 - Only `http://` and `https://` are accepted (case-insensitive). Other schemes such as `ftp://` or `file://` are rejected as invalid targets.
-- User info, port, path, query string, and fragment are removed. Ports and paths are **not kept**; the task scans the host according to the selected policy.
-- Brackets around IPv6 addresses are removed, but the existing pipeline only supports IPv4 targets, so `http://[2001:db8::1]/` is rejected as an invalid target, the same as a bare IPv6 address.
+- User info, port, path, query string, and fragment are removed. When specified, ports must be `1`–`65535` (port `:0`, out-of-range, or non-numeric ports are rejected; RFC 3986 empty port syntax such as `http://example.com:/` is accepted). Ports and paths are **not kept**; the task scans the host according to the selected policy.
+- Extracted URL hosts must be a single IPv4 address or standard domain. IPv6 (e.g. `http://[2001:db8::1]/`), IPv4 ranges (e.g. `http://192.0.2.1-15/`), and `{fuzz}` templates (e.g. `http://{fuzz}.example.com/`) are rejected as invalid targets.
 - The extracted host goes through the same checks as a directly entered target: IP blacklist, forbidden domains, system blacklist, and the scope check when an asset group is linked. The task record stores the host name in `target`.
 - Targets in one batch are deduplicated by host name; for example, `example.com` and `https://example.com/login` create only one task.
 - If any target is invalid, the whole batch is rejected and no task is created.
@@ -114,7 +114,7 @@ Example:
 
 This creates 3 tasks: two domain tasks for `a.example.com` and `example.com`, and one IP task containing `192.0.2.10`.
 
-The same rules apply to `POST /api/task/policy/` (with `task_tag` set to `task`), `POST /api/task_schedule/` (with `task_tag` set to `task`), the `domain` field of `POST /api/asset_domain/`, and the MCP tool `create_scan_task`. Risk cruising tasks and the add-site endpoint already accept full URLs and are unchanged. Creating or extending asset group scopes (`/api/asset_scope/`) still accepts only domains or IP ranges.
+The same rules apply to `POST /api/task/policy/` (with `task_tag` set to `task`), `POST /api/task_schedule/` (with `task_tag` set to `task`), the `domain` field of `POST /api/asset_domain/` (domain names and domain URLs only; IP or IP-URL targets are explicitly rejected), and the MCP tool `create_scan_task`. Risk cruising tasks and the add-site endpoint already accept full URLs and are unchanged. Creating or extending asset group scopes (`/api/asset_scope/`) still accepts only domains or IP/CIDR/IP ranges.
 
 ### Associate New Scan & Policy-Dispatched Tasks with Asset Groups
 

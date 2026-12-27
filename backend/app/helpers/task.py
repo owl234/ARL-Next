@@ -38,6 +38,7 @@ def url_target_to_host(item):
 
     URL 形如 scheme://[用户信息@]主机[:端口][/路径][?查询][#片段]，只接受 http 和 https；
     用户信息、端口、路径、查询参数和片段都会去掉，IPv6 去掉方括号。
+    端口非空时仅接受 1-65535（拒绝 :0、超范围及非数字端口，保留 RFC 3986 空端口写法）。
     返回的主机名照常进入 IP、禁止域名和系统黑名单检查。
     前端 frontend/src/utils/targetParse.js 按同一规则预告任务数量，修改时需两边同步。
     这里只用线性的字符串切分，避免正则在超长输入上回溯。
@@ -61,9 +62,10 @@ def url_target_to_host(item):
         if "[" in host or "]" in host:
             raise Exception("{} 无效的目标".format(item))
 
-    port_digits = port.lstrip("0")
-    if port and not (port.isascii() and port.isdigit() and len(port_digits) <= 5 and int(port_digits or "0") <= 65535):
-        raise Exception("{} 无效的目标".format(item))
+    if port:
+        port_digits = port.lstrip("0")
+        if not (port.isascii() and port.isdigit() and port_digits and len(port_digits) <= 5 and int(port_digits) <= 65535):
+            raise Exception("{} 无效的目标".format(item))
 
     host = host.lower()
     if not host:
@@ -91,11 +93,13 @@ def get_ip_domain_list(target):
         if not item:
             continue
 
+        is_url = "://" in item
         item = url_target_to_host(item)
 
         # 【安检通道 A：IP 地址 / CIDR / IPv4 区间】
         # 判断是不是合法的 IP 目标（原作者这里拼写错了：vaild -> valid，保持兼容）
-        if utils.is_vaild_ip_target(item):
+        # URL 来源的主机仅允许单 IPv4，拒绝 IPv4 区间穿透
+        if utils.is_vaild_ip_target(item) and (not is_url or ("-" not in item and "/" not in item)):
             # 查黑名单：如果在黑名单里，立刻拉响警报（抛出异常，中断任务）
             if not utils.not_in_black_ips(item):
                 raise Exception("{} 在黑名单IP中".format(item))
@@ -123,8 +127,8 @@ def get_ip_domain_list(target):
             domain_list.add(item)
 
         # 【安检通道 D：模糊匹配域名】
-        # 如 {fuzz}.example.com、a-{fuzz}.example.com 等带 {fuzz} 占位符的域名模板
-        elif utils.is_valid_fuzz_domain(item):
+        # 如 {fuzz}.example.com、a-{fuzz}.example.com 等带 {fuzz} 占位符的域名模板；URL 来源的主机不走此通道
+        elif not is_url and utils.is_valid_fuzz_domain(item):
             parent_domain = utils.extract_fuzz_parent_domain(item)
             probe_a = item.replace("{fuzz}", "k7v9x2q4")
             probe_b = item.replace("{fuzz}", "m3p8w5z1n6")

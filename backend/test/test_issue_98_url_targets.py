@@ -63,9 +63,11 @@ class UrlTargetFixture(unittest.TestCase):
         domain_env = dict(__name__='app.utils.domain', __package__='app.utils', re=re, tld=tld,
                           blackdomain_list=SYSTEM_BLACK_DOMAINS, blackhexie_list=[])
         load_nodes('app/utils/domain.py', domain_env,
-                   ['is_valid_domain', 'is_valid_fuzz_domain', 'extract_fuzz_parent_domain', 'check_domain_black', 'is_forbidden_domain'])
+                   ['is_valid_domain', 'is_valid_fuzz_domain', 'extract_fuzz_parent_domain',
+                    'check_domain_black', 'is_forbidden_domain'])
         ip_env = dict(__name__='app.utils.ip', __package__='app.utils', re=re)
-        load_nodes('app/utils/ip.py', ip_env, ['_parse_ip_spec', 'normalize_ip_target', 'is_vaild_ip_target', 'not_in_black_ips'])
+        load_nodes('app/utils/ip.py', ip_env,
+                   ['_parse_ip_spec', 'normalize_ip_target', 'is_vaild_ip_target', 'not_in_black_ips'])
 
         utils.domain = types.SimpleNamespace(is_forbidden_domain=domain_env['is_forbidden_domain'])
         for name in ('is_valid_domain', 'is_valid_fuzz_domain', 'extract_fuzz_parent_domain', 'check_domain_black'):
@@ -128,6 +130,10 @@ class UrlTargetParsingTests(UrlTargetFixture):
         self.assertEqual(self.to_host('HTTP://WWW.EXAMPLE.COM/Path'), 'www.example.com')
         self.assertTargets('HTTPS://WWW.Example.COM:8443/A?B=1', ips=[], domains=['www.example.com'])
 
+    def test_idn_domain_urls_are_accepted(self):
+        self.assertTargets('https://münchen.de:8443/path\nhttps://中国.cn/index',
+                           ips=[], domains=['münchen.de', '中国.cn'])
+
     def test_other_schemes_are_invalid_targets(self):
         for target in ('ftp://www.example.com/pub', 'ws://www.example.com/socket', 'file:///etc/passwd',
                        'javascript://www.example.com/%0aalert(1)', 'gopher://192.0.2.1:70/'):
@@ -136,12 +142,19 @@ class UrlTargetParsingTests(UrlTargetFixture):
                 self.assertIn('仅支持 http 和 https', message)
                 self.assertIn(target, message)
 
-    def test_malformed_urls_are_invalid_targets(self):
-        for target in ('https:///path', 'http://', 'http://www.example.com:abc/', 'http://www.example.com:65536/',
+    def test_malformed_urls_and_port_zero_are_invalid_targets(self):
+        for target in ('https:///path', 'http://', 'http://www.example.com:0/', 'http://www.example.com:000/',
+                       'http://www.example.com:abc/', 'http://www.example.com:65536/',
                        'http://www.example.com:80:90/', 'http://[2001:db8::1/', 'http://www.exa[mple.com/'):
             with self.subTest(target=target):
                 message = self.assertRejected(target, '无效的目标')
                 self.assertIn(target, message)
+
+    def test_ip_range_and_fuzz_host_in_url_are_rejected(self):
+        for target in ('http://192.0.2.1-15/login', 'http://192.0.2.1-192.0.2.15/', 'http://{fuzz}.example.com/a'):
+            with self.subTest(target=target):
+                self.assertRejected(target, '无效的目标')
+        self.assertRejected('http://{fuzz}.gov.cn/a', '包含在禁止域名内')
 
     def test_blacklisted_ip_in_url_is_rejected(self):
         self.assertRejected('http://198.51.100.7:8080/admin', '198.51.100.7 在黑名单IP中')
@@ -159,7 +172,7 @@ class UrlTargetParsingTests(UrlTargetFixture):
 
     def test_mixed_with_plain_targets_and_deduplicated(self):
         target = ('example.com, https://example.com/a, HTTP://EXAMPLE.COM:8080/b\n'
-                  '192.0.2.0/24 http://192.0.2.1/ 192.0.2.1 https://www.example.com?q=1 www.example.com')
+                  '192.0.2.0/24 http://192.0.2.1/ 192.0.2.1 192.0.2.1-192.0.2.1 https://www.example.com?q=1 www.example.com')
         self.assertTargets(target, ips=['192.0.2.0/24', '192.0.2.1'], domains=['example.com', 'www.example.com'])
 
     def test_plain_targets_are_unchanged(self):

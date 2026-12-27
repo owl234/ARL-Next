@@ -2,12 +2,17 @@ import assert from 'node:assert/strict';
 import test, { afterEach } from 'node:test';
 import { i18n } from '../src/i18n/index.js';
 import {
-  countExpandedTargetIps, describeTaskFanout, estimateDirectScanWarning, estimateTaskFanout, urlTargetToHost
+  countExpandedTargetIps,
+  describeTaskFanout,
+  estimateDirectScanWarning,
+  estimateTaskFanout,
+  extractValidTaskUrlHost,
+  urlTargetToHost,
 } from '../src/utils/targetParse.js';
 
 afterEach(() => { i18n.global.locale.value = 'zh-CN'; });
 
-const counts = target => {
+const counts = (target) => {
   const { ipCount, domainCount, taskCount, total, urlCount } = estimateTaskFanout(target);
   return { ipCount, domainCount, taskCount, total, urlCount };
 };
@@ -27,17 +32,20 @@ test('URL 只保留主机名，去掉用户信息、端口、路径、查询参�
     'http://www.example.com:/empty-port',
   ]) {
     assert.equal(urlTargetToHost(target), 'www.example.com', target);
+    assert.equal(extractValidTaskUrlHost(target), 'www.example.com', target);
   }
 });
 
 test('IPv4 URL 计入 IP 任务，URL 中的 /24 是路径而不是掩码段', () => {
   assert.deepEqual(counts('http://192.0.2.10:8080/login?next=/'), { ipCount: 1, domainCount: 0, taskCount: 1, total: 1, urlCount: 1 });
   assert.equal(urlTargetToHost('http://192.0.2.0/24'), '192.0.2.0');
+  assert.equal(extractValidTaskUrlHost('http://192.0.2.0/24'), '192.0.2.0');
 });
 
-test('IPv6 URL 去掉方括号，冒号不会截断地址', () => {
+test('IPv6 URL 去掉方括号，冒号不会截断地址；但任务 URL 主机校验拒绝 IPv6', () => {
   assert.equal(urlTargetToHost('http://[2001:db8::1]:8080/x'), '2001:db8::1');
   assert.equal(urlTargetToHost('https://[2001:db8::1]/'), '2001:db8::1');
+  assert.equal(extractValidTaskUrlHost('http://[2001:db8::1]:8080/x'), null);
 });
 
 test('大写 scheme 和主机名统一转小写后与普通域名合并', () => {
@@ -46,12 +54,40 @@ test('大写 scheme 和主机名统一转小写后与普通域名合并', () => 
     { ipCount: 0, domainCount: 1, taskCount: 1, total: 1, urlCount: 1 });
 });
 
-test('非 http/https 和格式错误的 URL 不解析，交给后端报无效目标', () => {
-  for (const target of ['ftp://www.example.com/pub', 'ws://www.example.com/socket', 'file:///etc/passwd',
-    'https:///path', 'http://www.example.com:abc/', 'http://www.example.com:65536/', 'http://[2001:db8::1/']) {
+test('非 http/https、端口 0、畸形 URL 以及主机位为 IP 区间或 fuzz 模板均不作为有效任务 URL', () => {
+  for (const target of [
+    'ftp://www.example.com/pub',
+    'ws://www.example.com/socket',
+    'file:///etc/passwd',
+    'https:///path',
+    'http://www.example.com:0/',
+    'http://www.example.com:000/',
+    'http://www.example.com:abc/',
+    'http://www.example.com:65536/',
+    'http://[2001:db8::1/',
+  ]) {
     assert.equal(urlTargetToHost(target), null, target);
+    assert.equal(extractValidTaskUrlHost(target), null, target);
   }
-  assert.equal(counts('ftp://www.example.com/pub').urlCount, 0);
+  for (const target of [
+    'http://192.0.2.1-15/login',
+    'http://192.0.2.1-192.0.2.15/',
+    'http://{fuzz}.example.com/a',
+  ]) {
+    assert.equal(extractValidTaskUrlHost(target), null, target);
+    assert.deepEqual(counts(target), { ipCount: 0, domainCount: 0, taskCount: 0, total: 0, urlCount: 0 }, target);
+    assert.equal(describeTaskFanout(target).text, '', target);
+    assert.equal(countExpandedTargetIps(target), 0, target);
+  }
+  assert.deepEqual(counts('ftp://www.example.com/pub'), { ipCount: 0, domainCount: 0, taskCount: 0, total: 0, urlCount: 0 });
+  assert.equal(describeTaskFanout('ftp://www.example.com/pub').text, '');
+});
+
+test('IDN 国际化域名 URL 与后端 IDNA 口径对齐，正常提取并计数', () => {
+  assert.equal(extractValidTaskUrlHost('https://münchen.de:8443/path'), 'münchen.de');
+  assert.equal(extractValidTaskUrlHost('https://中国.cn/index'), '中国.cn');
+  assert.deepEqual(counts('https://münchen.de:8443/path\nhttps://中国.cn/index'),
+    { ipCount: 0, domainCount: 2, taskCount: 2, total: 2, urlCount: 2 });
 });
 
 test('超长输入按线性时间解析，输入框预告不会卡顿', () => {
@@ -63,44 +99,44 @@ test('超长输入按线性时间解析，输入框预告不会卡顿', () => {
 });
 
 test('普通目标不受影响', () => {
-  for (const target of ['example.com', '192.0.2.1', '192.0.2.0/24', '{fuzz}.example.com']) {
+  for (const target of ['example.com', '192.0.2.1', '192.0.2.0/24', '192.0.2.1-15', '{fuzz}.example.com']) {
     assert.equal(urlTargetToHost(target), null, target);
   }
   assert.deepEqual(counts('192.0.2.1, 192.0.2.0/24, example.test, example.test, other.test'),
     { ipCount: 2, domainCount: 2, taskCount: 3, total: 4, urlCount: 0 });
 });
 
-test('URL 与普通域名、IP 混合时按主机名去重', () => {
+test('URL 与普通域名、IP、IPv4 单点区间混合时按主机名去重', () => {
   const target = 'example.com, https://example.com/a, HTTP://EXAMPLE.COM:8080/b\n'
-    + '192.0.2.0/24 http://192.0.2.1/ 192.0.2.1 https://www.example.com?q=1 www.example.com';
+    + '192.0.2.0/24 http://192.0.2.1/ 192.0.2.1 192.0.2.1-192.0.2.1 https://www.example.com?q=1 www.example.com';
   assert.deepEqual(counts(target), { ipCount: 2, domainCount: 2, taskCount: 3, total: 4, urlCount: 4 });
 });
 
-test('预告文案在三种语言下说明 URL 只取主机名，没有 URL 时沿用原文案', () => {
-  const target = 'https://a.b.test.com:8090/abc?q=123\nhttp://1.2.3.4:8080/x\nexample.com';
+test('预告文案在三种语言下消除同主机多条 URL 去重后的口径歧义，没有 URL 时沿用原文案', () => {
+  const target = 'https://a.b.test.com:8090/abc?q=123\nhttps://a.b.test.com:8443/login';
   const expected = {
-    'zh-CN': [/合计创建 3 个任务/, /2 个 URL 只提取主机名，端口、路径和查询参数不会保留/],
-    'en-US': [/Tasks to create: 3/, /URLs \(2\) are reduced to host names; ports, paths and query strings are not kept/],
-    'ru-RU': [/Задач к созданию: 3/, /URL \(2\) сводятся к именам хостов/],
+    'zh-CN': [/共识别 1 个去重目标/, /合计创建 1 个任务/, /输入包含 2 条 URL，已提取主机名并去重，端口、路径和查询参数不会保留/],
+    'en-US': [/Unique targets: 1/, /Tasks to create: 1/, /2 input URL\(s\) were reduced to host names and deduplicated; ports, paths, and query strings are not kept/],
+    'ru-RU': [/Уникальных целей: 1/, /Задач к созданию: 1/, /Из 2 входных URL извлечены имена хостов с дедупликацией/],
   };
   for (const [locale, patterns] of Object.entries(expected)) {
     i18n.global.locale.value = locale;
     const hint = describeTaskFanout(target);
-    assert.equal(hint.taskCount, 3, locale);
-    assert.equal(hint.total, 3, locale);
+    assert.equal(hint.taskCount, 1, locale);
+    assert.equal(hint.total, 1, locale);
     for (const pattern of patterns) assert.match(hint.text, pattern, locale);
     assert.doesNotMatch(describeTaskFanout('example.com').text, /URL/, locale);
   }
 });
 
 test('大网段提醒按 URL 解析后的主机名计数，与裸 IP 一致', () => {
-  const allPorts = target => estimateDirectScanWarning({
+  const allPorts = (target) => estimateDirectScanWarning({
     target, portScanEnabled: true, portScanType: 'port_all.txt', hostDiscoveryMode: 'skip',
   });
   const urls = 'http://192.0.2.1:8080/x\nhttp://192.0.2.2/\nhttps://192.0.2.3:8443/?q=1';
   assert.equal(countExpandedTargetIps(urls), 3);
   assert.deepEqual(allPorts(urls), allPorts('192.0.2.1\n192.0.2.2\n192.0.2.3'));
   assert.equal(allPorts(urls).show, true);
-  assert.equal(countExpandedTargetIps('http://192.0.2.1/ 192.0.2.1 HTTP://192.0.2.1:8080/x'), 1);
+  assert.equal(countExpandedTargetIps('http://192.0.2.1/ 192.0.2.1 192.0.2.1-192.0.2.1 HTTP://192.0.2.1:8080/x'), 1);
   assert.equal(countExpandedTargetIps('https://www.example.com:8443/a https://my-site.example.com/'), 0);
 });

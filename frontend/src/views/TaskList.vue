@@ -1262,10 +1262,34 @@
               <a-form-item :label="taskText('tasks.scanTargets')" name="target" :rules="[{ required: true, message: taskText('tasks.enterTargets') }]">
                 <a-textarea
                   v-model:value="formState.target"
+                  :status="invalidTaskUrls.length > 0 ? 'error' : undefined"
                   :placeholder="taskText('tasks.enterDomainsExampleComIps111')"
                   :rows="3"
                   style="resize: vertical;"
                 />
+                <!-- 非法 URL 格式实时告警与一键移除（与策略下发页同源） -->
+                <a-alert
+                  v-if="invalidTaskUrls.length > 0"
+                  type="error"
+                  show-icon
+                  class="task-invalid-url-alert"
+                  :message="taskText('tasks.taskInvalidUrlsTitle', { count: invalidTaskUrls.length })"
+                >
+                  <template #description>
+                    <div class="task-invalid-url-desc">{{ taskText('tasks.taskInvalidUrlsDesc') }}</div>
+                    <div class="task-invalid-url-list">
+                      <a-tag v-for="item in invalidTaskUrls.slice(0, 8)" :key="item" color="error">{{ item }}</a-tag>
+                      <a-tag v-if="invalidTaskUrls.length > 8" color="error">
+                        {{ taskText('tasks.taskInvalidUrlsMore', { count: invalidTaskUrls.length - 8 }) }}
+                      </a-tag>
+                    </div>
+                  </template>
+                  <template #action>
+                    <a-button type="link" size="small" danger @click="handleRemoveInvalidTaskUrls">
+                      {{ taskText('tasks.taskRemoveInvalidUrls') }}
+                    </a-button>
+                  </template>
+                </a-alert>
                 <!-- 如实预告任务派生数量：域名逐个建任务，IP/CIDR 合并为一个任务 -->
                 <div v-if="fanoutHint.text" class="target-fanout-hint">
                   <InfoCircleOutlined />
@@ -1497,6 +1521,7 @@ import {
 } from '../utils/taskFilters';
 import { useGlobalPageSize } from '../utils/useGlobalPageSize';
 import { describeTaskFanout, estimateDirectScanWarning } from '../utils/targetParse';
+import { findInvalidTaskUrlTargets, removeOutOfScopeTargets } from '../utils/scopeTargetCheck';
 import {
   PLUGIN_NAME_MAP,
   formatTaskStatus,
@@ -2974,6 +2999,10 @@ const defaultFormState = {
 const formState = reactive({ ...defaultFormState });
 
 // 提交前如实预告任务派生数量（域名逐个建任务，IP/CIDR 合并为一个任务）
+const invalidTaskUrls = computed(() => findInvalidTaskUrlTargets(formState.target));
+const handleRemoveInvalidTaskUrls = () => {
+  formState.target = removeOutOfScopeTargets(formState.target, invalidTaskUrls.value);
+};
 const fanoutHint = computed(() => describeTaskFanout(formState.target));
 
 // 默认 -Pn 直扫在较大网段配宽端口/全端口时给出非阻塞耗时与排队提醒
@@ -3101,6 +3130,11 @@ const handleOk = async () => {
   } catch (error) {
     // 表单校验未通过，交由 antd 展示字段级错误提示
     if (!error.errorFields) message.error(taskText('tasks.networkError'));
+    return;
+  }
+
+  if (invalidTaskUrls.value.length > 0) {
+    message.warning(taskText('tasks.taskInvalidUrlsToast'));
     return;
   }
 
@@ -4183,6 +4217,21 @@ watch(
 .target-fanout-hint .anticon {
   margin-top: 2px;
   color: var(--arl-theme-text);
+}
+
+.task-invalid-url-alert {
+  margin-top: 8px;
+}
+
+.task-invalid-url-desc {
+  margin-bottom: 6px;
+  font-size: 12px;
+}
+
+.task-invalid-url-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 /* 字典下拉被依赖开关禁用时，显式告知解锁位置，避免用户面对灰置控件无从下手 */

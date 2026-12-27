@@ -2781,7 +2781,7 @@ const submitRiskTask = async () => {
         clearSelection();
       }
     } else {
-      message.error(assetText('tasks.failedToCreateTaskLabel') + (res.message || assetText('tasks.unknownError')));
+      message.error(assetText('tasks.failedToCreateTaskLabel') + (res.data?.error || res.message || assetText('tasks.unknownError')));
     }
   } catch (e) {
     console.warn('请求异常', e);
@@ -2835,7 +2835,7 @@ const submitAddDomain = async () => {
     } else if (res.code === 701) {
       message.error(res.message); // 原汁原味抛出：域名不在给定的资产范围中
     } else {
-      message.error(assetText('assets.failedToAddTask') + res.message);
+      message.error(assetText('assets.failedToAddTask') + (res.data?.error || res.message));
     }
   } catch (e) {
     message.error(assetText('tasks.requestFailed'));
