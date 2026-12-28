@@ -30,6 +30,7 @@ request.interceptors.request.use(
 
 // 全局防抖锁：防止并发 401 触发多次提示和跳转
 let isRedirecting = false;
+let redirectVersion = 0;
 
 function buildExpiredLoginUrl() {
     const loc = typeof window !== 'undefined' ? window.location : null;
@@ -46,9 +47,17 @@ function buildExpiredLoginUrl() {
         : '/login?reason=expired';
 }
 
+function isStaleSession(config) {
+    const headers = config?.headers;
+    if (!headers) return false;
+    const sent = headers?.get?.('Token') ?? headers?.Token ?? headers?.token ?? null;
+    return sent !== localStorage.getItem('token');
+}
+
 function triggerUnauthorizedRedirect() {
     if (!isRedirecting) {
         isRedirecting = true; // 上锁
+        const version = ++redirectVersion;
 
         message.warning(i18n.global.t('request.sessionExpired'));
 
@@ -60,7 +69,9 @@ function triggerUnauthorizedRedirect() {
 
         // 延迟一点点跳转，让用户能看清 warning 提示词
         setTimeout(() => {
-            window.location.href = loginUrl;
+            if (version !== redirectVersion) return;
+            if (!localStorage.getItem('token')) window.location.href = loginUrl;
+            else isRedirecting = false;
             // 注意：跳转后页面会刷新，脚本会重新加载，锁自然就重置了
         }, 1000);
     }
@@ -70,6 +81,7 @@ function triggerUnauthorizedRedirect() {
 request.interceptors.response.use(
     (response) => {
         // 若已处于登出跳转中，直接挂起后续并发响应，收敛组件层重复报错弹窗
+        if (isRedirecting && localStorage.getItem('token')) isRedirecting = false;
         if (isRedirecting) {
             return new Promise(() => {});
         }
@@ -84,6 +96,7 @@ request.interceptors.response.use(
                 return res;
             }
 
+            if (isStaleSession(response.config)) return res;
             triggerUnauthorizedRedirect();
 
             // 返回挂起 Promise 阻断后续调用链，实现平滑静默跳转
@@ -98,6 +111,7 @@ request.interceptors.response.use(
     },
     (error) => {
         // 若已处于登出跳转中，直接挂起后续所有并发错误
+        if (isRedirecting && localStorage.getItem('token')) isRedirecting = false;
         if (isRedirecting) {
             return new Promise(() => {});
         }
@@ -108,6 +122,7 @@ request.interceptors.response.use(
             if (error.config && error.config.url && error.config.url.includes('/user/login')) {
                 return Promise.reject(error);
             }
+            if (isStaleSession(error.config || error.response.config)) return Promise.reject(error);
             triggerUnauthorizedRedirect();
             return new Promise(() => {});
         }

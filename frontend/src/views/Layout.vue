@@ -596,11 +596,17 @@ const handleThemeChange = async (e) => {
   const color = e.key;
   localStorage.setItem('themeColor', color);
   localStorage.setItem(THEME_PALETTE_VERSION_KEY, CURRENT_THEME_PALETTE_VERSION);
-  await dbHelper.remove('bgImage'); // 恢复纯色主题时移除背景图片
+  let cleared = true;
+  try {
+    await dbHelper.remove('bgImage');
+  } catch {
+    cleared = false;
+  }
   hasBgImage.value = false;
   window.dispatchEvent(new CustomEvent('theme-changed', { detail: color }));
   window.dispatchEvent(new CustomEvent('bg-image-changed', { detail: '' }));
-  message.success(pageText('pages.themeColorChanged'));
+  if (cleared) message.success(pageText('pages.themeColorChanged'));
+  else message.warning(pageText('pages.backgroundCleanupFailed'));
 };
 
 const handleUploadBackground = async (file) => {
@@ -736,10 +742,16 @@ const handleMenuClick = (e) => {
   }
 };
 
-const handleLogout = () => {
-  localStorage.removeItem('token');
-  localStorage.removeItem('userInfo');
-  router.push('/login');
+const handleLogout = async () => {
+  // 离开守卫可能取消导航；只有确认到达登录页后才清除当前会话。
+  const token = localStorage.getItem('token');
+  const failure = await router.push({ name: 'Login', query: { logout: '1' } });
+  if (failure || router.currentRoute.value.name !== 'Login') return;
+  if (localStorage.getItem('token') === token) {
+    localStorage.removeItem('token');
+    localStorage.removeItem('userInfo');
+  }
+  await router.replace('/login');
 };
 
 // 记录各路由对应的滚动容器偏移量

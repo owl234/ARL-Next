@@ -1065,6 +1065,8 @@ export default {
   "registrySourceSwitchFailed": "Не удалось переключить реестр образов: {reason}",
   "customRegistryReadonlyHint": "В .env настроен частный реестр ({registry}); он защищён от изменения в веб-интерфейсе. Измените .env на хосте.",
   "pinnedTagBlocksOnlineUpdate": "Тег образа закреплён на {tag} в .env. Онлайн-обновление отключено во избежание повторной загрузки прежней версии; выполните 'sudo bash start-prod.sh --tag latest' на хосте для возврата к каналу latest.",
+  "backgroundCleanupFailed": "Тема изменена, но сохранённый фон может вернуться после перезагрузки.",
+  "updateTriggerTimeout": "Время ожидания истекло. Обновление могло начаться. Проверьте состояние перед повторной попыткой.",
   "updateAlreadyInProgressHint": "В фоновом режиме уже выполняется обновление системы. Дождитесь его завершения.",
   "viewLiveUpdateLogs": "Открыть журнал",
   "deployInProgressBlocksOnlineUpdate": "На хосте выполняется развёртывание через start-prod.sh. Дождитесь его завершения перед повтором.",

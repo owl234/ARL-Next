@@ -1065,6 +1065,8 @@ export default {
   "registrySourceSwitchFailed": "切换镜像源失败：{reason}",
   "customRegistryReadonlyHint": "当前在 .env 中配置了自定义私有仓库（{registry}），Web 端保持只读防误覆盖；如需修改请在宿主机调整 .env。",
   "pinnedTagBlocksOnlineUpdate": "当前已在 .env 中锁定版本标签 {tag}，已禁用一键系统更新以防误操作原地重拉旧版；如需升级，请先在宿主机执行 sudo bash start-prod.sh --tag latest 切回 latest 通道。",
+  "backgroundCleanupFailed": "主题已切换，但未能清除已保存的背景。刷新后背景可能恢复。",
+  "updateTriggerTimeout": "更新请求超时，后台可能已启动。请刷新状态后再决定是否重试。",
   "updateAlreadyInProgressHint": "后台已有系统更新任务进行中，请等待其完成后再操作。",
   "viewLiveUpdateLogs": "查看实时日志",
   "deployInProgressBlocksOnlineUpdate": "宿主机终端正在执行 start-prod.sh 部署任务，请等待其完成后再从 Web 端操作。",

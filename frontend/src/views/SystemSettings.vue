@@ -78,7 +78,7 @@
               v-if="activeKey === 'scanning_arsenal' && arsenalSubTab === 'concurrency'"
               size="small"
               :loading="performanceLoading"
-              @click="fetchPerformanceConfig"
+              @click="fetchPerformanceConfig({ statusOnly: true })"
             >
               <template #icon><ReloadOutlined /></template>
               {{ pageText('pages.refreshStatus') }}
@@ -3019,7 +3019,7 @@ const tabTitle = (base, dirty) => (dirty ? `${base} ·` : base);
 
 // ======================= 分组保存与全部重置 =======================
 const saveGeneralGroup = async (group, loadingRef, successText, { silentSuccess = false } = {}) => {
-  const payload = pendingByGroup.value[group] || {};
+  const payload = cloneDeep(pendingByGroup.value[group] || {});
   if (Object.keys(payload).length === 0) return true;
   loadingRef.value = true;
   try {
@@ -3067,6 +3067,10 @@ const saveAllDirtySections = async () => {
       else failed.push(sec);
     }
     if (failed.length === 0) {
+      if (hasUnsavedChanges.value) {
+        message.warning(pageText('pages.thereAreCountUnsavedConfigurationChangesSaveThemBefore', { count: unsavedCount.value }));
+        return false;
+      }
       message.success(pageText('pages.savedAllSectionsCount', { count: savedCount }));
       return true;
     }
@@ -3996,10 +4000,12 @@ const resetSecurityForm = ({ silent = false } = {}) => {
 };
 
 const saveSecurityPolicy = async ({ silentSuccess = false } = {}) => {
+  if (securitySaveLoading.value) return false;
+  const submitted = cloneDeep(securityForm.value);
   securitySaveLoading.value = true;
   try {
-    const black_ips = securityForm.value.blackIpsText.split('\n').map((s) => s.trim()).filter(Boolean);
-    const forbidden_domains = securityForm.value.forbiddenDomainsText.split('\n').map((s) => s.trim()).filter(Boolean);
+    const black_ips = submitted.blackIpsText.split('\n').map((s) => s.trim()).filter(Boolean);
+    const forbidden_domains = submitted.forbiddenDomainsText.split('\n').map((s) => s.trim()).filter(Boolean);
 
     const res = await request.post('/api/system_config/security_policy', {
       black_ips,
@@ -4007,9 +4013,8 @@ const saveSecurityPolicy = async ({ silentSuccess = false } = {}) => {
     });
 
     if (res.code === 200) {
-      securityBaseline.value = cloneDeep(securityForm.value);
+      securityBaseline.value = submitted;
       if (!silentSuccess) message.success(pageText('pages.securityPolicyUpdated'));
-      fetchSecurityPolicy();
       return true;
     }
     message.error(res.message || pageText('pages.failedToSaveLabel2'));
@@ -4064,22 +4069,24 @@ const pendingConvergenceText = computed(() => {
   });
 });
 
-const fetchPerformanceConfig = async () => {
+const fetchPerformanceConfig = async ({ statusOnly = false } = {}) => {
   performanceLoading.value = true;
   try {
     const res = await request.get('/api/system_config/performance');
     if (res.code === 200) {
-      performanceForm.value.celery_heavy_concurrency = res.data.celery_heavy_concurrency || 1;
-      performanceForm.value.celery_light_concurrency = res.data.celery_light_concurrency || 1;
-      performanceForm.value.osint_concurrency = res.data.osint_concurrency || 1;
-      performanceForm.value.github_concurrency = res.data.github_concurrency || 1;
+      if (!statusOnly) {
+        performanceForm.value.celery_heavy_concurrency = res.data.celery_heavy_concurrency || 1;
+        performanceForm.value.celery_light_concurrency = res.data.celery_light_concurrency || 1;
+        performanceForm.value.osint_concurrency = res.data.osint_concurrency || 1;
+        performanceForm.value.github_concurrency = res.data.github_concurrency || 1;
+        performanceBaseline.value = cloneDeep(performanceForm.value);
+      }
       runtimePerformance.value.runtime_heavy_concurrency = res.data.runtime_heavy_concurrency ?? null;
       runtimePerformance.value.runtime_light_concurrency = res.data.runtime_light_concurrency ?? null;
       runtimePerformance.value.runtime_github_concurrency = res.data.runtime_github_concurrency ?? null;
       pendingConvergence.value = Boolean(res.data.pending_convergence);
       pendingNodes.value = Array.isArray(res.data.pending_nodes) ? res.data.pending_nodes : [];
       queueHealth.value = normalizeQueueHealth(res.data.queue_health);
-      performanceBaseline.value = cloneDeep(performanceForm.value);
     } else {
       message.error(res.message || pageText('pages.failedToLoadPerformanceSettings'));
       if (!isConfigInitialized.value) performanceBaseline.value = cloneDeep(performanceForm.value);
@@ -4099,13 +4106,15 @@ const resetPerformanceForm = ({ silent = false } = {}) => {
 };
 
 const savePerformanceConfig = async ({ silentSuccess = false } = {}) => {
+  if (performanceSaveLoading.value) return false;
+  const submitted = cloneDeep(performanceForm.value);
   performanceSaveLoading.value = true;
   try {
     const res = await request.post('/api/system_config/performance', {
-      celery_heavy_concurrency: performanceForm.value.celery_heavy_concurrency,
-      celery_light_concurrency: performanceForm.value.celery_light_concurrency,
-      osint_concurrency: performanceForm.value.osint_concurrency,
-      github_concurrency: performanceForm.value.github_concurrency,
+      celery_heavy_concurrency: submitted.celery_heavy_concurrency,
+      celery_light_concurrency: submitted.celery_light_concurrency,
+      osint_concurrency: submitted.osint_concurrency,
+      github_concurrency: submitted.github_concurrency,
     });
 
     if (res.code === 200) {
@@ -4119,8 +4128,8 @@ const savePerformanceConfig = async ({ silentSuccess = false } = {}) => {
         pendingNodes.value = [];
         if (!silentSuccess) message.success(res.message || pageText('pages.performanceSettingsUpdated'), 5);
       }
-      performanceBaseline.value = cloneDeep(performanceForm.value);
-      fetchPerformanceConfig();
+      performanceBaseline.value = submitted;
+      fetchPerformanceConfig({ statusOnly: true });
       return true;
     }
     message.error(res.message || pageText('pages.failedToSaveLabel2'));

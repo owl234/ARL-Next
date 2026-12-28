@@ -644,9 +644,14 @@ const startUpdate = async (reattachLogToken = '') => {
     let logToken = isReattach ? reattachLogToken : '';
     if (!isReattach) {
       const triggerUrl = '/update_stream/trigger';
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timeout = controller ? setTimeout(() => controller.abort(), 30000) : null;
       try {
-        const triggerRes = await fetch(triggerUrl, { method: 'POST', headers: { 'X-Update-Token': token } });
+        const triggerRes = await fetch(triggerUrl, {
+          method: 'POST', headers: { 'X-Update-Token': token }, signal: controller?.signal,
+        });
         const triggerData = await triggerRes.json().catch(() => ({}));
+        if (controller?.signal.aborted) throw new Error('Update trigger timed out');
         if (!triggerRes.ok) {
           if (triggerRes.status === 409 && triggerData.error_code === 'pinned_tag') {
             if (typeof isPinnedTag !== 'undefined') isPinnedTag.value = true;
@@ -684,9 +689,17 @@ const startUpdate = async (reattachLogToken = '') => {
         }
         if (typeof hasStoredLogToken !== 'undefined') hasStoredLogToken.value = true;
       } catch (e) {
+        if (controller?.signal.aborted) {
+          updateLogs.value += pageText('pages.updateTriggerTimeout');
+          finishUpdate('pages.updateTriggerTimeout', { hasError: true });
+          fetchRegistrySourceStatus();
+          return;
+        }
         updateLogs.value += pageText('pages.errorCannotConnectToTheUpdateServiceCheckThe');
         finishUpdate('pages.cannotConnectToUpdateService', { hasError: true });
         return;
+      } finally {
+        if (timeout !== null) clearTimeout(timeout);
       }
     }
 

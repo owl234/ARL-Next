@@ -1962,8 +1962,12 @@ let fetchReqSeq = 0;
 // 支持全库与资产组/集团四档数据范围的统一检索
 const fetchData = async () => {
   const currentTab = effectiveTab.value;
+  const reqSeq = typeof fetchReqSeq === 'number' ? ++fetchReqSeq : 0;
   const config = tabConfig[currentTab];
-  if (!config) return;
+  if (!config) {
+    loading.value = false;
+    return;
+  }
 
   const resScope = typeof scopeResolution !== 'undefined'
     ? scopeResolution.value
@@ -1976,9 +1980,12 @@ const fetchData = async () => {
     return;
   }
 
-  const currentReqTab = currentTab;
   const currentReqSig = typeof getScopeSignature === 'function' ? getScopeSignature() : 'all';
-  const reqSeq = typeof fetchReqSeq === 'number' ? ++fetchReqSeq : 0;
+  const isCurrent = () => effectiveTab.value === currentTab
+    && (typeof getScopeSignature !== 'function' || currentReqSig === getScopeSignature())
+    && (typeof fetchReqSeq !== 'number' || reqSeq === fetchReqSeq);
+  // 即使页码不变，筛选条件也可能已变；请求未完成前不可复用旧切片。
+  tabCache.invalidateMemoryCache?.(effectiveTab.value);
   loading.value = true;
   try {
     const activeFields = typeof getActiveSearchFields === 'function'
@@ -1998,9 +2005,7 @@ const fetchData = async () => {
     }
     const endpoint = typeof resolveEndpointUrl === 'function' ? resolveEndpointUrl(config.url) : config.url;
     const res = await request.get(endpoint, { params });
-    // 竞态防御：若响应到达时 Tab 或数据范围已切换，丢弃过期响应
-    const latestSig = typeof getScopeSignature === 'function' ? getScopeSignature() : 'all';
-    if (effectiveTab.value !== currentReqTab || latestSig !== currentReqSig || (typeof fetchReqSeq === 'number' && reqSeq !== fetchReqSeq)) return;
+    if (!isCurrent()) return;
 
     if (res.code === 200) {
       const items = res.items || [];
@@ -2023,19 +2028,20 @@ const fetchData = async () => {
         : (row) => getAssetRecordDisplayLabel(currentTab, row);
       selectionTracker.rememberRows(items, getAssetRowKey, labelFn);
       rememberSiteSelectionUrls(items);
-      tabCache.updateMemoryCache(currentTab, dataSource.value, pagination.total, pagination.pageSize);
+      tabCache.updateMemoryCache(currentTab, dataSource.value, pagination.total, pagination.pageSize, pagination.current);
       tabCache.saveCurrentTab(currentTab, searchForm.value, pagination.current, typeof sortState !== 'undefined' ? { ...sortState } : undefined);
+    } else {
+      throw new Error('List request failed');
     }
   } catch (error) {
-    const latestSig = typeof getScopeSignature === 'function' ? getScopeSignature() : 'all';
-    if (effectiveTab.value === currentReqTab && latestSig === currentReqSig) {
-      message.error(assetText('tasks.failedToLoadAssetData'));
-    }
+    if (!isCurrent()) return;
+    dataSource.value = [];
+    pagination.total = 0;
+    lastFetchedPage = 0;
+    tabCache.invalidateMemoryCache?.(currentTab);
+    message.error(assetText('tasks.failedToLoadAssetData'));
   } finally {
-    const latestSig = typeof getScopeSignature === 'function' ? getScopeSignature() : 'all';
-    if (effectiveTab.value === currentReqTab && latestSig === currentReqSig) {
-      loading.value = false;
-    }
+    if (isCurrent()) loading.value = false;
   }
 };
 
@@ -2344,8 +2350,10 @@ watch(activeTab, (newVal, oldVal) => {
     pagination.current = tabCache.getTabPage(currentTab);
 
     // 检查内存数据缓存（同时校验 pageSize）
-    const cached = tabCache.getMemoryCache(currentTab, pagination.pageSize);
+    const cached = tabCache.getMemoryCache(currentTab, pagination.pageSize, pagination.current);
     if (cached) {
+      ++fetchReqSeq;
+      loading.value = false;
       dataSource.value = cached.dataSource;
       pagination.total = cached.total;
       lastFetchedPage = pagination.current;
@@ -2396,8 +2404,10 @@ onMounted(() => {
       sortState.order = savedSort.order;
       pagination.current = tabCache.getTabPage(currentTab);
 
-      const cached = tabCache.getMemoryCache(currentTab, pagination.pageSize);
+      const cached = tabCache.getMemoryCache(currentTab, pagination.pageSize, pagination.current);
       if (cached) {
+        ++fetchReqSeq;
+        loading.value = false;
         dataSource.value = cached.dataSource;
         pagination.total = cached.total;
         lastFetchedPage = pagination.current;

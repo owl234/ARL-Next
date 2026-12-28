@@ -202,8 +202,14 @@ onMounted(() => {
     document.body.style.backgroundColor = isDarkMode.value ? '#1F1F1F' : '#FAF9F8';
     document.documentElement.style.backgroundColor = isDarkMode.value ? '#1F1F1F' : '#FAF9F8';
     try {
-      const cleanUrl = window.location.href.replace(/[?&]reset_bg=1/, '');
-      window.history.replaceState({}, document.title, cleanUrl);
+      const cleanUrl = new URL(window.location.href);
+      if (urlParams.get('reset_bg') === '1') cleanUrl.searchParams.delete('reset_bg');
+      if (hashParams.get('reset_bg') === '1') {
+        hashParams.delete('reset_bg');
+        const rest = hashParams.toString();
+        cleanUrl.hash = cleanUrl.hash.split('?')[0] + (rest ? `?${rest}` : '');
+      }
+      window.history.replaceState(window.history.state, document.title, cleanUrl.href);
     } catch (e) {}
   } else {
     dbHelper.get('bgImage').then((savedBgImage) => {

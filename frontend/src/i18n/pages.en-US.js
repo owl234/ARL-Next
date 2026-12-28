@@ -1065,6 +1065,8 @@ export default {
   "registrySourceSwitchFailed": "Failed to switch image registry: {reason}",
   "customRegistryReadonlyHint": "Custom private registry ({registry}) is configured in .env and kept read-only here. Update .env on the host to change it.",
   "pinnedTagBlocksOnlineUpdate": "Image tag is pinned to {tag} in .env. Online update is disabled to prevent re-pulling the pinned tag; run 'sudo bash start-prod.sh --tag latest' on the host first to switch back to the latest channel.",
+  "backgroundCleanupFailed": "Theme changed, but the saved background may return on reload.",
+  "updateTriggerTimeout": "Update request timed out. The update may have started. Refresh the status before retrying.",
   "updateAlreadyInProgressHint": "A system update task is already in progress in the background. Wait for it to finish.",
   "viewLiveUpdateLogs": "View live logs",
   "deployInProgressBlocksOnlineUpdate": "A host terminal deployment (start-prod.sh) is currently running. Wait for it to finish before retrying.",
