@@ -4,6 +4,7 @@ import re
 import json
 import time
 import shutil
+import stat
 import tarfile
 import hashlib
 import logging
@@ -206,10 +207,8 @@ def get_backup_dir() -> str:
     for path in candidates:
         try:
             os.makedirs(path, exist_ok=True)
-            test_file = os.path.join(path, ".perm_test")
-            with open(test_file, "w") as f:
-                f.write("ok")
-            os.remove(test_file)
+            with tempfile.NamedTemporaryFile(dir=path, prefix=".perm_test_") as probe:
+                probe.write(b"ok")
             return path
         except Exception:
             continue
@@ -378,7 +377,6 @@ def create_backup_archive(include_screenshots: bool = True, note: str = "") -> D
         raise RuntimeError("系统当前已有备份或恢复任务正在执行，请稍候再试。")
     
     work_dir = None
-    backup_file_path = None
     try:
         timestamp_str = datetime.now().strftime("%Y%m%d_%H%M%S")
         rand_suffix = hashlib.md5(f"{time.time()}_{os.getpid()}".encode()).hexdigest()[:6]
@@ -388,8 +386,7 @@ def create_backup_archive(include_screenshots: bool = True, note: str = "") -> D
         progress_tracker.update("正在准备备份临时工作区...", 10, "创建临时工作目录")
         
         backup_dir = get_backup_dir()
-        work_dir = os.path.join(backup_dir, f".work_{timestamp_str}_{rand_suffix}")
-        os.makedirs(work_dir, exist_ok=True)
+        work_dir = tempfile.mkdtemp(prefix=".work_", dir=backup_dir)
         
         # 1. 采集 MongoDB 集合文档元数据
         progress_tracker.update("正在提取数据库文档计数与元数据...", 15, "统计集合与资产总数")
@@ -511,14 +508,14 @@ def create_backup_archive(include_screenshots: bool = True, note: str = "") -> D
 
         # 8. 打包最终发布归档包
         progress_tracker.update("正在整合并压缩生成最终备份归档包...", 90, f"创建归档文件: {archive_name}")
-        backup_file_path = os.path.join(backup_dir, archive_name)
-        
-        with tarfile.open(backup_file_path, "w:gz") as final_tar:
-            for item in os.listdir(work_dir):
-                item_full_path = os.path.join(work_dir, item)
-                final_tar.add(item_full_path, arcname=item)
-                
-        total_size = os.path.getsize(backup_file_path)
+        staged_path = os.path.join(work_dir, archive_name)
+        with tarfile.open(staged_path, "w:gz") as final_tar:
+            for item in ("manifest.json", *file_map.values()):
+                final_tar.add(os.path.join(work_dir, item), arcname=item)
+
+        total_size = os.path.getsize(staged_path)
+        # 与上传接口一致：关闭归档后原子发布，遇到同名文件绝不覆盖。
+        os.link(staged_path, os.path.join(backup_dir, archive_name))
         progress_tracker.update("备份包整合封装完成", 98, f"备份文件生成完毕 (总大小: {round(total_size / 1024 / 1024, 2)} MB)")
         
         result_payload = {
@@ -536,11 +533,6 @@ def create_backup_archive(include_screenshots: bool = True, note: str = "") -> D
     except Exception as e:
         logger.exception(f"创建备份失败: {e}")
         progress_tracker.fail(str(e))
-        if backup_file_path and os.path.isfile(backup_file_path):
-            try:
-                os.remove(backup_file_path)
-            except Exception:
-                pass
         raise
     finally:
         if work_dir and os.path.isdir(work_dir):
@@ -575,27 +567,34 @@ def list_all_backups() -> List[Dict[str, Any]]:
         if not (fname.startswith("arl_backup_") and fname.endswith(".tar.gz")):
             continue
         full_path = os.path.join(backup_dir, fname)
-        if not os.path.isfile(full_path):
+        try:
+            info = os.stat(full_path)
+        except OSError:
             continue
-            
-        file_size = os.path.getsize(full_path)
+        if not stat.S_ISREG(info.st_mode):
+            continue
+
         try:
             manifest = read_archive_manifest(full_path)
+            created_at = manifest.get("created_at")
             backups.append({
                 "filename": fname,
-                "size": file_size,
-                "created_at": manifest.get("created_at"),
+                "size": info.st_size,
+                "created_at": created_at if isinstance(created_at, str) else None,
                 "arl_version": manifest.get("arl_version", "unknown"),
                 "include_screenshots": manifest.get("include_screenshots", True),
                 "note": manifest.get("note", ""),
                 "summary": manifest.get("mongo_stats", {}).get("summary", {}),
                 "valid": True
             })
+        except FileNotFoundError:
+            # 列举目录后备份可能被另一个请求删除。
+            continue
         except Exception as e:
             backups.append({
                 "filename": fname,
-                "size": file_size,
-                "created_at": datetime.fromtimestamp(os.path.getctime(full_path)).isoformat(),
+                "size": info.st_size,
+                "created_at": datetime.fromtimestamp(info.st_ctime).isoformat(),
                 "arl_version": "unknown",
                 "include_screenshots": False,
                 "note": f"无法解析元数据: {str(e)}",
