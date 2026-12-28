@@ -1294,6 +1294,8 @@ export default {
   "backupRestorePreparing": "正在准备覆盖恢复...",
   "backupConnecting": "⏳ 正在连接底层引擎...",
   "backupCompleted": "系统全量备份已生成！",
+  "restoreNotVerified": "恢复已执行，但集合计数不一致或缺少核对依据。请检查恢复报告，勿直接重试覆盖。",
+  "settingsReadRequired": "配置尚未完整读取，已阻止保存。请先保留草稿，刷新页面后重试。",
   "backupRestoreCompleted": "数据覆盖恢复全部完成！",
   "backupExecutionFailed": "异常失败: {error}",
   "backupInProgress": "进行中",

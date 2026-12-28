@@ -225,6 +225,7 @@ test('中英文下保存系统设置只提交当前分组的改动，配置字�
     i18n.global.locale.value = locale;
     const calls = [];
     const page = component('views/SystemSettings.vue', {
+      configLoaded: { general: true },
       generalForm: ref({ fofa_max_page: 3, query_plugin_config: { custom: '用户配置' }, domain_brute_concurrent: 500 }),
       generalBaseline: ref({ fofa_max_page: 1, query_plugin_config: { custom: '用户配置' }, domain_brute_concurrent: 300 }),
       request: { async post(url, data) { calls.push({ url, data: plain(data) }); return { code: 200 }; } },

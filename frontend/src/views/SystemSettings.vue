@@ -2675,6 +2675,8 @@ const GENERAL_FIELD_GROUPS = {
 };
 
 const isConfigInitialized = ref(false);
+// Settled requests do not imply that the initial form values were read successfully.
+const configLoaded = reactive({ security: false, performance: false, general: false });
 const generalBaseline = ref({});
 const cloneDeep = (val) => (val === undefined ? undefined : JSON.parse(JSON.stringify(val)));
 const capacityInfo = ref({});
@@ -3019,6 +3021,10 @@ const tabTitle = (base, dirty) => (dirty ? `${base} ·` : base);
 
 // ======================= 分组保存与全部重置 =======================
 const saveGeneralGroup = async (group, loadingRef, successText, { silentSuccess = false } = {}) => {
+  if (!configLoaded.general) {
+    message.error(pageText('pages.settingsReadRequired'));
+    return false;
+  }
   const payload = cloneDeep(pendingByGroup.value[group] || {});
   if (Object.keys(payload).length === 0) return true;
   loadingRef.value = true;
@@ -3193,6 +3199,9 @@ const fetchGeneralConfig = async () => {
   try {
     const res = await request.get('/api/system_config/general');
     if (res.code === 200) {
+      if (!res.data || typeof res.data !== 'object' || Array.isArray(res.data) || !Object.keys(res.data).length) {
+        throw new Error('Invalid settings');
+      }
       generalForm.value = {
         ...generalForm.value,
         ...res.data,
@@ -3205,6 +3214,7 @@ const fetchGeneralConfig = async () => {
         email: { ...generalForm.value.email, ...(res.data.email || {}) },
       };
       captureBaseline();
+      configLoaded.general = true;
     } else {
       message.error(res.message || pageText('pages.failedToLoadGeneralSystemConfiguration'));
       if (!isConfigInitialized.value) captureBaseline();
@@ -3978,9 +3988,13 @@ const fetchSecurityPolicy = async () => {
   try {
     const res = await request.get('/api/system_config/security_policy');
     if (res.code === 200) {
+      if (!Array.isArray(res.data?.black_ips) || !Array.isArray(res.data?.forbidden_domains)) {
+        throw new Error('Incomplete policy');
+      }
       securityForm.value.blackIpsText = (res.data.black_ips || []).join('\n');
       securityForm.value.forbiddenDomainsText = (res.data.forbidden_domains || []).join('\n');
       securityBaseline.value = cloneDeep(securityForm.value);
+      configLoaded.security = true;
     } else {
       message.error(res.message || pageText('pages.failedToLoadSecurityPolicy'));
       if (!isConfigInitialized.value) securityBaseline.value = cloneDeep(securityForm.value);
@@ -4000,6 +4014,10 @@ const resetSecurityForm = ({ silent = false } = {}) => {
 };
 
 const saveSecurityPolicy = async ({ silentSuccess = false } = {}) => {
+  if (!configLoaded.security) {
+    message.error(pageText('pages.settingsReadRequired'));
+    return false;
+  }
   if (securitySaveLoading.value) return false;
   const submitted = cloneDeep(securityForm.value);
   securitySaveLoading.value = true;
@@ -4075,11 +4093,15 @@ const fetchPerformanceConfig = async ({ statusOnly = false } = {}) => {
     const res = await request.get('/api/system_config/performance');
     if (res.code === 200) {
       if (!statusOnly) {
+        if (!Object.keys(performanceBaseline.value).every(key => Number.isInteger(res.data?.[key]))) {
+          throw new Error('Incomplete settings');
+        }
         performanceForm.value.celery_heavy_concurrency = res.data.celery_heavy_concurrency || 1;
         performanceForm.value.celery_light_concurrency = res.data.celery_light_concurrency || 1;
         performanceForm.value.osint_concurrency = res.data.osint_concurrency || 1;
         performanceForm.value.github_concurrency = res.data.github_concurrency || 1;
         performanceBaseline.value = cloneDeep(performanceForm.value);
+        configLoaded.performance = true;
       }
       runtimePerformance.value.runtime_heavy_concurrency = res.data.runtime_heavy_concurrency ?? null;
       runtimePerformance.value.runtime_light_concurrency = res.data.runtime_light_concurrency ?? null;
@@ -4106,6 +4128,10 @@ const resetPerformanceForm = ({ silent = false } = {}) => {
 };
 
 const savePerformanceConfig = async ({ silentSuccess = false } = {}) => {
+  if (!configLoaded.performance) {
+    message.error(pageText('pages.settingsReadRequired'));
+    return false;
+  }
   if (performanceSaveLoading.value) return false;
   const submitted = cloneDeep(performanceForm.value);
   performanceSaveLoading.value = true;

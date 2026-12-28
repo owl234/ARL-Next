@@ -1677,13 +1677,11 @@ const handleAutoRefreshToggle = (enabled) => {
 const handleManualRefresh = async () => {
   isRefreshing.value = true;
   try {
-    if (activeMainTab.value === 'enterprise') {
-      await fetchEnterpriseTasks(enterprisePagination.current, enterprisePagination.pageSize);
-    } else {
-      await fetchTasks(pagination.current, pagination.pageSize);
-    }
-    lastRefreshTime.value = new Date();
-    message.success(taskText('tasks.taskListRefreshed'));
+    const ok = activeMainTab.value === 'enterprise'
+      ? await fetchEnterpriseTasks(enterprisePagination.current, enterprisePagination.pageSize)
+      : await fetchTasks(pagination.current, pagination.pageSize);
+    // A newer request owns the view; don't announce a stale response.
+    if (ok === true) message.success(taskText('tasks.taskListRefreshed'));
   } catch (e) {
     message.error(taskText('tasks.refreshFailed'));
   } finally {
@@ -1751,12 +1749,20 @@ const fetchEnterpriseTasks = async (page = 1, size = 10, silent = false, include
       enterprisePagination.current = page;
       enterprisePagination.pageSize = size;
       lastRefreshTime.value = new Date();
+      return true;
     }
   } catch (error) {
-    console.error('获取企业测绘列表失败:', error);
+    if (requestVersion !== enterpriseRequestVersion) return;
+    console.error('List refresh failed', error);
   } finally {
     if (requestVersion === enterpriseRequestVersion) enterpriseLoading.value = false;
   }
+  // Silent failures preserve the last successful snapshot. Never label it as another page.
+  if (!silent) {
+    enterpriseTaskList.value = [];
+    message.error(taskText('tasks.refreshFailed'));
+  }
+  return false;
 };
 
 const onReconSearch = () => {
@@ -2574,12 +2580,20 @@ const fetchTasks = async (page = 1, size = 10, silent = false, includeStatistics
       rememberTaskRecords(taskList.value);
       taskSelectionTracker.rememberRows(taskList.value, getTaskRowKey, getTaskRowLabel);
       lastRefreshTime.value = new Date();
+      return true;
     }
   } catch (error) {
-    console.error('获取资产侦查任务失败:', error);
+    if (requestVersion !== taskRequestVersion) return;
+    console.error('List refresh failed', error);
   } finally {
     if (requestVersion === taskRequestVersion) loading.value = false;
   }
+  // Silent failures preserve the last successful snapshot. Never label it as another page.
+  if (!silent) {
+    taskList.value = [];
+    message.error(taskText('tasks.refreshFailed'));
+  }
+  return false;
 };
 
 const onSearch = () => {

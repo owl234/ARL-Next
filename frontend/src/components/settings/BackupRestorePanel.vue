@@ -464,12 +464,16 @@ const handleExecuteRestore = async () => {
   try {
     const res = await request.post('/api/backup/restore', {
       filename: selectedRestoreBackup.value.filename,
-      force: restoreForceCheck.value || backupRunningTasks.value === 0
+      force: backupRunningTasks.value > 0 && restoreForceCheck.value === true
     });
     if (res.code === 200) {
       restoreModalVisible.value = false;
       startProgressTracking('restore', selectedRestoreBackup.value.filename);
     } else {
+      if (res.code === 409 && res.data?.require_force) {
+        backupRunningTasks.value = res.data.running_tasks;
+        restoreForceCheck.value = false;
+      }
       message.error(res.message || pageText('pages.backupRestoreFailed'));
     }
   } catch (e) {
@@ -577,11 +581,17 @@ const startProgressTracking = (action, archiveName = '', isResume = false) => {
     }
   }, 1000);
 
-  progressPollTimer = setInterval(async () => {
+  let pending = false;
+  const timer = setInterval(async () => {
+    if (pending || progressPollTimer !== timer) return;
+    pending = true;
     try {
       const res = await request.get('/api/backup/status');
+      if (progressPollTimer !== timer) return;
       if (res.code === 200 && res.data) {
         const d = res.data;
+        if (d.action && d.action !== progressAction.value) return;
+        if (action === 'restore' && archiveName && d.archive_name && d.archive_name !== archiveName) return;
         if (d.status === 'idle' && !progressFinished.value) {
           return;
         }
@@ -601,9 +611,15 @@ const startProgressTracking = (action, archiveName = '', isResume = false) => {
 
         if (d.status === 'success') {
           progressFinished.value = true;
-          progressHasError.value = false;
           progressPercent.value = 100;
-          progressStage.value = (d.action || action) === 'backup' ? pageText('pages.backupCompleted') : pageText('pages.backupRestoreCompleted');
+          const unverified = action === 'restore' && d.result?.verified !== true;
+          progressHasError.value = unverified;
+          if (unverified && d.result?.discrepancies) {
+            progressLogs.value = [...progressLogs.value, JSON.stringify(d.result.discrepancies, null, 2)];
+            scrollBackupTerminal();
+          }
+          progressStage.value = unverified ? pageText('pages.restoreNotVerified')
+            : pageText(action === 'backup' ? 'pages.backupCompleted' : 'pages.backupRestoreCompleted');
           stopProgressTracking();
           fetchBackupList();
         } else if (d.status === 'error') {
@@ -616,8 +632,11 @@ const startProgressTracking = (action, archiveName = '', isResume = false) => {
       }
     } catch (err) {
       // 容错重试
+    } finally {
+      pending = false;
     }
   }, 1000);
+  progressPollTimer = timer;
 };
 
 const closeModals = () => {

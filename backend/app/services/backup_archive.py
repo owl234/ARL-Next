@@ -60,6 +60,15 @@ def read_manifest(archive_path):
             manifest = json.load(stream)
         if not isinstance(manifest, dict) or manifest.get('format_version') != '1.0':
             raise ValueError('不支持的备份格式版本')
+        # Validate the optional report before any destructive restore, not afterwards.
+        stats = manifest.get('mongo_stats', {})
+        if not isinstance(stats, dict) or not isinstance(stats.get('summary', {}), dict):
+            raise ValueError('无效的备份统计信息')
+        counts = stats.get('collections', {})
+        if not isinstance(counts, dict) or any(
+            not name or type(count) is not int or count < 0 for name, count in counts.items()
+        ):
+            raise ValueError('无效的集合计数')
         files = manifest.get('files')
         checksums = manifest.get('checksums')
         if not isinstance(files, dict) or not isinstance(checksums, dict) or 'mongo_dump' not in files:

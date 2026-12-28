@@ -35,6 +35,7 @@ function fixture() {
     cloneDeep: structuredClone,
     request: {},
     isConfigInitialized: ref(true),
+    configLoaded: { security: true, performance: true, general: true },
     runtimePerformance: ref({}),
     queueHealth: ref({}),
     normalizeQueueHealth: () => ({}),

@@ -138,11 +138,12 @@ class BackupProgressTracker:
             self.status = "success"
             self.percent = 100
             self.end_time = time.time()
-            self.stage = "操作已成功完成"
+            unverified = self.action == "restore" and result.get("verified") is not True
+            self.stage = "恢复已执行，集合计数未通过核对" if unverified else "操作已成功完成"
             self.result = result
             timestamp = datetime.now().strftime('%H:%M:%S')
-            self.logs.append(f"[{timestamp}] ✅ 操作成功完成")
-            logger.info(f"[BackupService] Task finished successfully: {result}")
+            self.logs.append(f"[{timestamp}] {self.stage}")
+            logger.info(f"[BackupService] {self.stage}: {result}")
             self._save_to_disk(self._build_dict())
 
     def fail(self, error_msg: str):
@@ -271,6 +272,7 @@ def get_all_collection_counts() -> Dict[str, Any]:
     
     collection_names = sorted(db.list_collection_names())
     counts = {}
+    unavailable = []
     total_docs = 0
     
     for name in collection_names:
@@ -281,8 +283,8 @@ def get_all_collection_counts() -> Dict[str, Any]:
             counts[name] = cnt
             total_docs += cnt
         except Exception as e:
-            counts[name] = 0
-            logger.warning(f"统计集合 {name} 文档数失败: {e}")
+            unavailable.append(name)
+            logger.warning(f"无法统计集合 {name} 的文档数: {e}")
 
     # 关键业务资产维度汇总
     asset_keys = [
@@ -302,6 +304,7 @@ def get_all_collection_counts() -> Dict[str, Any]:
     
     return {
         "collections": counts,
+        "unavailable": unavailable,
         "total_collections": len(counts),
         "total_documents": total_docs,
         "summary": {
@@ -391,6 +394,8 @@ def create_backup_archive(include_screenshots: bool = True, note: str = "") -> D
         # 1. 采集 MongoDB 集合文档元数据
         progress_tracker.update("正在提取数据库文档计数与元数据...", 15, "统计集合与资产总数")
         mongo_stats = get_all_collection_counts()
+        if mongo_stats.get("unavailable"):
+            raise RuntimeError("集合计数不完整，未创建备份")
         
         # 2. 调用 mongodump 导出数据库完整归档
         progress_tracker.update("正在执行 mongodump 归档导出...", 25, "启动 mongodump 进程")
@@ -706,16 +711,19 @@ def restore_backup_archive(archive_path: str, force: bool = False) -> Dict[str, 
             expected_collections = manifest.get("mongo_stats", {}).get("collections", {})
         
             diff_report = {}
-            for cname, expected_cnt in expected_collections.items():
-                actual_cnt = current_stats.get("collections", {}).get(cname, 0)
-                if actual_cnt != expected_cnt:
+            actual_collections = current_stats["collections"]
+            unavailable = set(current_stats.get("unavailable", []))
+            for cname in sorted(expected_collections.keys() | actual_collections.keys() | unavailable):
+                expected_cnt = expected_collections.get(cname)
+                actual_cnt = actual_collections.get(cname)
+                if actual_cnt is None or actual_cnt != expected_cnt:
                     diff_report[cname] = {
                         "expected": expected_cnt,
                         "actual": actual_cnt
                     }
                 
             if diff_report:
-                logger.warning(f"恢复完成但部分集合数量有微小差异: {diff_report}")
+                logger.warning(f"恢复后集合计数不一致: {diff_report}")
             
             final_summary = {
                 "restored_at": datetime.now().isoformat(),
@@ -725,7 +733,7 @@ def restore_backup_archive(archive_path: str, force: bool = False) -> Dict[str, 
                 "total_collections_restored": current_stats["total_collections"],
                 "summary": current_stats["summary"],
                 "discrepancies": diff_report,
-                "verified": len(diff_report) == 0
+                "verified": bool(expected_collections) and not diff_report and not manifest.get("mongo_stats", {}).get("unavailable")
             }
         
         progress_tracker.finish(final_summary)

@@ -1294,6 +1294,8 @@ export default {
   "backupRestorePreparing": "Preparing data replacement and restore...",
   "backupConnecting": "⏳ Connecting to the backup engine...",
   "backupCompleted": "Full system backup created!",
+  "restoreNotVerified": "Restore ran, but collection counts differ or could not be verified. Review the report before attempting another restore.",
+  "settingsReadRequired": "Settings were not fully loaded. Save blocked. Keep a copy of your edits and reload the page.",
   "backupRestoreCompleted": "Data replacement and restore completed!",
   "backupExecutionFailed": "Operation failed: {error}",
   "backupInProgress": "In progress",

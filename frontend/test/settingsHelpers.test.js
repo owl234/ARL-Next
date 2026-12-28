@@ -144,6 +144,7 @@ test('SystemSettings: 情报凭据检测在存在未保存改动时自动先保�
   read('pendingByGroup');
   read('generalSaveLoading');
   read('saveGeneralGroup');
+  context.configLoaded = { general: true };
   read('saveGeneralConfig');
   read('intelChecks');
   read('ensureIntelSavedBeforeCheck');

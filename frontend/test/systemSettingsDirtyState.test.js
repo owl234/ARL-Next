@@ -288,6 +288,7 @@ test('SystemSettings: 统一分区计数、批量保存部分失败回写成功�
   read('performanceSaveLoading');
   read('batchSaving');
   read('saveGeneralGroup');
+  context.configLoaded = { general: true, security: true, performance: true };
   read('saveGeneralConfig');
   read('resetGeneralGroup');
   read('saveSecurityPolicy');
