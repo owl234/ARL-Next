@@ -19,7 +19,7 @@ import {
   summarizePolicyRiskCapabilities,
   buildPolicyTaskName,
 } from '../src/utils/scopeTargetCheck.js';
-import { describeTaskFanout, estimateTaskFanout, countExpandedTargetIps, estimateDirectScanWarning } from '../src/utils/targetParse.js';
+import { describeBlockedSeedSites, describeTaskFanout, estimateTaskFanout, countExpandedTargetIps, estimateDirectScanWarning } from '../src/utils/targetParse.js';
 import { i18n } from '../src/i18n/index.js';
 
 const plain = (value) => JSON.parse(JSON.stringify(value));
@@ -118,7 +118,7 @@ test('scopeTargetCheck & targetParse: IPv4 区间规范化、并集覆盖判定�
 
   // 跨 C 段区间范围校验与扇出计数（应归入 IP 任务而非域名任务）
   const fanout = estimateTaskFanout('192.0.2.1-15, 192.0.2.1-192.0.2.15, 192.0.2.250-192.0.3.5, example.com');
-  assert.deepEqual(fanout, { ipCount: 2, domainCount: 1, taskCount: 2, total: 3, urlCount: 0, seedCount: 0 });
+  assert.deepEqual(fanout, { ipCount: 2, domainCount: 1, taskCount: 2, total: 3, urlCount: 0, seedCount: 0, blockedSeedCount: 0 });
   assert.equal(countExpandedTargetIps('192.0.2.1-192.0.2.15\n192.0.2.250-192.0.3.5'), 27);
 
   // 一键移除越界目标：后端返回规范化全写区间或网络 CIDR 时，应准确移除用户输入中的简写与等价写法
@@ -224,6 +224,7 @@ function createPolicyDispatchHarness({ scopes = {}, siteTotals = {}, failNextSco
     removeOutOfScopeTargets,
     summarizePolicyRiskCapabilities,
     buildPolicyTaskName,
+    describeBlockedSeedSites,
     describeTaskFanout,
     estimateDirectScanWarning,
     message: {
@@ -403,4 +404,28 @@ test('Policy.vue 下发弹窗：状态隔离、CIDR 拦截、重试加载与单�
 
   // IDN 国际化域名 URL 不应被误判为非法 URL
   assert.deepEqual(findInvalidTaskUrlTargets('https://münchen.de:8443/path\nhttps://中国.cn/index'), []);
+});
+
+test('Policy.vue 下发弹窗：预告按所选策略扣除排除端口，下发后提示未加入任务的 URL 站点', async () => {
+  const policy = (exclude_ports) => ({ _id: 'pol-1', name: '标准扫描', policy: { ip_config: { port_scan: false, exclude_ports } } });
+  const target = 'http://a.example.com:81/x\nhttp://a.example.com:82/y?token=1';
+  const h = createPolicyDispatchHarness({ postResponse: { code: 200, data: { items: [
+    { options: { seed_sites: ['http://a.example.com:81/x'], blocked_seed_sites: ['http://a.example.com:82/y?token=1'] } },
+  ] } } });
+  const c = h.context;
+
+  c.openDispatchModal(policy('82'));
+  c.dispatchForm.target = target;
+  assert.equal(c.fanoutHint.value.text, describeTaskFanout(target, '82').text);
+  assert.notEqual(c.fanoutHint.value.text, describeTaskFanout(target).text);
+  await c.submitDispatch();
+  assert.equal(h.posts.length, 1);
+  assert.equal(h.notifications.length, 1);
+  assert.deepEqual(h.errors, []);
+  assert.equal(h.warnings.length, 1);
+  assert.match(h.warnings[0], /1 个.*http:\/\/a\.example\.com:82\/y$/);
+
+  c.openDispatchModal(policy(''));
+  c.dispatchForm.target = target;
+  assert.equal(c.fanoutHint.value.text, describeTaskFanout(target).text);
 });

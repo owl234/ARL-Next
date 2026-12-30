@@ -4,6 +4,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import { parse, compileScript } from 'vue/compiler-sfc';
 import { createAssetScopeLoader, getTaskAssetGroupState, hasSyncSummary } from '../src/utils/taskAssetGroups.js';
+import { describeBlockedSeedSites } from '../src/utils/targetParse.js';
 import { i18n } from '../src/i18n/index.js';
 
 const state = () => ({ search: '', page: 1, options: [], loading: false, hasMore: true });
@@ -120,7 +121,7 @@ function taskPage(response = { code: 200 }) {
     currentSyncRecord: { value: null }, syncVisible: { value: false }, syncLoading: { value: false },
     // handleOk 现由「表单校验 + 多任务二次确认」与 doSubmitTask 两部分组成，这里补齐其依赖
     fanoutHint: { value: { taskCount: 1, text: '' } }, Modal: { confirm: () => {} },
-    createVNode: () => ({}), ExclamationCircleOutlined: {}
+    createVNode: () => ({}), ExclamationCircleOutlined: {}, describeBlockedSeedSites
   });
   return { calls, messages, context, descriptor, invoke: name => vm.runInContext(`(${result[name]})()`, context),
     sync: record => vm.runInContext(`(${result.syncTask})(${JSON.stringify(record)})`, context) };
@@ -136,6 +137,17 @@ test('original task submission sends selected group and preserves scanning optio
   assert.equal(fixture.context.formState.related_scope_id, undefined);
   assert.equal(fixture.context.submitLoading.value, false);
   assert.equal(fixture.context.visible.value, false);
+  assert.deepEqual(fixture.messages.map(({ name }) => name), ['success']);
+});
+
+test('task submission warns about URL sites the server left out of the task', async () => {
+  const fixture = taskPage({ code: 200, items: [
+    { options: { seed_sites: ['http://example.com:81/a'] } },
+    { options: { blocked_seed_sites: ['http://example.com:82/b?token=1'] } }
+  ] });
+  await fixture.invoke('doSubmitTask');
+  assert.deepEqual(fixture.messages.map(({ name }) => name), ['success', 'warning']);
+  assert.match(fixture.messages[1].value, /1 个.*http:\/\/example\.com:82\/b$/);
 });
 
 test('original task submission displays out-of-scope detail and keeps selection on failure', async () => {

@@ -358,7 +358,7 @@ TOOL_CREATE_SCAN_TASK = {
             },
             "target": {
                 "type": "string",
-                "description": "扫描目标（多个目标以换行、空格或逗号分隔；支持域名、IPv4/CIDR/IP 区间及 http/https URL，URL 按主机名建任务，非缺省端口或路径会作为站点直接探测，查询参数不保留）"
+                "description": "扫描目标（多个目标以换行、空格或逗号分隔；支持域名、IPv4/CIDR/IP 区间及 http/https URL，URL 按主机名建任务，非缺省端口或路径会作为站点直接探测，探测时不带查询参数）"
             },
             "policy_id": {
                 "type": "string",
@@ -371,7 +371,7 @@ TOOL_CREATE_SCAN_TASK = {
             "force": {
                 "type": "boolean",
                 "default": False,
-                "description": "可选。是否跳过 10 分钟同目标活跃/近期任务幂等去重（默认 false）"
+                "description": "可选。是否跳过 10 分钟同目标活跃/近期任务幂等去重（默认 false）；去重按主机判断，返回 skipped_seed_sites 时，其中的地址没有探测，传 true 可单独扫描"
             }
         },
         "required": ["name", "target"]

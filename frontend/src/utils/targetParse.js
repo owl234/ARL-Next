@@ -52,7 +52,7 @@ export function splitTargets(target) {
  *   taskCount: 实际将创建的任务总数（IP 段非空时 +1）
  *   total: 去重后的目标总数
  */
-export function estimateTaskFanout(target) {
+export function estimateTaskFanout(target, excludePorts) {
   const hosts = new Set();
   let urlCount = 0;
 
@@ -86,13 +86,31 @@ export function estimateTaskFanout(target) {
     taskCount: (ipCount > 0 ? 1 : 0) + domainCount,
     total: hosts.size,
     urlCount,
-    seedCount: countSeedSites(target)
+    ...countSeedSites(target, excludePorts)
   };
 }
 
-function countSeedSites(target) {
+function countSeedSites(target, excludePorts) {
   const items = String(target || '').split(/[,\s]+/).filter((item) => item.includes('://'));
-  return new Set(items.map(urlTargetToSeedSite).filter(Boolean)).size;
+  const sites = [...new Set(items.map(urlTargetToSeedSite).filter(Boolean))];
+  const ranges = String(excludePorts || '').split(',').filter(Boolean).map((part) => part.split('-').map(Number));
+  const blockedSeedCount = sites.filter((site) => {
+    const [, scheme, explicitPort] = site.match(/^(https?):\/\/[^/:]+(?::(\d+))?/);
+    const port = Number(explicitPort || (scheme === 'https' ? 443 : 80));
+    return ranges.some(([start, end = start]) => start <= port && port <= end);
+  }).length;
+  return { seedCount: sites.length - blockedSeedCount, blockedSeedCount };
+}
+
+export function describeSeedSites(key, sources) {
+  if (!Array.isArray(sources) || sources.length === 0) return '';
+  const sites = sources.slice(0, 5).map((source) => urlTargetToSeedSite(source) || source).join(taskText('tasks.listSeparator'));
+  return taskText(key, { count: sources.length, sites: sources.length > 5 ? `${sites} …` : sites });
+}
+
+export function describeBlockedSeedSites(tasks) {
+  const sources = (Array.isArray(tasks) ? tasks : []).flatMap((task) => task?.options?.blocked_seed_sites || []);
+  return describeSeedSites('tasks.blockedSeedSites', sources);
 }
 
 /**
@@ -100,8 +118,8 @@ function countSeedSites(target) {
  * @param {string} target 用户输入的原始目标
  * @returns {{taskCount: number, total: number, text: string}} text 为可直接展示的说明文案
  */
-export function describeTaskFanout(target) {
-  const { ipCount, domainCount, taskCount, total, urlCount, seedCount } = estimateTaskFanout(target);
+export function describeTaskFanout(target, excludePorts) {
+  const { ipCount, domainCount, taskCount, total, urlCount, seedCount, blockedSeedCount } = estimateTaskFanout(target, excludePorts);
   if (total === 0) {
     return { taskCount: 0, total: 0, text: '' };
   }
@@ -115,9 +133,12 @@ export function describeTaskFanout(target) {
   }
 
   const params = { total, segments: segments.join(taskText('tasks.listSeparator')), count: taskCount };
-  const text = urlCount > 0
+  let text = urlCount > 0
     ? taskText('tasks.fanoutSummaryWithUrls', { ...params, urls: urlCount, seeds: seedCount })
     : taskText('tasks.fanoutSummary', params);
+  if (blockedSeedCount > 0) {
+    text += taskText('tasks.fanoutBlockedSeeds', { count: blockedSeedCount });
+  }
 
   return { taskCount, total, text };
 }

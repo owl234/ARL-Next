@@ -3,6 +3,8 @@ import test, { afterEach } from 'node:test';
 import { i18n } from '../src/i18n/index.js';
 import {
   countExpandedTargetIps,
+  describeBlockedSeedSites,
+  describeSeedSites,
   describeTaskFanout,
   estimateDirectScanWarning,
   estimateTaskFanout,
@@ -116,9 +118,9 @@ test('URL 与普通域名、IP、IPv4 单点区间混合时按主机名去重', 
 test('预告文案在三种语言下消除同主机多条 URL 去重后的口径歧义，没有 URL 时沿用原文案', () => {
   const target = 'https://a.b.test.com:8090/abc?q=123\nhttps://a.b.test.com:8443/login';
   const expected = {
-    'zh-CN': [/共识别 1 个去重目标/, /合计创建 1 个任务/, /输入包含 2 条 URL，已提取主机名并去重；其中 2 个带非缺省端口或路径的地址会直接作为站点探测，查询参数不会保留/],
-    'en-US': [/Unique targets: 1/, /Tasks to create: 1/, /2 input URL\(s\) were reduced to host names and deduplicated; 2 address\(es\) with a non-default port or a path will be probed directly as sites\. Query strings are not kept/],
-    'ru-RU': [/Уникальных целей: 1/, /Задач к созданию: 1/, /Из 2 входных URL извлечены имена хостов с дедупликацией; адресов с нестандартным портом или путём, которые будут проверены напрямую как сайты: 2\. Параметры запроса не сохраняются/],
+    'zh-CN': [/共识别 1 个去重目标/, /合计创建 1 个任务/, /输入包含 2 条 URL，已提取主机名并去重；其中 2 个带非缺省端口或路径的地址会直接作为站点探测，探测时不带查询参数/],
+    'en-US': [/Unique targets: 1/, /Tasks to create: 1/, /2 input URL\(s\) were reduced to host names and deduplicated; 2 address\(es\) with a non-default port or a path will be probed directly as sites\. Query strings are not sent/],
+    'ru-RU': [/Уникальных целей: 1/, /Задач к созданию: 1/, /Из 2 входных URL извлечены имена хостов с дедупликацией; адресов с нестандартным портом или путём, которые будут проверены напрямую как сайты: 2\. Параметры запроса не отправляются/],
   };
   for (const [locale, patterns] of Object.entries(expected)) {
     i18n.global.locale.value = locale;
@@ -154,7 +156,7 @@ test('URL 的非缺省端口和路径转换为站点种子，写法与后端一�
     'https://www.example.com', 'https://www.example.com:443/', 'http://www.example.com:80/?q=1', 'https://www.example.com/#/login',
     'www.example.com', '192.0.2.0/24', '192.0.2.1-15', '{fuzz}.example.com', 'http://192.0.2.1-15:8080/x',
     'http://{fuzz}.example.com:8080/x', 'http://[2001:db8::1]:8080/x', 'ftp://www.example.com:2121/x',
-    `https://www.example.com/${'a'.repeat(200)}`, '', null,
+    `https://www.example.com/${'a'.repeat(200)}`, `https://www.example.com/a?${'b'.repeat(2000)}`, '', null,
   ]) {
     assert.equal(urlTargetToSeedSite(target), null, String(target));
   }
@@ -165,6 +167,56 @@ test('种子数量按归一化后的地址去重，路径区分大小写，缺�
   assert.equal(seeds('https://www.example.com:8443/a?x=1\nHTTPS://WWW.example.com:8443/a#top, https://www.example.com:8443/A'), 2);
   assert.equal(seeds('https://www.example.com/ http://192.0.2.1:80 example.com 192.0.2.0/24'), 0);
   assert.equal(seeds(''), 0);
+});
+
+test('端口在策略排除端口中的地址不计入直接探测的数量，并在预告里单独说明', () => {
+  const target = 'https://www.example.com:8443/a\nhttp://www.example.com:8080/b\nhttps://www.example.com/c http://192.0.2.1:9001/';
+  const seeds = (excludePorts) => {
+    const { seedCount, blockedSeedCount } = estimateTaskFanout(target, excludePorts);
+    return [seedCount, blockedSeedCount];
+  };
+  for (const [excludePorts, expected] of [
+    [undefined, [4, 0]], ['', [4, 0]], ['22', [4, 0]], ['8443', [3, 1]], ['443', [3, 1]],
+    ['8000-8100,8443', [2, 2]], ['1-65535', [0, 4]],
+  ]) {
+    assert.deepEqual(seeds(excludePorts), expected, String(excludePorts));
+  }
+
+  const notes = {
+    'zh-CN': /另有 2 个地址的端口在策略的排除端口中，不会探测/,
+    'en-US': /2 more address\(es\) use a port excluded by the policy and will not be probed/,
+    'ru-RU': /Адресов с портом, исключённым политикой, которые не будут проверены: 2/,
+  };
+  for (const [locale, pattern] of Object.entries(notes)) {
+    i18n.global.locale.value = locale;
+    assert.match(describeTaskFanout(target, '8000-8100,8443').text, pattern, locale);
+    assert.doesNotMatch(describeTaskFanout(target, '22').text, pattern, locale);
+    assert.equal(describeTaskFanout(target, '').text, describeTaskFanout(target).text, locale);
+    assert.equal(describeTaskFanout('example.com', '80').text, describeTaskFanout('example.com').text, locale);
+  }
+});
+
+test('创建任务后汇总未加入任务的种子，展示时不带查询参数，最多列出 5 个', () => {
+  const tasks = [
+    { options: { seed_sites: ['http://a.example.com:81/x'], blocked_seed_sites: ['https://a.example.com:8443/a?token=1'] } },
+    { options: {} },
+    { options: { blocked_seed_sites: ['http://192.0.2.1:8080/b'] } },
+  ];
+  for (const [locale, count] of [['zh-CN', /2 个/], ['en-US', /\(2,/], ['ru-RU', /\(2,/]]) {
+    i18n.global.locale.value = locale;
+    const text = describeBlockedSeedSites(tasks);
+    assert.match(text, count, locale);
+    assert.ok(text.includes('https://a.example.com:8443/a') && text.includes('http://192.0.2.1:8080/b'), locale);
+    assert.doesNotMatch(text, /token|a\.example\.com:81/, locale);
+  }
+  for (const empty of [undefined, null, [], [{}], [{ options: { seed_sites: ['http://a.example.com:81/x'] } }]]) {
+    assert.equal(describeBlockedSeedSites(empty), '');
+  }
+
+  const many = Array.from({ length: 6 }, (_, index) => `http://a.example.com:81/${index}?q=1`);
+  const text = describeSeedSites('tasks.seedSitesFromUrls', many);
+  assert.ok(text.includes('http://a.example.com:81/4 …') && !text.includes('http://a.example.com:81/5'));
+  assert.equal(describeSeedSites('tasks.seedSitesFromUrls', undefined), '');
 });
 
 test('大网段提醒按 URL 解析后的主机名计数，与裸 IP 一致', () => {

@@ -17,7 +17,7 @@ import sys
 import types
 import unittest
 from unittest.mock import patch
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 import bson
 from bson import ObjectId
@@ -117,6 +117,7 @@ class ScopeFixture(unittest.TestCase):
         self.utils.normalize_ip_target = ip_env['normalize_ip_target']
         self.utils.parse_ip_interval = ip_env['parse_ip_interval']
         self.utils.not_in_black_ips = ip_env['not_in_black_ips']
+        self.utils.is_black_asset_site = lambda site: False
         constants = modules['app.modules'].__dict__
         load_nodes('app/modules/__init__.py', constants, ['TaskStatus', 'TaskTag', 'TaskType', 'SchedulerStatus', 'TaskSyncStatus', 'ScopeValidationError', 'CeleryAction', 'CeleryRoutingKey'])
         constants = {key: value for key, value in constants.items() if not key.startswith('__')}
@@ -124,8 +125,8 @@ class ScopeFixture(unittest.TestCase):
         # 统一挂到实例上供断言取用，确保 assertRaises 捕获的是同源类型。
         self.ScopeValidationError = constants['ScopeValidationError']
         task_env = modules['app.helpers.task'].__dict__
-        task_env.update(constants, utils=self.utils, bson=bson, re=re, string=string, unquote=unquote, parse_url=parse_url, logger=self.logger)
-        load_nodes('app/helpers/task.py', task_env, ['target2list', 'URL_TARGET_SCHEMES', 'url_target_to_host', 'URL_DEFAULT_PORTS', 'URL_UNRESERVED_CHARS', 'MAX_SEED_SITES', 'MAX_SEED_SITE_LENGTH', 'url_to_seed_site', 'collect_seed_sites', 'filter_seed_sites', 'bind_seed_sites', 'get_ip_domain_list', 'build_task_data', 'submit_task', 'submit_task_task', 'submit_risk_cruising', 'get_task_data', 'restart_task'])
+        task_env.update(constants, utils=self.utils, bson=bson, re=re, string=string, unquote=unquote, urlsplit=urlsplit, parse_url=parse_url, logger=self.logger)
+        load_nodes('app/helpers/task.py', task_env, ['target2list', 'URL_TARGET_SCHEMES', 'url_target_to_host', 'URL_DEFAULT_PORTS', 'URL_UNRESERVED_CHARS', 'MAX_SEED_SITES', 'MAX_SEED_SITE_LENGTH', 'MAX_SEED_SOURCE_LENGTH', 'url_to_seed_site', 'url_to_seed_source', 'collect_seed_sites', 'filter_seed_sites', 'is_black_seed_site', 'split_seed_sites', 'bind_seed_sites', 'get_ip_domain_list', 'build_task_data', 'submit_task', 'submit_task_task', 'submit_risk_cruising', 'get_task_data', 'restart_task'])
         scope_env = modules['app.helpers.scope'].__dict__
         scope_env.update(constants, bson=bson, utils=self.utils, ip_in_scope=ip_env['ip_in_scope'], is_in_scopes=domain_env['is_in_scopes'])
         load_nodes('app/helpers/scope.py', scope_env, [

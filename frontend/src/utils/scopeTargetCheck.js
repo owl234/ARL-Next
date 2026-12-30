@@ -15,6 +15,7 @@ const DOMAIN_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
 const URL_TARGET_SCHEMES = ['http', 'https'];
 const URL_DEFAULT_PORTS = { http: '80', https: '443' };
 const MAX_SEED_SITE_LENGTH = 200;
+const MAX_SEED_SOURCE_LENGTH = 2000;
 
 export const RISK_IMPORT_SITE_LIMIT = 200;
 
@@ -103,6 +104,8 @@ export function urlTargetToSeedSite(raw) {
   const path = pathname === '/' ? '' : pathname;
 
   if (!port && !path) return null;
+  const source = `${scheme}://${hostPort}${rest.slice(authority.length).split('#', 1)[0]}`;
+  if (source.length > MAX_SEED_SOURCE_LENGTH) return null;
   const site = `${scheme}://${host}${port}${path}`;
   return site.length <= MAX_SEED_SITE_LENGTH ? site : null;
 }

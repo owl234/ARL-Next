@@ -7,6 +7,7 @@ import { computed, reactive, ref } from 'vue';
 import { parse, compileScript } from 'vue/compiler-sfc';
 
 import { i18n } from '../src/i18n/index.js';
+import { describeSeedSites } from '../src/utils/targetParse.js';
 import pagesZh from '../src/i18n/pages.zh-CN.js';
 import pagesEn from '../src/i18n/pages.en-US.js';
 import pagesRu from '../src/i18n/pages.ru-RU.js';
@@ -113,7 +114,7 @@ test('TaskList.getDetailedOptions: 端口字典文件名展示可读标签而非
     }
   }
   assert.ok(binding, 'getDetailedOptions binding not found');
-  const ctx = vm.createContext({ taskText: t, pluginList: [], computed, reactive, ref });
+  const ctx = vm.createContext({ taskText: t, pluginList: [], computed, reactive, ref, describeSeedSites });
   const getDetailedOptions = vm.runInContext(`(${binding})`, ctx);
 
   i18n.global.locale.value = 'zh-CN';
