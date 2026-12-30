@@ -151,7 +151,7 @@ class PolicyScopeBindingTests(unittest.TestCase):
         load_nodes('app/helpers/task.py', task_env, [
             'target2list', 'URL_TARGET_SCHEMES', 'url_target_to_host', 'URL_DEFAULT_PORTS', 'URL_UNRESERVED_CHARS',
             'MAX_SEED_SITES', 'MAX_SEED_SITE_LENGTH', 'MAX_SEED_SOURCE_LENGTH', 'url_to_seed_site', 'url_to_seed_source',
-            'collect_seed_sites', 'filter_seed_sites', 'is_black_seed_site', 'split_seed_sites', 'bind_seed_sites',
+            'collect_seed_sites', 'seed_display_site', 'hide_seed_query', 'hide_target_query', 'filter_seed_sites', 'is_black_seed_site', 'split_seed_sites', 'bind_seed_sites',
             'get_ip_domain_list', 'build_task_data',
             'submit_task', 'submit_task_task', 'submit_risk_cruising', 'get_task_data', 'restart_task'
         ])
@@ -227,6 +227,7 @@ class PolicyScopeBindingTests(unittest.TestCase):
             check_risk_cruising_targets_in_scope=scope_env['check_risk_cruising_targets_in_scope'],
             validate_risk_cruising_targets_format_and_security=scope_env['validate_risk_cruising_targets_format_and_security'],
             target2list=task_env['target2list'],
+            hide_seed_query=task_env['hide_seed_query'],
             submit_task_task=task_env['submit_task_task'],
             submit_risk_cruising=task_env['submit_risk_cruising'],
             **constants,

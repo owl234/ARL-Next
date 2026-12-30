@@ -2,6 +2,7 @@ from bson import ObjectId, json_util
 from app import utils
 from app.config import Config
 from app.helpers.asset_site import build_show_filed_map
+from app.helpers.task import hide_seed_query
 import json
 
 logger = utils.get_logger()
@@ -65,6 +66,7 @@ class BaseAssetWebHook(object):
         item = utils.conn_db('task').find_one(query, show_map)
         if item:
             item.pop("_id")
+            item = hide_seed_query(item)
         return item
 
 

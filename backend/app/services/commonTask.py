@@ -137,8 +137,8 @@ class CommonTask(object):
             return
 
         allowed, blocked = split_seed_sites(options["seed_sites"], hosts, options.get("exclude_ports"))
-        for source in blocked:
-            logger.info("skip seed site {}".format(source))
+        for site in dict.fromkeys(url_to_seed_site(source) for source in blocked):
+            logger.info("skip seed site {}".format(site))
 
         host_allowed = {}
         targets = []

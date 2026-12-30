@@ -45,6 +45,9 @@ class ARLTaskScheduleResult(ARLResource):
         """
         args = self.parser.parse_args()
         data = self.build_data(args=args, collection='task_schedule')
+        for item in data["items"]:
+            if item.get("task_tag") == TaskTag.TASK:
+                item["target"] = task.hide_target_query(item.get("target"))
 
         return data
 
@@ -143,6 +146,8 @@ class ARLTaskScheduleResult(ARLResource):
         utils.conn_db('task_schedule').insert_one(data)
 
         data["_id"] = str(data["_id"])
+        if task_tag == TaskTag.TASK:
+            data["target"] = task.hide_target_query(target)
 
         return utils.build_ret(ErrorMsg.Success, data)
 

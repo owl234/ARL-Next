@@ -142,20 +142,48 @@ def url_to_seed_source(item):
 
 def collect_seed_sites(target):
     """
-    从原始目标文本提取站点种子，返回 url_to_seed_source 的写法。探测地址相同的只保留第一条。
+    从原始目标文本提取站点种子，返回 url_to_seed_source 的写法，按输入顺序去掉重复的。
 
+    探测地址相同、查询参数等写法不同的都保留，由 split_seed_sites 一起核对。
     路径区分大小写，因此按 target2list 的分隔规则切分，但不转小写。
     超过 MAX_SEED_SITES 条时报错，不做截断，避免用户误以为全部地址都会探测。
     """
-    seed_sites = {}
-    for item in re.split(r",|\s", target or ""):
-        source = url_to_seed_source(item)
-        if source:
-            seed_sites.setdefault(url_to_seed_site(source), source)
-
+    seed_sites = dict.fromkeys(url_to_seed_source(item) for item in re.split(r",|\s", target or ""))
+    seed_sites.pop("", None)
     if len(seed_sites) > MAX_SEED_SITES:
         raise Exception("带端口或路径的 URL 共 {} 条，超过单次上限 {} 条，请分批提交".format(len(seed_sites), MAX_SEED_SITES))
-    return list(seed_sites.values())
+    return list(seed_sites)
+
+
+def seed_display_site(source):
+    """返回站点种子显示给用户的写法，即探测地址，不带查询参数。策略里写入的无效内容只去掉查询参数和片段。"""
+    try:
+        site = url_to_seed_site(source)
+    except Exception:
+        site = ""
+    return site or re.split(r"[?#]", str(source), maxsplit=1)[0]
+
+
+def hide_seed_query(task_data):
+    """
+    返回用于接口和 Webhook 的任务数据，站点种子只显示探测地址。
+
+    查询参数里可能有令牌，只留在数据库和队列消息里供核对站点黑名单。原来的 task_data 不改动，没有种子时原样返回。
+    """
+    options = task_data.get("options")
+    if not isinstance(options, dict):
+        return task_data
+
+    shown = {name: list(dict.fromkeys(seed_display_site(source) for source in options[name]))
+             for name in ("seed_sites", "blocked_seed_sites") if isinstance(options.get(name), list)}
+    return {**task_data, "options": {**options, **shown}} if shown else task_data
+
+
+def hide_target_query(target):
+    """返回用于接口和日志的计划任务目标，其中的站点种子只显示探测地址。"""
+    if not isinstance(target, str) or "://" not in target:
+        return target
+    return " ".join(dict.fromkeys(seed_display_site(item) if "://" in item else item for item in target.split()))
 
 
 def filter_seed_sites(seed_sites, hosts):
@@ -168,13 +196,13 @@ def filter_seed_sites(seed_sites, hosts):
         return []
 
     result = []
-    for item in seed_sites[:MAX_SEED_SITES]:
+    for item in seed_sites:
         try:
             source = url_to_seed_source(item) if url_target_to_host(item) in hosts else ""
             if source:
                 result.append(source)
         except Exception:
-            logger.warning("skip invalid seed site {}".format(item))
+            logger.warning("skip invalid seed site {}".format(seed_display_site(item)))
     return result
 
 
@@ -183,14 +211,18 @@ def is_black_seed_site(source):
     核对站点种子是否命中站点黑名单，有一种写法命中就算命中。
 
     添加站点入口会把地址转成小写并去掉末尾的斜杠再核对，这里按同样的写法核对，保证那个入口会拦的地址种子也会拦；
-    用户输入的原写法和实际探测的归一化地址也一并核对。核对出错时按命中处理。
+    用户输入的原写法和实际探测的归一化地址也一并核对。核对出错时按命中处理；站点黑名单不核对含空白字符的地址，
+    这样的种子只可能由策略写入，同样按命中处理。
     """
+    if re.search(r"\s", source):
+        return True
+
     lower = source.lower()
     try:
         return any(utils.is_black_asset_site(site)
                    for site in {source, lower, lower.strip("/"), url_to_seed_site(source)})
     except Exception as e:
-        logger.warning("check seed site {} error: {}".format(source, e))
+        logger.warning("check seed site {} error: {}".format(seed_display_site(source), e))
         return True
 
 
@@ -199,18 +231,24 @@ def split_seed_sites(seed_sites, hosts, exclude_ports=None):
     核对站点种子，返回 (可以探测的, 不能探测的)，主机不属于 hosts 的直接丢弃。
 
     端口在策略的排除端口中，或者命中站点黑名单的不能探测。排除端口与是否开启端口扫描无关。
+    探测地址相同的几条种子一起核对，有一条命中就都不能探测，结果与先后顺序无关。探测地址最多取 MAX_SEED_SITES 个。
     """
     intervals = []
     if exclude_ports:
         from app.services.portScan import _parse_port_intervals
         intervals = _parse_port_intervals(exclude_ports)
 
-    allowed, blocked = [], []
+    sources_by_site = {}
     for source in filter_seed_sites(seed_sites, hosts):
-        parsed = urlsplit(url_to_seed_site(source))
+        sources_by_site.setdefault(url_to_seed_site(source), []).append(source)
+
+    allowed, blocked = [], []
+    for site in list(sources_by_site)[:MAX_SEED_SITES]:
+        parsed = urlsplit(site)
         port = parsed.port or int(URL_DEFAULT_PORTS[parsed.scheme])
-        is_blocked = any(start <= port <= end for start, end in intervals) or is_black_seed_site(source)
-        (blocked if is_blocked else allowed).append(source)
+        sources = sources_by_site[site]
+        is_blocked = any(start <= port <= end for start, end in intervals) or any(map(is_black_seed_site, sources))
+        (blocked if is_blocked else allowed).extend(sources)
     return allowed, blocked
 
 

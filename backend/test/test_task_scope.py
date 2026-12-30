@@ -126,7 +126,7 @@ class ScopeFixture(unittest.TestCase):
         self.ScopeValidationError = constants['ScopeValidationError']
         task_env = modules['app.helpers.task'].__dict__
         task_env.update(constants, utils=self.utils, bson=bson, re=re, string=string, unquote=unquote, urlsplit=urlsplit, parse_url=parse_url, logger=self.logger)
-        load_nodes('app/helpers/task.py', task_env, ['target2list', 'URL_TARGET_SCHEMES', 'url_target_to_host', 'URL_DEFAULT_PORTS', 'URL_UNRESERVED_CHARS', 'MAX_SEED_SITES', 'MAX_SEED_SITE_LENGTH', 'MAX_SEED_SOURCE_LENGTH', 'url_to_seed_site', 'url_to_seed_source', 'collect_seed_sites', 'filter_seed_sites', 'is_black_seed_site', 'split_seed_sites', 'bind_seed_sites', 'get_ip_domain_list', 'build_task_data', 'submit_task', 'submit_task_task', 'submit_risk_cruising', 'get_task_data', 'restart_task'])
+        load_nodes('app/helpers/task.py', task_env, ['target2list', 'URL_TARGET_SCHEMES', 'url_target_to_host', 'URL_DEFAULT_PORTS', 'URL_UNRESERVED_CHARS', 'MAX_SEED_SITES', 'MAX_SEED_SITE_LENGTH', 'MAX_SEED_SOURCE_LENGTH', 'url_to_seed_site', 'url_to_seed_source', 'collect_seed_sites', 'seed_display_site', 'hide_seed_query', 'hide_target_query', 'filter_seed_sites', 'is_black_seed_site', 'split_seed_sites', 'bind_seed_sites', 'get_ip_domain_list', 'build_task_data', 'submit_task', 'submit_task_task', 'submit_risk_cruising', 'get_task_data', 'restart_task'])
         scope_env = modules['app.helpers.scope'].__dict__
         scope_env.update(constants, bson=bson, utils=self.utils, ip_in_scope=ip_env['ip_in_scope'], is_in_scopes=domain_env['is_in_scopes'])
         load_nodes('app/helpers/scope.py', scope_env, [
@@ -451,7 +451,8 @@ class HTTPTests(ScopeFixture):
         errors.Success = {'code': 200}
         env.update(ns=Namespace('task'), auth=auth_env['auth'], utils=self.utils, ObjectId=ObjectId,
                    conn=self.db.__getitem__, celerytask=types.SimpleNamespace(arl_task=self.queue), logger=self.logger,
-                   ErrorMsg=errors, submit_task_task=self.submit, **self.constants)
+                   ErrorMsg=errors, submit_task_task=self.submit,
+                   hide_seed_query=sys.modules['app.helpers.task'].hide_seed_query, **self.constants)
         load_nodes('app/services/portScan.py', env, ['VALID_HOST_DISCOVERY_MODES', 'normalize_host_discovery_mode'])
         load_nodes('app/helpers/policy.py', env, ['normalize_site_capture'])
         load_nodes('app/routes/task.py', env, ['add_task_fields', 'sync_task_fields'])

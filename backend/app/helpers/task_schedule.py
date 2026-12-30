@@ -12,6 +12,8 @@ logger = utils.get_logger()
 
 # 计划任务调度
 def task_scheduler():
+    from .task import hide_target_query
+
     items = list(utils.conn_db('task_schedule').find())
     for item in items:
         try:
@@ -24,17 +26,18 @@ def task_scheduler():
                 logger.warning("非资产发现任务或风险巡航任务, {} {}", item["task_tag"], str(item["_id"]))
                 continue
 
+            shown_target = hide_target_query(item["target"]) if task_tag == TaskTag.TASK else item["target"]
             if item["schedule_type"] == "recurrent_scan":
                 entry = CronTab(item["cron"])
                 next_sec = entry.next(default_utc=False)
                 if next_sec < 60 and abs(time.time() - item.get("last_run_time", 0)) > 60*3:
-                    logger.info("run_recurrent_scan {} {}".format(item["target"], str(item["_id"])))
+                    logger.info("run_recurrent_scan {} {}".format(shown_target, str(item["_id"])))
                     run_recurrent_scan(item)
 
             elif item["schedule_type"] == "future_scan":
                 start_time = item["start_time"]
                 if 0 < start_time <= time.time():
-                    logger.info("run_future_scan {} {}".format(item["target"], str(item["_id"])))
+                    logger.info("run_future_scan {} {}".format(shown_target, str(item["_id"])))
                     run_future_scan(item)
 
         except Exception as e:

@@ -9,7 +9,7 @@ from app.modules import TaskStatus, ErrorMsg, TaskSyncStatus, CeleryAction, Task
 from app.helpers import get_options_by_policy_id, normalize_site_capture, normalize_nuclei_config, submit_task_task,\
     submit_risk_cruising, get_scope_by_scope_id, check_target_in_scope, check_risk_cruising_targets_in_scope,\
     validate_risk_cruising_targets_format_and_security, target2list
-from app.helpers.task import get_task_data, restart_task
+from app.helpers.task import get_task_data, hide_seed_query, restart_task
 from app.services.portScan import normalize_host_discovery_mode
 from app.utils.task_statistics import get_task_statistics, attach_task_statistics, flush_task_statistic_safely
 
@@ -253,6 +253,7 @@ class ARLTask(ARLResource): # 继承我们在阶段一拆解过的“大基类�
         # 2. 一键查库：调用基类强大的 build_data 方法，
         # 自动完成“翻译Mongo语句、分页、查 task 表、包装”一条龙服务！
         data = self.build_data(args=args, collection='task')
+        data["items"] = [hide_seed_query(item) for item in data.get("items", [])]
 
         # 3. 自愈补全：如果任务缺失统计数据（例如异常退出的任务），则实时计算并自动写回数据库
         from bson import ObjectId
@@ -334,7 +335,7 @@ class ARLTask(ARLResource): # 继承我们在阶段一拆解过的“大基类�
         ret = {
             "code": 200,
             "message": "success",
-            "items": task_data_list
+            "items": [hide_seed_query(item) for item in task_data_list]
         }
 
         # 把新建成功的任务信息返回给前端
@@ -831,7 +832,7 @@ class TaskByPolicy(ARLResource):
             logger.exception(e)
             return utils.build_ret(ErrorMsg.Error, {"error": str(e)})
 
-        return utils.build_ret(ErrorMsg.Success, {"items": task_data_list})
+        return utils.build_ret(ErrorMsg.Success, {"items": [hide_seed_query(item) for item in task_data_list]})
 
 
 # ==========================================

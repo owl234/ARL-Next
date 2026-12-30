@@ -371,7 +371,7 @@ TOOL_CREATE_SCAN_TASK = {
             "force": {
                 "type": "boolean",
                 "default": False,
-                "description": "可选。是否跳过 10 分钟同目标活跃/近期任务幂等去重（默认 false）；去重按主机判断，返回 skipped_seed_sites 时，其中的地址没有探测，传 true 可单独扫描"
+                "description": "可选。是否跳过 10 分钟同目标活跃/近期任务幂等去重（默认 false）；去重按主机判断，返回 skipped_seed_sites 时，其中的地址没有探测，传 true 会为它们新建任务，端口被策略排除或命中站点黑名单的仍不探测"
             }
         },
         "required": ["name", "target"]

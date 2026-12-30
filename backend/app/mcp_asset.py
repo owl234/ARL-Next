@@ -34,7 +34,8 @@ _PROFILE_CACHE: dict[tuple, tuple[float, dict]] = {}
 _PROFILE_CACHE_MAX_SIZE = 256
 MCP_DISPATCH_DEDUP_WINDOW_SECONDS = 600
 MCP_SKIPPED_SEED_SITES_HINT = (
-    " The addresses in skipped_seed_sites were not probed; pass force=true to scan them separately."
+    " The addresses in skipped_seed_sites were not probed by this call; pass force=true to submit them in a new task."
+    " Addresses on a port excluded by the policy or in the site blacklist will still not be probed."
 )
 MCP_MAX_PAGE = 10_000
 MCP_MAX_SKIP = 1_000_000
@@ -1346,7 +1347,7 @@ TOOL_CREATE_SCAN_TASK = {
             "force": {
                 "type": "boolean",
                 "default": False,
-                "description": "可选。是否跳过 10 分钟同目标活跃/近期任务幂等去重（默认 false）；去重按主机判断，返回 skipped_seed_sites 时，其中的地址没有探测，传 true 可单独扫描"
+                "description": "可选。是否跳过 10 分钟同目标活跃/近期任务幂等去重（默认 false）；去重按主机判断，返回 skipped_seed_sites 时，其中的地址没有探测，传 true 会为它们新建任务，端口被策略排除或命中站点黑名单的仍不探测"
             }
         },
         "required": ["name", "target"]
@@ -3279,7 +3280,7 @@ def create_mcp_scan_task(
                     existing_seeds = filter_seed_sites((dup_doc.get("options") or {}).get("seed_sites"), raw_pieces)
                     existing_sites = {url_to_seed_site(source) for source in existing_seeds}
                     skipped_seed_sites.extend(
-                        site for site in map(url_to_seed_site, piece_seeds) if site not in existing_sites
+                        site for site in dict.fromkeys(map(url_to_seed_site, piece_seeds)) if site not in existing_sites
                     )
                 else:
                     fresh_pieces.extend(raw_pieces)
@@ -3328,10 +3329,10 @@ def create_mcp_scan_task(
     if skipped_seed_sites:
         payload["skipped_seed_sites"] = skipped_seed_sites
         payload["message"] += "." + MCP_SKIPPED_SEED_SITES_HINT
-    blocked_seed_sites = [url_to_seed_site(source) for task in tasks
-                          for source in task["options"].get("blocked_seed_sites", [])]
+    blocked_seed_sites = dict.fromkeys(url_to_seed_site(source) for task in tasks
+                                       for source in task["options"].get("blocked_seed_sites", []))
     if blocked_seed_sites:
-        payload["blocked_seed_sites"] = blocked_seed_sites
+        payload["blocked_seed_sites"] = list(blocked_seed_sites)
     return payload, False
 
 

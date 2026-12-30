@@ -5,6 +5,7 @@
 """
 import copy
 import importlib.util
+import itertools
 import random
 import re
 import sys
@@ -15,6 +16,7 @@ from unittest.mock import MagicMock, patch
 from urllib.parse import urlsplit
 
 from bson import ObjectId
+from flask import Flask
 import mongomock
 import pytest
 import requests
@@ -152,11 +154,11 @@ class SeedConversionTests(SeedFixture):
         self.assertEqual(len(self.to_source(base + 'x' * (limit - len(base)))), limit)
         self.assertEqual(self.to_source(base + 'x' * (limit - len(base) + 1)), '')
 
-    def test_collect_deduplicates_after_normalization_and_keeps_order(self):
+    def test_collect_keeps_order_and_only_drops_repeated_addresses(self):
         target = ('https://www.example.com:8443/b?x=1, https://www.example.com:8443/a\nHTTPS://WWW.example.com:8443/b#top\t'
-                  'https://www.example.com:8443/B www.example.com')
+                  'https://www.example.com:8443/B www.example.com https://u:p@www.example.com:8443/b?x=1#top')
         self.assertEqual(self.collect(target), ['https://www.example.com:8443/b?x=1', 'https://www.example.com:8443/a',
-                                                'https://www.example.com:8443/B'])
+                                                'https://www.example.com:8443/b', 'https://www.example.com:8443/B'])
         self.assertEqual(self.collect(''), [])
         self.assertEqual(self.collect(None), [])
 
@@ -169,6 +171,31 @@ class SeedConversionTests(SeedFixture):
         self.assertIn('共 {} 条'.format(limit + 1), str(ctx.exception))
         self.assertEqual(self.db.task.count_documents({}), 0)
         self.assertEqual(self.queue.calls, [])
+        with self.assertRaises(Exception):
+            self.collect('\n'.join('http://www.example.com/a?id={}'.format(i) for i in range(limit + 1)))
+
+    def test_display_address_has_no_query(self):
+        show = self.env['seed_display_site']
+        for source, expected in (
+            ('https://www.example.com:8443/a/../B%2f?Token=1', 'https://www.example.com:8443/B%2F'),
+            ('http://www.example.com/?token=1', 'http://www.example.com/'),
+            ('http://www.example.com/{}?token=1'.format('a' * 300), 'http://www.example.com/' + 'a' * 300),
+            ('ftp://www.example.com/x#token', 'ftp://www.example.com/x'),
+            (None, 'None'), ({'a': 1}, "{'a': 1}"),
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(show(source), expected)
+
+    def test_display_data_does_not_change_the_original(self):
+        hide = self.env['hide_seed_query']
+        for task in ({}, {'options': None}, {'options': {'port_scan': True}}, {'options': {'seed_sites': 'x'}}):
+            self.assertIs(hide(task), task)
+        task = {'name': 'fixture', 'options': {'n': 1, 'seed_sites': [A_SEED + '?a=1', A_SEED + '?b=1', B_SEED],
+                                               'blocked_seed_sites': [IP_SEED + '?a=1']}}
+        before = copy.deepcopy(task)
+        self.assertEqual(hide(task), {'name': 'fixture', 'options': {'n': 1, 'seed_sites': [A_SEED, B_SEED],
+                                                                     'blocked_seed_sites': [IP_SEED]}})
+        self.assertEqual(task, before)
 
 
 class SeedSubmissionTests(SeedFixture):
@@ -290,7 +317,7 @@ class SeedScheduleTests(SeedFixture):
             'schedule_type': 'future_scan', 'target': target, 'name': 'fixture', 'cron': '',
             'start_date': '2100-01-01 00:00:00', 'policy_id': str(policy_id), 'task_tag': 'task'}
         result = self.route.post()
-        return result, self.db.task_schedule.find_one()
+        return result, self.db.task_schedule.find_one({}, sort=[('_id', -1)])
 
     def test_schedule_keeps_seed_and_every_run_parses_target_again(self):
         result, item = self.add_schedule('{}?q=1\nwww.example.com\n{}'.format(A_SEED, IP_SEED))
@@ -307,6 +334,31 @@ class SeedScheduleTests(SeedFixture):
     def test_schedule_without_seed_stores_same_target_as_before(self):
         _, item = self.add_schedule('https://www.example.com/\nb.example.com 192.0.2.1')
         self.assertEqual(item['target'], '192.0.2.1 b.example.com www.example.com')
+
+    def test_schedule_responses_and_logs_have_no_query(self):
+        shown = '192.0.2.1 www.example.com {} {}'.format(A_SEED, IP_SEED)
+        result, item = self.add_schedule('{0}?token=1 {0}?token=2 {1}'.format(A_SEED, IP_SEED))
+        self.assertEqual(result['data']['target'], shown)
+        self.assertEqual(item['target'], '192.0.2.1 www.example.com {0}?token=1 {0}?token=2 {1}'.format(A_SEED, IP_SEED))
+
+        risk = {'task_tag': 'risk_cruising', 'target': 'http://www.example.com/a?id=1'}
+        self.route.parser = MagicMock()
+        self.route.build_data = lambda args, collection: {'items': [dict(item), dict(risk), {'task_tag': 'task'}]}
+        self.assertEqual([row.get('target') for row in self.route.get()['items']], [shown, risk['target'], None])
+
+        env = {'utils': self.utils, 'logger': MagicMock(), 'time': time, 'TaskTag': self.constants['TaskTag'],
+               'TaskScheduleStatus': types.SimpleNamespace(SCHEDULED='scheduled'), 'run_future_scan': MagicMock(),
+               'run_recurrent_scan': MagicMock(), 'CronTab': lambda cron: types.SimpleNamespace(next=lambda default_utc: 1),
+               '__package__': 'app.helpers'}
+        load_nodes('app/helpers/task_schedule.py', env, ['task_scheduler'])
+        self.db.task_schedule.update_one({'_id': item['_id']}, {'$set': {'start_time': 1}})
+        self.db.task_schedule.insert_one({**item, '_id': ObjectId(), 'schedule_type': 'recurrent_scan', 'cron': '* * * * *'})
+        self.db.task_schedule.insert_one({**item, **risk, '_id': ObjectId(), 'start_time': 1})
+        env['task_scheduler']()
+        env['logger'].exception.assert_not_called()
+        logged = [call_args.args[0].rsplit(' ', 1)[0] for call_args in env['logger'].info.call_args_list]
+        self.assertEqual(logged, ['run_future_scan ' + shown, 'run_recurrent_scan ' + shown, 'run_future_scan ' + risk['target']])
+        self.assertEqual(env['run_future_scan'].call_args_list[0].args[0]['target'], item['target'])
 
     def test_schedule_rejects_blacklisted_url(self):
         result, item = self.add_schedule(A_SEED + '\nhttp://198.51.100.7:8080/x')
@@ -356,7 +408,8 @@ def test_mcp_dedup_ignores_path_and_reports_unprobed_seed(mcp):
         result, error = mcp_create(mcp, target)
         assert not error and result['status'] == 'duplicate' and result['task_id'] == first['task_id']
         assert result['skipped_seed_sites'] == ['http://www.example.com:8080/2']
-        assert 'force=true' in result['message'].partition('skipped_seed_sites')[2]
+        hint = result['message'].partition('skipped_seed_sites')[2]
+        assert 'force=true' in hint and 'will still not be probed' in hint
 
     for target in ('http://www.example.com:8080/1?x=1', 'www.example.com'):
         result, _ = mcp_create(mcp, target)
@@ -387,11 +440,18 @@ def test_mcp_reports_seed_blocked_by_site_blacklist_or_excluded_port(mcp):
     port_module = module('app.services.portScan')
     port_module._parse_port_intervals = port_env['_parse_port_intervals']
     with patch.dict(sys.modules, {'app.services.portScan': port_module}):
-        result, error = mcp_create(mcp, '\n'.join([A_SEED + '?q=1', 'http://www.example.com:9000/x', B_SEED]))
-    assert not error and len(result['task_ids']) == 2
-    assert result['blocked_seed_sites'] == [A_SEED, 'http://www.example.com:9000/x']
-    seeds = {doc['target']: doc['options'].get('seed_sites') for doc in mcp.db.task.find()}
-    assert seeds == {'www.example.com': None, 'api.example.com': [B_SEED]}
+        target = '\n'.join([A_SEED + '?q=1', A_SEED + '?q=2', 'http://www.example.com:9000/x', B_SEED])
+        result, error = mcp_create(mcp, target)
+        assert not error and len(result['task_ids']) == 2
+        assert result['blocked_seed_sites'] == [A_SEED, 'http://www.example.com:9000/x']
+        seeds = {doc['target']: doc['options'].get('seed_sites') for doc in mcp.db.task.find()}
+        assert seeds == {'www.example.com': None, 'api.example.com': [B_SEED]}
+
+        again, _ = mcp_create(mcp, target)
+        assert again['status'] == 'duplicate'
+        assert again['skipped_seed_sites'] == [A_SEED, 'http://www.example.com:9000/x']
+        forced, _ = call(mcp, 'create_scan_task', {'name': 'fixture', 'target': target, 'force': True})
+        assert forced['blocked_seed_sites'] == [A_SEED, 'http://www.example.com:9000/x']
 
 
 class SeedSiteBlacklistTests(SeedFixture):
@@ -468,6 +528,58 @@ class SeedSiteBlacklistTests(SeedFixture):
                 options = self.submit('http://www.example.com:8080' + path, 'fixture', {})[0]['options']
                 self.assertNotIn('seed_sites', options)
                 self.assertEqual(self.execute({'seed_sites': options['blocked_seed_sites']}), [])
+
+    def test_addresses_sharing_a_probe_address_are_checked_together_in_any_order(self):
+        rule, other = 'www.example.com/a?id=1', 'http://www.example.com:8080/b'
+        urls = ['http://www.example.com:8080/a?x=2', 'http://www.example.com:8080/a?id=1', 'http://www.example.com:8080/%61']
+        for order in itertools.permutations(urls):
+            with self.subTest(order=order):
+                target = '\n'.join(order + (other,))
+                self.site_rules = []
+                self.db.task.delete_many({})
+                task = self.submit(target, 'fixture', {})[0]
+                self.assertEqual(task['options'], {'seed_sites': list(order) + [other]})
+                self.assertEqual(self.execute(task['options']), ['http://www.example.com:8080/a', other])
+
+                self.site_rules = [rule]
+                schedule_target = ' '.join(['www.example.com'] + self.collect(target))
+                self.assertEqual(self.execute(task['options']), [other])
+                for checked in (self.submit(target, 'fixture', {})[0], self.submit(schedule_target, 'fixture', {})[0],
+                                self.restart(task['task_id'])):
+                    self.assertEqual(self.stored(checked)['options'], {'seed_sites': [other], 'blocked_seed_sites': list(order)})
+
+    def test_seed_beyond_the_limit_still_blocks_its_probe_address(self):
+        limit = self.env['MAX_SEED_SITES']
+        self.site_rules = ['www.example.com/0?id=1']
+        sources = ['http://www.example.com:8080/{}'.format(i) for i in range(limit + 5)] + ['http://www.example.com:8080/0?id=1']
+        self.assertEqual(self.execute({'seed_sites': sources}), sources[1:limit])
+
+    def test_address_with_whitespace_is_blocked(self):
+        self.site_rules = ['www.example.com/后台']
+        task = self.submit('www.example.com', 'fixture', {})[0]
+        for suffix in ('?a b', '?a\tb', '?a\u3000b', ' ', '/x y'):
+            for path in ('/后台', '/ok'):
+                source = 'http://www.example.com:8080' + path + suffix
+                with self.subTest(source=source):
+                    self.assertEqual(self.execute({'seed_sites': [source, A_SEED]}), [A_SEED])
+                    self.db.task.update_one({'_id': ObjectId(task['task_id'])}, {'$set': {'options.seed_sites': [source, A_SEED]}})
+                    options = self.stored(self.restart(task['task_id']))['options']
+                    self.assertEqual(options, {'seed_sites': [A_SEED], 'blocked_seed_sites': [source]})
+
+    def test_logs_have_no_query(self):
+        self.site_rules = ['www.example.com/b']
+        logger = self.common_cls.merge_seed_sites.__globals__['logger']
+        source = 'http://www.example.com:8080/{}?token=1'
+        with patch.object(logger, 'info') as info, patch.object(logger, 'warning') as warning:
+            self.utils.get_ip = lambda host: ['192.0.2.10'] if host == 'www.example.com' else []
+            self.execute({'seed_sites': [source.format('a'), source.format('b'), 'ftp://www.example.com/x?token=1']})
+            self.utils.is_black_asset_site = MagicMock(side_effect=ValueError('fixture'))
+            self.execute({'seed_sites': [source.format('a')]})
+        logged = [call_args.args[0] for call_args in info.call_args_list + warning.call_args_list]
+        self.assertNotIn('token', ' '.join(logged))
+        for message in ('skip seed site http://www.example.com:8080/b', 'skip invalid seed site ftp://www.example.com/x',
+                        'check seed site http://www.example.com:8080/a error: fixture'):
+            self.assertIn(message, logged)
 
     def test_random_addresses_blocked_by_add_site_are_also_blocked_as_seed(self):
         rng = random.Random(98)
@@ -696,12 +808,76 @@ class SeedTaskWiringTests(RealTaskFixture):
         self.probe.assert_called_once_with([A_SEED])
 
 
+class SeedResponseTests(RealTaskFixture):
+    """接口返回和 Webhook 只显示探测地址，数据库和队列消息保留输入时的写法。"""
+
+    SOURCES = ['http://example.com:8080/a?token=1', 'http://example.com:8080/a?token=2']
+    BLOCKED = ['http://example.com:9000/b?token=1']
+    SHOWN = {'seed_sites': ['http://example.com:8080/a'], 'blocked_seed_sites': ['http://example.com:9000/b']}
+
+    def setUp(self):
+        super().setUp()
+        import app.celerytask
+        import app.routes
+        import app.routes.task
+        from app import utils
+        from app.config import Config
+        self.start(patch.object(Config, 'AUTH', False))
+        self.routes = app.routes.task
+        self.db = mongomock.MongoClient().arl
+        self.start(patch.object(utils, 'conn_db', self.db.__getitem__))
+        self.start(patch.object(app.routes, 'conn', self.db.__getitem__))
+        self.queue = self.start(patch.object(app.celerytask.arl_task, 'apply_async', return_value='fixture-celery-id'))
+        self.policy_id = str(self.db.policy.insert_one({'name': 'fixture', 'policy': {
+            'ip_config': {'exclude_ports': '9000'}, 'domain_config': {}, 'site_config': {}}}).inserted_id)
+
+    def dispatch(self):
+        resource = self.routes.TaskByPolicy()
+        with patch.object(resource, 'parse_args', return_value={
+                'name': 'fixture', 'policy_id': self.policy_id, 'target': '\n'.join(self.SOURCES + self.BLOCKED),
+                'task_tag': 'task', 'result_set_id': None}):
+            return resource.post()
+
+    def assertShown(self, item):
+        self.assertEqual({name: item['options'][name] for name in self.SHOWN}, self.SHOWN)
+        self.assertNotIn('token', str(item))
+
+    def test_policy_dispatch_and_task_list(self):
+        self.assertShown(self.dispatch()['data']['items'][0])
+        stored = self.db.task.find_one()['options']
+        queued = self.queue.call_args.kwargs['kwargs']['options']['data']['options']
+        for options in (stored, queued):
+            self.assertEqual((options['seed_sites'], options['blocked_seed_sites']), (self.SOURCES, self.BLOCKED))
+
+        with Flask(__name__).test_request_context('/'):
+            data = self.routes.ARLTask().get()
+        self.assertEqual(data['total'], 1)
+        self.assertShown(data['items'][0])
+        self.assertEqual(self.db.task.find_one()['options'], stored)
+
+    def test_new_task(self):
+        resource = self.routes.ARLTask()
+        with patch.object(resource, 'parse_args', return_value={
+                'name': 'fixture', 'target': '\n'.join(self.SOURCES + self.BLOCKED), 'exclude_ports': '9000'}):
+            result = resource.post()
+        self.assertEqual(result['code'], 200)
+        self.assertShown(result['items'][0])
+        self.assertEqual(self.db.task.find_one()['options']['seed_sites'], self.SOURCES)
+
+    def test_webhook(self):
+        from app.services.webhook import NucleiVulnWebHook
+        self.dispatch()
+        hook = NucleiVulnWebHook(str(self.db.task.find_one()['_id']), '', '', '')
+        self.assertShown(hook.build_data()['task_data'])
+
+
 class SeedScopeTaskTests(RealTaskFixture):
     """资产组监控、一次性扫描、资产组任务重启和 FOFA 会把策略里的 seed_sites 原样带进任务参数，执行时必须过滤。"""
 
     FORGED = ['http://203.0.113.9:8080/x', 'http://sub.example.com:8080/x', 'http://198.51.100.7:8080/x',
               'http://example.com:9000/x', 'http://192.0.2.1:9000/x',
               'http://example.com:8080/后台', 'http://192.0.2.1:8080/后台',
+              'http://example.com:8080/后台/x?a b', 'http://192.0.2.1:8080/后台/x?a b',
               'http://example.com:8080/ok?q=1', 'http://192.0.2.1:8080/ok?q=1']
     DOMAIN_OK = ['http://example.com:8080/ok']
     IP_OK = ['http://192.0.2.1:8080/ok']
