@@ -122,6 +122,53 @@ class CommonTask(object):
             return False
         return any(p in phase_errors for p in critical_phases)
 
+    def merge_seed_sites(self, hosts):
+        """
+        把目标 URL 留下的站点种子（任务参数 seed_sites）并入 site_list，没有种子时直接返回。
+
+        所有入口下发的任务都经过这一步：种子的主机必须是本任务的目标主机，IP 黑名单、禁止域名和系统黑名单
+        按当前策略重新核对，域名解析出的 IP 有一个在黑名单中就不探测。开启端口扫描时，排除端口对种子同样生效。
+        站点黑名单和存活判断由 check_http 完成，与端口扫描发现的站点一致。
+        """
+        from app.helpers.task import filter_seed_sites
+        from app.services.portScan import _parse_port_intervals
+
+        options = getattr(self, "options", None) or {}
+        if not options.get("seed_sites"):
+            return
+
+        exclude_ports = _parse_port_intervals(options.get("exclude_ports")) if options.get("port_scan") else []
+        host_allowed = {}
+        targets = []
+        for site in filter_seed_sites(options["seed_sites"], hosts):
+            parsed = urlsplit(site)
+            host = parsed.hostname
+            port = parsed.port or (443 if parsed.scheme == "https" else 80)
+            if host not in host_allowed:
+                host_allowed[host] = self._is_seed_host_allowed(host)
+            if not host_allowed[host] or any(start <= port <= end for start, end in exclude_ports):
+                logger.info("skip seed site {}".format(site))
+                continue
+            if site not in self.site_list:
+                targets.append(site)
+
+        if not targets:
+            return
+
+        alive_sites = services.check_http(targets)
+        self.site_list.extend(site for site in targets if site in alive_sites)
+        logger.info("merge seed sites {}/{}".format(len(alive_sites), len(targets)))
+
+    @staticmethod
+    def _is_seed_host_allowed(host):
+        """按当前黑名单策略核对种子主机，域名必须能解析且全部解析结果都不在 IP 黑名单中。"""
+        if utils.is_vaild_ip_target(host):
+            return utils.not_in_black_ips(host)
+        if utils.is_forbidden_domain(host) or utils.check_domain_black(host):
+            return False
+        ips = utils.get_ip(host)
+        return bool(ips) and all(utils.not_in_black_ips(ip) for ip in ips)
+
     def insert_task_stat(self):
         query = {
             "_id": ObjectId(self.task_id)

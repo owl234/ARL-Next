@@ -2394,6 +2394,13 @@ const getDetailedOptions = (options) => {
   if (options.file_leak === true && options.file_leak_dict) {
     detailed.push(taskText('tasks.fileDiscoveryWordlistName', { name: options.file_leak_dict }));
   }
+  if (Array.isArray(options.seed_sites) && options.seed_sites.length > 0) {
+    const preview = options.seed_sites.slice(0, 5).join(taskText('tasks.listSeparator'));
+    detailed.push(taskText('tasks.seedSitesFromUrls', {
+      count: options.seed_sites.length,
+      sites: options.seed_sites.length > 5 ? `${preview} …` : preview
+    }));
+  }
 
   return detailed.length > 0 ? detailed : [taskText('tasks.noAdditionalOptions')];
 };

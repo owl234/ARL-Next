@@ -15,10 +15,12 @@ import importlib.util
 import logging
 from pathlib import Path
 import re
+import string
 import sys
 import types
 import unittest
 from unittest.mock import patch
+from urllib.parse import unquote
 
 import bson
 from bson import ObjectId
@@ -26,6 +28,7 @@ from flask import Flask, request
 from flask_restx import Api, Namespace, Resource, fields, reqparse
 import mongomock
 import tld
+from urllib3.util.url import parse_url
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -143,9 +146,11 @@ class PolicyScopeBindingTests(unittest.TestCase):
         self.constants = constants
 
         task_env = modules['app.helpers.task'].__dict__
-        task_env.update(constants, utils=self.utils, bson=bson, re=re, logger=self.logger)
+        task_env.update(constants, utils=self.utils, bson=bson, re=re, string=string, unquote=unquote, parse_url=parse_url, logger=self.logger)
         load_nodes('app/helpers/task.py', task_env, [
-            'target2list', 'URL_TARGET_SCHEMES', 'url_target_to_host', 'get_ip_domain_list', 'build_task_data',
+            'target2list', 'URL_TARGET_SCHEMES', 'url_target_to_host', 'URL_DEFAULT_PORTS', 'URL_UNRESERVED_CHARS',
+            'MAX_SEED_SITES', 'MAX_SEED_SITE_LENGTH', 'url_to_seed_site', 'collect_seed_sites', 'filter_seed_sites',
+            'bind_seed_sites', 'get_ip_domain_list', 'build_task_data',
             'submit_task', 'submit_task_task', 'submit_risk_cruising', 'get_task_data', 'restart_task'
         ])
 

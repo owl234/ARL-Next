@@ -503,7 +503,7 @@ export default {
   "enabled": "已启用",
   "disabled": "未启用",
   "pocVerification": "PoC 验证",
-  "enterTargetIpsOrDomainsOnePerLine": "请输入目标，支持域名 (example.com)、IP (1.1.1.1)、IP 区间 (192.168.0.1-192.168.0.15)、CIDR 网段 (192.168.1.0/24) 或 http/https URL（仅提取主机名），多个目标请换行",
+  "enterTargetIpsOrDomainsOnePerLine": "请输入目标，支持域名 (example.com)、IP (1.1.1.1)、IP 区间 (192.168.0.1-192.168.0.15)、CIDR 网段 (192.168.1.0/24) 或 http/https URL（按主机名建任务，端口和路径直接作为站点探测），多个目标请换行",
   "failedToLoadPolicies": "加载策略数据失败",
   "largeDictionaryDomain2wTxt": "大字典 (domain_2w.txt)",
   "testDictionaryDomainTop300Txt": "测试字典 (domain_top300.txt)",

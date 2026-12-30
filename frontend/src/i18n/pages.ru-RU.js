@@ -503,7 +503,7 @@ export default {
   "enabled": "Включено",
   "disabled": "Отключено",
   "pocVerification": "Проверка PoC",
-  "enterTargetIpsOrDomainsOnePerLine": "Введите домены (example.com), IP (1.1.1.1), диапазоны IP (192.168.0.1-192.168.0.15), CIDR (192.168.1.0/24) или http/https URL (только имя хоста), по одной цели в строке",
+  "enterTargetIpsOrDomainsOnePerLine": "Введите домены (example.com), IP (1.1.1.1), диапазоны IP (192.168.0.1-192.168.0.15), CIDR (192.168.1.0/24) или http/https URL (задача создаётся по имени хоста, порт и путь проверяются напрямую как сайт), по одной цели в строке",
   "failedToLoadPolicies": "Не удалось загрузить политики",
   "largeDictionaryDomain2wTxt": "Большой словарь (domain_2w.txt)",
   "testDictionaryDomainTop300Txt": "Тестовый словарь (domain_top300.txt)",

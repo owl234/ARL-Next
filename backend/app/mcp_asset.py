@@ -1330,7 +1330,7 @@ TOOL_CREATE_SCAN_TASK = {
             },
             "target": {
                 "type": "string",
-                "description": "扫描目标（多个目标以换行、空格或逗号分隔；支持域名、IPv4/CIDR/IP 区间及 http/https URL，URL 仅提取主机名，不保留端口、路径与查询参数）"
+                "description": "扫描目标（多个目标以换行、空格或逗号分隔；支持域名、IPv4/CIDR/IP 区间及 http/https URL，URL 按主机名建任务，非缺省端口或路径会作为站点直接探测，查询参数不保留）"
             },
             "policy_id": {
                 "type": "string",
@@ -3204,7 +3204,7 @@ def create_mcp_scan_task(
         return {"status": "error", "message": "Invalid 24-character scope_id"}, True
 
     from app.helpers.policy import get_options_by_policy_id
-    from app.helpers.task import submit_task_task, get_ip_domain_list
+    from app.helpers.task import submit_task_task, get_ip_domain_list, collect_seed_sites, filter_seed_sites
     from app.modules import TaskTag
 
     if not pol_id:
@@ -3242,6 +3242,7 @@ def create_mcp_scan_task(
     if not force_flag:
         try:
             ip_list, domain_list = get_ip_domain_list(target_str)
+            seed_sites = collect_seed_sites(target_str)
             candidate_targets = []
             if ip_list:
                 candidate_targets.append((" ".join(ip_list), ip_list))
@@ -3255,9 +3256,11 @@ def create_mcp_scan_task(
             task_coll = utils.conn_db("task")
             fresh_pieces = []
             for norm_target, raw_pieces in candidate_targets:
+                piece_seeds = filter_seed_sites(seed_sites, raw_pieces)
                 dup_doc = task_coll.find_one(
                     {
                         "target": norm_target,
+                        **({"options.seed_sites": {"$all": piece_seeds}} if piece_seeds else {}),
                         "$or": [
                             {"status": {"$nin": ["done", "error", "stop"]}},
                             {"status": "done", "_id": {"$gte": cutoff_oid}},
@@ -3270,6 +3273,7 @@ def create_mcp_scan_task(
                     existing_task_ids.append(str(dup_doc["_id"]))
                 else:
                     fresh_pieces.extend(raw_pieces)
+                    fresh_pieces.extend(piece_seeds)
 
             if skipped_targets and not fresh_pieces:
                 return {

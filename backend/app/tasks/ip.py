@@ -299,6 +299,7 @@ class IPTask(CommonTask):
 
         with self.safe_phase("find_site", base_update, critical=True):
             self.find_site()
+            self.merge_seed_sites(self.ip_target.split())
 
         # 站点基础信息获取 (已剔除高危漏扫，纯净 Recon)
         web_site_fetch = WebSiteFetch(task_id=self.task_id,

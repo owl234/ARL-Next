@@ -358,7 +358,7 @@ TOOL_CREATE_SCAN_TASK = {
             },
             "target": {
                 "type": "string",
-                "description": "扫描目标（多个目标以换行、空格或逗号分隔；支持域名、IPv4/CIDR/IP 区间及 http/https URL，URL 仅提取主机名，不保留端口、路径与查询参数）"
+                "description": "扫描目标（多个目标以换行、空格或逗号分隔；支持域名、IPv4/CIDR/IP 区间及 http/https URL，URL 按主机名建任务，非缺省端口或路径会作为站点直接探测，查询参数不保留）"
             },
             "policy_id": {
                 "type": "string",

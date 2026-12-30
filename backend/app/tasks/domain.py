@@ -1118,6 +1118,7 @@ class DomainTask(CommonTask):
         self.update_task_field("status", "find_site")
         with self.safe_phase("find_site", self.base_update_task, critical=True):
             self.find_site()
+            self.merge_seed_sites([self.base_domain])
 
         # 对 domain_info_list 进行清空，回收内存
         self.domain_info_list = []

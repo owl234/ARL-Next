@@ -1,5 +1,8 @@
 import bson
 import re
+import string
+from urllib.parse import unquote
+from urllib3.util.url import parse_url
 from app import utils
 from app.modules import TaskStatus, TaskTag, TaskType, CeleryAction, SchedulerStatus, TaskSyncStatus
 
@@ -72,6 +75,92 @@ def url_target_to_host(item):
         raise Exception("{} 无效的目标".format(item))
 
     return host
+
+
+URL_DEFAULT_PORTS = {"http": "80", "https": "443"}
+URL_UNRESERVED_CHARS = string.ascii_letters + string.digits + "-._~"
+MAX_SEED_SITES = 500
+MAX_SEED_SITE_LENGTH = 200
+
+
+def url_to_seed_site(item):
+    """
+    把 URL 目标转换为站点种子 scheme://主机[:端口][/路径]，不产生种子时返回空字符串。
+
+    主机与 url_target_to_host 的结果相同，且只能是单个 IPv4 或标准域名。用户信息、查询参数和片段不保留。
+    缺省端口和根路径不写出，与端口扫描发现的站点写法一致；缺省端口加根路径不产生种子。
+    路径归一化为实际请求的形式（还原不必要的百分号编码，消去 . 和 ..），站点黑名单按归一化后的路径匹配。
+    站点字段最多保存 200 个字符，超长的地址不产生种子，只按主机名处理。
+    前端 frontend/src/utils/scopeTargetCheck.js 的 urlTargetToSeedSite 按同一规则预告，修改时需两边同步。
+    """
+    if "://" not in item:
+        return ""
+
+    host = url_target_to_host(item)
+    is_single_ip = utils.is_vaild_ip_target(host) and "-" not in host and "/" not in host
+    if not is_single_ip and not utils.is_valid_domain(host):
+        return ""
+
+    scheme, _, rest = item.partition("://")
+    scheme = scheme.lower()
+    authority = re.split(r"[/?#]", rest, maxsplit=1)[0]
+    port = authority.rpartition("@")[2].partition(":")[2].lstrip("0")
+    path = re.split(r"[?#]", rest[len(authority):], maxsplit=1)[0]
+
+    path = parse_url("http://host" + path).path or ""
+    path = re.sub(r"%[0-9A-F]{2}",
+                  lambda m: unquote(m.group()) if unquote(m.group()) in URL_UNRESERVED_CHARS else m.group(), path)
+    path = parse_url("http://host" + path).path or ""
+    if path == "/":
+        path = ""
+
+    port = "" if port in ("", URL_DEFAULT_PORTS[scheme]) else ":" + port
+    if not port and not path:
+        return ""
+
+    site = "{}://{}{}{}".format(scheme, host, port, path)
+    return site if len(site) <= MAX_SEED_SITE_LENGTH else ""
+
+
+def collect_seed_sites(target):
+    """
+    从原始目标文本提取站点种子，按输入顺序去重。
+
+    路径区分大小写，因此按 target2list 的分隔规则切分，但不转小写。
+    超过 MAX_SEED_SITES 条时报错，不做截断，避免用户误以为全部地址都会探测。
+    """
+    seed_sites = dict.fromkeys(url_to_seed_site(item) for item in re.split(r",|\s", target or ""))
+    seed_sites.pop("", None)
+    if len(seed_sites) > MAX_SEED_SITES:
+        raise Exception("带端口或路径的 URL 共 {} 条，超过单次上限 {} 条，请分批提交".format(len(seed_sites), MAX_SEED_SITES))
+    return list(seed_sites)
+
+
+def filter_seed_sites(seed_sites, hosts):
+    """
+    只留下主机属于 hosts 的站点种子。
+
+    种子可能来自数据库中的旧任务或队列消息，因此重新解析一遍，写法与 url_to_seed_site 的结果不一致的直接丢弃。
+    """
+    if not isinstance(seed_sites, (list, tuple)):
+        return []
+
+    result = []
+    for item in seed_sites[:MAX_SEED_SITES]:
+        try:
+            if url_to_seed_site(item) == item and url_target_to_host(item) in hosts:
+                result.append(item)
+        except Exception:
+            logger.warning("skip invalid seed site {}".format(item))
+    return result
+
+
+def bind_seed_sites(options, seed_sites, hosts):
+    """把属于 hosts 的站点种子写入任务参数 seed_sites；没有种子时任务参数里不出现这个字段。"""
+    options.pop("seed_sites", None)
+    seed_sites = filter_seed_sites(seed_sites, hosts)
+    if seed_sites:
+        options["seed_sites"] = seed_sites
 
 
 def get_ip_domain_list(target):
@@ -344,6 +433,7 @@ def submit_task_task(target, name, options):
 
     # 1. 唤醒第一道安检门：把目标分流成 IP 筐和 域名筐
     ip_list, domain_list = get_ip_domain_list(target)
+    seed_sites = collect_seed_sites(target)
     if options.get("related_scope_id"):
         from app.helpers.scope import validate_task_scope
         # 批量目标在任何任务创建、消息派发之前统一校验。
@@ -357,6 +447,7 @@ def submit_task_task(target, name, options):
         task_data = build_task_data(task_name=name, task_target=ip_target,
                                     task_type=TaskType.IP, task_tag=TaskTag.TASK,
                                     options=options)
+        bind_seed_sites(task_data["options"], seed_sites, ip_list)
 
         # 派给底层发车函数
         task_data = submit_task(task_data)
@@ -368,6 +459,7 @@ def submit_task_task(target, name, options):
             task_data = build_task_data(task_name=name, task_target=domain_target,
                                         task_type=TaskType.DOMAIN, task_tag=TaskTag.TASK,
                                         options=options)
+            bind_seed_sites(task_data["options"], seed_sites, [domain_target])
             task_data = submit_task(task_data)
             task_data_list.append(task_data)
 
@@ -485,6 +577,7 @@ def restart_task(task_id):
         ip_list, domain_list = get_ip_domain_list(task_data.get("target", ""))
         if not ip_list and not domain_list:
             raise Exception("任务目标为空，无法重新下发")
+        bind_seed_sites(options, options.get("seed_sites"), ip_list | domain_list)
 
     # 常规资产侦查任务，走标准发车逻辑
     submit_task(task_data)

@@ -118,7 +118,7 @@ test('scopeTargetCheck & targetParse: IPv4 区间规范化、并集覆盖判定�
 
   // 跨 C 段区间范围校验与扇出计数（应归入 IP 任务而非域名任务）
   const fanout = estimateTaskFanout('192.0.2.1-15, 192.0.2.1-192.0.2.15, 192.0.2.250-192.0.3.5, example.com');
-  assert.deepEqual(fanout, { ipCount: 2, domainCount: 1, taskCount: 2, total: 3, urlCount: 0 });
+  assert.deepEqual(fanout, { ipCount: 2, domainCount: 1, taskCount: 2, total: 3, urlCount: 0, seedCount: 0 });
   assert.equal(countExpandedTargetIps('192.0.2.1-192.0.2.15\n192.0.2.250-192.0.3.5'), 27);
 
   // 一键移除越界目标：后端返回规范化全写区间或网络 CIDR 时，应准确移除用户输入中的简写与等价写法

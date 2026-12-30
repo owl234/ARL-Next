@@ -4,6 +4,7 @@ import {
   normalizeIpScopeToken,
   urlTargetToHost,
   extractValidTaskUrlHost,
+  urlTargetToSeedSite,
 } from './scopeTargetCheck.js';
 
 export { urlTargetToHost, extractValidTaskUrlHost };
@@ -84,8 +85,14 @@ export function estimateTaskFanout(target) {
     domainCount,
     taskCount: (ipCount > 0 ? 1 : 0) + domainCount,
     total: hosts.size,
-    urlCount
+    urlCount,
+    seedCount: countSeedSites(target)
   };
+}
+
+function countSeedSites(target) {
+  const items = String(target || '').split(/[,\s]+/).filter((item) => item.includes('://'));
+  return new Set(items.map(urlTargetToSeedSite).filter(Boolean)).size;
 }
 
 /**
@@ -94,7 +101,7 @@ export function estimateTaskFanout(target) {
  * @returns {{taskCount: number, total: number, text: string}} text 为可直接展示的说明文案
  */
 export function describeTaskFanout(target) {
-  const { ipCount, domainCount, taskCount, total, urlCount } = estimateTaskFanout(target);
+  const { ipCount, domainCount, taskCount, total, urlCount, seedCount } = estimateTaskFanout(target);
   if (total === 0) {
     return { taskCount: 0, total: 0, text: '' };
   }
@@ -109,7 +116,7 @@ export function describeTaskFanout(target) {
 
   const params = { total, segments: segments.join(taskText('tasks.listSeparator')), count: taskCount };
   const text = urlCount > 0
-    ? taskText('tasks.fanoutSummaryWithUrls', { ...params, urls: urlCount })
+    ? taskText('tasks.fanoutSummaryWithUrls', { ...params, urls: urlCount, seeds: seedCount })
     : taskText('tasks.fanoutSummary', params);
 
   return { taskCount, total, text };
