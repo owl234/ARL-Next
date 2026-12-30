@@ -198,6 +198,38 @@ class HTTPStatusTests(unittest.TestCase):
         result = self.db.result_set.find_one({'_id': ObjectId(saved['data']['result_set_id'])})
         self.assertEqual(set(result['items']), expected)
 
+    def insert_change_status_sites(self):
+        rows = [('monitor-task', 'new', 'https://a.new.test'), ('monitor-task', 'update', 'https://b.update.test'),
+                ('monitor-task', 'new', 'https://c.new.test'), ('other-monitor', 'new', 'https://d.new.test')]
+        self.db.site.insert_many([dict(site=site, task_id=task_id, change_status=value, title='admin', status=200)
+                                  for task_id, value, site in rows])
+
+    def test_site_change_status_matches_for_list_export_and_result_set(self):
+        self.insert_change_status_sites()
+        for value, expected in (('new', ['https://c.new.test', 'https://a.new.test']), ('update', ['https://b.update.test'])):
+            with self.subTest(value=value):
+                params = {'task_id': 'monitor-task', 'change_status': value}
+                body = self.get('site/', params).get_json()
+                self.assertEqual([item['site'] for item in body['items']], expected)
+                self.assertEqual(body['total'], len(expected))
+                exported = self.get('site/export/', params)
+                self.assertEqual(set(exported.get_data(as_text=True).splitlines()), set(expected))
+                saved = self.get('site/save_result_set/', params).get_json()
+                result = self.db.result_set.find_one({'_id': ObjectId(saved['data']['result_set_id'])})
+                self.assertEqual(set(result['items']), set(expected))
+
+    def test_site_change_status_is_exact_and_optional(self):
+        self.insert_change_status_sites()
+        for value in ('NEW', 'ne', 'updat', '.*', 'unchanged'):
+            with self.subTest(value=value):
+                self.assertEqual(self.get('site/', {'change_status': value}).get_json()['total'], 0)
+        self.assertEqual(self.get('site/', {'task_id': 'task-a', 'change_status': 'new'}).get_json()['total'], 0)
+        self.assertEqual(self.get('site/', {'task_id': 'task-a'}).get_json()['total'], 4)
+        for params in ({}, {'change_status': ''}):
+            self.assertEqual(self.get('site/', dict(params, task_id='monitor-task')).get_json()['total'], 3)
+        self.assertEqual(self.get('site/', {'change_status': 'new'}).get_json()['total'], 3)
+        self.assertEqual(self.get('site/', {'task_id': 'monitor-task', 'change_status': 'new', 'status__in': '403'}).get_json()['total'], 0)
+
     def test_new_query_routes_remain_authenticated(self):
         for path in ('site/', 'site/export/', 'site/save_result_set/', 'asset_site/', 'url/', 'fileleak/'):
             self.assertEqual(self.client.get('/api/' + path).get_json()['code'], 401)

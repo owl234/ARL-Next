@@ -391,6 +391,15 @@ rules:
 > - **按勾选记录保存站点结果集**：支持 `POST /api/site/save_result_set/`（JSON：`{"_id": ["<site_id>"], "task_id": "<可选任务 ID>"}`）与 `POST /api/asset_site/save_result_set/`（JSON：`{"_id": ["<asset_site_id>"], "scope_id": "<可选资产组 ID>"}`），单次最多 500 条，严格校验 24 位 ObjectId 非空与合法性（非法或空列表返回业务错误码 `code: 400`，避免空条件退化为全集合查询）。
 > - 当前接口实现仅支持针对状态码字段的枚举匹配与字段间 AND 组合，暂不支持自由输入布尔表达式或跨任意字段的 OR 逻辑。
 
+### 任务站点按变更状态筛选
+
+资产组派发的任务（监控任务与一次性扫描任务）在站点入库时与资产组已有资产对比并写入 `change_status`，未变化的站点不保存。任务站点接口支持按该标记筛选：
+
+- **适用接口**：`GET /api/site/`、`GET /api/site/export/` 与 `GET /api/site/save_result_set/`。
+- **参数**：`change_status=new`（新增）或 `change_status=update`（更新），精确匹配，与 `task_id` 及其他条件按 AND 组合；省略该参数时返回结果与默认排序保持不变。
+- **没有标记的任务**：从任务管理新建的普通任务（包括设置了 `related_scope_id` 的任务）不写入 `change_status`，传入该参数时返回空列表。任务详情页只在资产组派发的任务与全局查看中显示这个筛选项。
+- 示例：`GET /api/site/?task_id=<task_id>&change_status=new` 查询该任务中的新增站点。
+
 ### 12 维资产发现时间、更新时间筛选与排序
 
 任务集合（`site`、`domain`、`ip`、`cert`、`service`、`fileleak`、`url`、`cip`、`stat_finger`、`wih`、`vuln`、`nuclei_result` 及兼容表 `npoc_service`）与对应资产组集合（`asset_*`）统一将发现时间 `save_date`（以及资产组表的更新时间 `update_date`）以服务器本地时区 BSON `datetime` 持久化，并在响应中序列化为 `YYYY-MM-DD HH:MM:SS` 字符串：

@@ -218,7 +218,7 @@
       <!-- 2. 可折叠检索条件网格面板 -->
       <div v-if="filterExpanded && tabConfig[effectiveTab]?.searchFields && activeTab !== 'syslog'" class="arl-filter-card">
         <div class="arl-filter-grid">
-          <div v-for="field in tabConfig[effectiveTab].searchFields" :key="field.key" class="arl-filter-cell">
+          <div v-for="field in visibleSearchFields" :key="field.key" class="arl-filter-cell">
             <span class="arl-filter-cell-label">{{ field.label }}</span>
             <HttpStatusFilter
               v-if="field.type === 'httpStatus'"
@@ -1102,6 +1102,7 @@ const handleBack = () => {
 };
 const taskStatus = ref('');
 const isTaskRunning = computed(() => !!taskId.value && !['done', 'error', 'stop'].includes(taskStatus.value));
+const isScopeTask = ref(false);
 const isHydrating = ref(true);
 
 const activeTab = ref('site');
@@ -1299,6 +1300,8 @@ const activeFilterCount = computed(() => {
     return acc + (hasVal ? 1 : 0);
   }, 0);
 });
+const visibleSearchFields = computed(() => (tabConfig[effectiveTab.value]?.searchFields || [])
+  .filter(field => !field.scopeTaskOnly || !taskId.value || isScopeTask.value));
 const globalPageSize = useGlobalPageSize(10);
 const pagination = reactive({ current: 1, pageSize: globalPageSize.value, total: 0 });
 let lastFetchedPage = 1;
@@ -1348,7 +1351,17 @@ const tabConfig = reactive({
           { get label() { return taskText('assets.noNotesOption'); }, value: 'false' },
         ]
       },
-      { get label() { return taskText('assets.noteKeyword'); }, key: 'note', operator: '=' }
+      { get label() { return taskText('assets.noteKeyword'); }, key: 'note', operator: '=' },
+      {
+        get label() { return taskText('tasks.changeStatus'); },
+        key: 'change_status',
+        type: 'select',
+        scopeTaskOnly: true,
+        options: [
+          { get label() { return taskText('tasks.added'); }, value: 'new' },
+          { get label() { return taskText('tasks.updated'); }, value: 'update' },
+        ]
+      }
     ],
     cols: [
       { get title() { return taskText('tasks.no'); }, key: 'index', width: 60, align: 'center' },
@@ -2014,6 +2027,10 @@ const fetchTaskStats = async () => {
   if (!currentTaskId) return;
   try {
     const res = await request.get('/task/', { params: { _id: currentTaskId } });
+    if (res.code === 200 && taskId.value === currentTaskId) {
+      const current = res.items?.[0];
+      isScopeTask.value = !!(current?.options?.scope_id || current?.scope_id);
+    }
     if (res.code === 200 && res.data && res.data.items && res.data.items.length > 0) {
       const task = res.data.items[0];
       const stat = task.statistic || {};
@@ -2116,6 +2133,7 @@ const reloadTaskData = () => {
   targetName.value = route.query?.targetName || '';
   syncQueryCounts(route.query);
   taskStatus.value = '';
+  isScopeTask.value = false;
   dataSource.value = [];
   clearSelection();
 
