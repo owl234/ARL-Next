@@ -78,6 +78,7 @@
               v-if="activeKey === 'scanning_arsenal' && arsenalSubTab === 'concurrency'"
               size="small"
               :loading="performanceLoading"
+              :disabled="performanceSaveLoading"
               @click="fetchPerformanceConfig({ statusOnly: true })"
             >
               <template #icon><ReloadOutlined /></template>
@@ -2827,6 +2828,7 @@ const dirtySections = computed(() => {
 });
 
 const hasUnsavedChanges = computed(() => dirtySections.value.length > 0);
+defineExpose({ hasUnsavedChanges });
 const unsavedCount = computed(() => dirtySections.value.length);
 
 const domainDirtyCounts = computed(() => {
@@ -4022,8 +4024,9 @@ const saveSecurityPolicy = async ({ silentSuccess = false } = {}) => {
   const submitted = cloneDeep(securityForm.value);
   securitySaveLoading.value = true;
   try {
-    const black_ips = submitted.blackIpsText.split('\n').map((s) => s.trim()).filter(Boolean);
-    const forbidden_domains = submitted.forbiddenDomainsText.split('\n').map((s) => s.trim()).filter(Boolean);
+    const rules = text => [...new Set(text.split('\n').map(s => s.trim()).filter(Boolean))];
+    const black_ips = rules(submitted.blackIpsText);
+    const forbidden_domains = rules(submitted.forbiddenDomainsText);
 
     const res = await request.post('/api/system_config/security_policy', {
       black_ips,
@@ -4031,7 +4034,11 @@ const saveSecurityPolicy = async ({ silentSuccess = false } = {}) => {
     });
 
     if (res.code === 200) {
-      securityBaseline.value = submitted;
+      const saved = { blackIpsText: black_ips.join('\n'), forbiddenDomainsText: forbidden_domains.join('\n') };
+      for (const key of Object.keys(saved)) {
+        if (securityForm.value[key] === submitted[key]) securityForm.value[key] = saved[key];
+      }
+      securityBaseline.value = saved;
       if (!silentSuccess) message.success(pageText('pages.securityPolicyUpdated'));
       return true;
     }
@@ -4087,21 +4094,27 @@ const pendingConvergenceText = computed(() => {
   });
 });
 
-const fetchPerformanceConfig = async ({ statusOnly = false } = {}) => {
+// 手动刷新只同步未编辑的字段；保存后按提交快照判断用户是否继续编辑。
+const mergePerformanceTargets = (targets, submitted = null) => {
+  const baseline = performanceBaseline.value;
+  const keys = Object.keys(baseline);
+  if (!keys.every(key => Number.isInteger(targets?.[key]))) return false;
+  for (const key of keys) {
+    const unchanged = performanceForm.value[key] === (submitted || baseline)[key];
+    if (unchanged) performanceForm.value[key] = targets[key];
+    if (submitted || unchanged) baseline[key] = targets[key];
+  }
+  configLoaded.performance = true;
+  return true;
+};
+
+const fetchPerformanceConfig = async ({ statusOnly = false, submitted = null } = {}) => {
   performanceLoading.value = true;
   try {
     const res = await request.get('/api/system_config/performance');
     if (res.code === 200) {
-      if (!statusOnly) {
-        if (!Object.keys(performanceBaseline.value).every(key => Number.isInteger(res.data?.[key]))) {
-          throw new Error('Incomplete settings');
-        }
-        performanceForm.value.celery_heavy_concurrency = res.data.celery_heavy_concurrency || 1;
-        performanceForm.value.celery_light_concurrency = res.data.celery_light_concurrency || 1;
-        performanceForm.value.osint_concurrency = res.data.osint_concurrency || 1;
-        performanceForm.value.github_concurrency = res.data.github_concurrency || 1;
-        performanceBaseline.value = cloneDeep(performanceForm.value);
-        configLoaded.performance = true;
+      if (!mergePerformanceTargets(res.data, submitted) && !statusOnly) {
+        throw new Error('Incomplete settings');
       }
       runtimePerformance.value.runtime_heavy_concurrency = res.data.runtime_heavy_concurrency ?? null;
       runtimePerformance.value.runtime_light_concurrency = res.data.runtime_light_concurrency ?? null;
@@ -4132,7 +4145,7 @@ const savePerformanceConfig = async ({ silentSuccess = false } = {}) => {
     message.error(pageText('pages.settingsReadRequired'));
     return false;
   }
-  if (performanceSaveLoading.value) return false;
+  if (performanceSaveLoading.value || performanceLoading.value) return false;
   const submitted = cloneDeep(performanceForm.value);
   performanceSaveLoading.value = true;
   try {
@@ -4154,8 +4167,9 @@ const savePerformanceConfig = async ({ silentSuccess = false } = {}) => {
         pendingNodes.value = [];
         if (!silentSuccess) message.success(res.message || pageText('pages.performanceSettingsUpdated'), 5);
       }
-      performanceBaseline.value = submitted;
-      fetchPerformanceConfig({ statusOnly: true });
+      // POST 已返回持久化目标；仅在旧接口缺少这些字段时依赖回读建立基线。
+      const confirmed = mergePerformanceTargets(res.data, submitted);
+      await fetchPerformanceConfig({ statusOnly: true, submitted: confirmed ? null : submitted });
       return true;
     }
     message.error(res.message || pageText('pages.failedToSaveLabel2'));

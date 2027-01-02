@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test, { afterEach } from 'node:test';
 import vm from 'node:vm';
+import { CanceledError } from 'axios';
 import { computed, reactive, ref } from 'vue';
 import { parse, compileScript } from 'vue/compiler-sfc';
 import { DEFAULT_LOCALE, i18n, setLocale } from '../src/i18n/index.js';
@@ -236,9 +237,9 @@ test('Login.vue 支持深链安全回跳、401 密码回焦、429 倒计时与�
   assert.deepEqual(toastMessages, ['登录成功']);
 });
 
-test('request.js 401 跳转保留站内深链并附带 reason=expired，跳过首页与登录页', () => {
+test('request.js 401 跳转保留站内深链并附带 reason=expired，跳过首页与登录页', async () => {
   const source = fs.readFileSync(new URL('../src/utils/request.js', import.meta.url), 'utf8');
-  const runCase = (location) => {
+  const runCase = async (location) => {
     const hooks = {};
     const callbacks = [];
     const store = createStorage({ token: 'old', userInfo: '{"username":"alice"}' });
@@ -250,7 +251,7 @@ test('request.js 401 跳转保留站内深链并附带 reason=expired，跳过�
       },
     };
     vm.runInNewContext(source.replace(/^import .*;$/gm, '').replace('export default request;', ''), {
-      axios: { create: () => client },
+      axios: { create: () => client, CanceledError },
       i18n,
       localStorage: store,
       Promise,
@@ -258,15 +259,46 @@ test('request.js 401 跳转保留站内深链并附带 reason=expired，跳过�
       setTimeout: cb => callbacks.push(cb),
       window: win,
     });
-    hooks.response.ok({ data: { code: 401 }, config: { url: '/api/task/' } });
+    await assert.rejects(hooks.response.ok({ data: { code: 401 }, config: { url: '/api/example' } }), CanceledError);
     callbacks[0]();
     return win.location.href;
   };
 
   assert.equal(
-    runCase({ pathname: '/taskList/taskDetail', search: '?id=88', hash: '#site' }),
+    await runCase({ pathname: '/taskList/taskDetail', search: '?id=88', hash: '#site' }),
     '/login?reason=expired&redirect=%2FtaskList%2FtaskDetail%3Fid%3D88%23site',
   );
-  assert.equal(runCase({ pathname: '/dashboard', search: '', hash: '' }), '/login?reason=expired');
-  assert.equal(runCase({ pathname: '/login', search: '', hash: '' }), '/login?reason=expired');
+  assert.equal(await runCase({ pathname: '/dashboard', search: '', hash: '' }), '/login?reason=expired');
+  assert.equal(await runCase({ pathname: '/login', search: '', hash: '' }), '/login?reason=expired');
+});
+
+test('跨标签页重登后，401 和并发请求都结束且相同查询能重发', async () => {
+  const { createTaskListClient } = await import('../src/utils/taskStatistics.js');
+  const store = createStorage({ token: 'old' });
+  const timers = [];
+  let ok, fail;
+  const client = { interceptors: { request: { use() {} }, response: { use(a,b) { ok = a; fail = b; } } } };
+  const source = fs.readFileSync(new URL('../src/utils/request.js', import.meta.url), 'utf8');
+  const location = { pathname: '/taskList', href: '' };
+  vm.runInNewContext(source.replace(/^import .*;$/gm, '').replace('export default request;', ''), {
+    axios: { create: () => client, CanceledError }, i18n, localStorage: store,
+    message: { warning() {} }, setTimeout: fn => timers.push(fn), window: { location },
+  });
+  let calls = 0;
+  const config = { url: '/api/example', headers: { Token: 'old' } };
+  const tasks = createTaskListClient({ get() {
+    calls++;
+    return ok({ data: { code: calls === 1 ? 401 : 200 }, config });
+  } });
+  const first = tasks.get('/example');
+  const result = Promise.allSettled([first, Promise.resolve().then(() => fail({ response: { status: 401 }, config }))]);
+  await new Promise(setImmediate);
+  store.setItem('token', 'new');
+  timers[0]();
+  await new Promise(setImmediate);
+  const next = tasks.get('/example');
+  assert.notEqual(first, next);
+  assert.equal((await next).code, 200);
+  assert.ok((await result).every(r => r.status === 'rejected'));
+  assert.equal(location.href, '');
 });

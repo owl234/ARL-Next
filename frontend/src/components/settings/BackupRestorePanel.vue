@@ -177,6 +177,11 @@
       :cancelText="pageText('pages.backupCancel')"
       okType="danger"
       :okButtonProps="{ disabled: restoreConfirmInput !== 'RESTORE' }"
+      :confirmLoading="restoreSubmitting"
+      :closable="!restoreSubmitting"
+      :maskClosable="false"
+      :keyboard="!restoreSubmitting"
+      :cancelButtonProps="{ disabled: restoreSubmitting }"
       @ok="handleExecuteRestore"
       width="620px"
     >
@@ -204,9 +209,9 @@
           </a-descriptions-item>
         </a-descriptions>
 
-        <div v-if="backupRunningTasks > 0" style="margin-bottom: 16px; background: rgba(250, 173, 20, 0.08); border: 1px dashed #faad14; padding: 10px 14px; border-radius: 6px;">
+        <div v-if="canForceRestore" style="margin-bottom: 16px; background: rgba(250, 173, 20, 0.08); border: 1px dashed #faad14; padding: 10px 14px; border-radius: 6px;">
           <a-checkbox v-model:checked="restoreForceCheck">
-            <span style="color: #d46b08; font-weight: 600;">{{ pageText('pages.backupForceRestore', { count: backupRunningTasks }) }}</span>
+            <span style="color: #d46b08; font-weight: 600;">{{ backupRunningTasks > 0 ? pageText('pages.backupForceRestore', { count: backupRunningTasks }) : pageText('pages.confirmQueuedRestore') }}</span>
           </a-checkbox>
         </div>
 
@@ -226,7 +231,8 @@
     <!-- 4. 备份 / 恢复实时进度流 Modal -->
     <a-modal
       v-model:open="backupProgressModalVisible"
-      :closable="progressFinished"
+      :closable="progressFinished && !restoreRequiresReload"
+      :keyboard="progressFinished && !restoreRequiresReload"
       :maskClosable="false"
       :footer="null"
       width="780px"
@@ -280,11 +286,11 @@
       </div>
 
       <div v-if="progressFinished" style="margin-top: 16px; text-align: center;">
-        <template v-if="!progressHasError">
-          <div v-if="progressAction === 'restore'" style="display: flex; justify-content: center; gap: 12px;">
-            <a-button type="primary" size="large" @click="reloadPage" style="border-radius: 6px; padding: 0 32px; font-weight: 600;">{{ pageText('pages.backupReload') }}</a-button>
-          </div>
-          <div v-else style="display: flex; justify-content: center; gap: 12px;">
+        <a-button v-if="restoreRequiresReload" type="primary" size="large" @click="reloadPage">
+          {{ pageText(progressHasError ? 'pages.reloadRestoredSettings' : 'pages.backupReload') }}
+        </a-button>
+        <template v-else-if="!progressHasError">
+          <div style="display: flex; justify-content: center; gap: 12px;">
             <a-button v-if="progressArchiveName" type="primary" size="large" @click="handleDownloadBackup(progressArchiveName)" style="border-radius: 6px;">
               <template #icon><DownloadOutlined /></template>{{ pageText('pages.backupDownloadNow') }}</a-button>
             <a-button size="large" @click="backupProgressModalVisible = false" style="border-radius: 6px;">{{ pageText('pages.backupFinish') }}</a-button>
@@ -299,7 +305,8 @@
 </template>
 
 <script setup>
-import { ref, reactive, onMounted, onUnmounted, nextTick } from 'vue';
+import { ref, reactive, computed, onMounted, onUnmounted, nextTick } from 'vue';
+import { onBeforeRouteLeave } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { message } from 'ant-design-vue';
 import {
@@ -340,6 +347,12 @@ const restoreModalVisible = ref(false);
 const selectedRestoreBackup = ref(null);
 const restoreConfirmInput = ref('');
 const restoreForceCheck = ref(false);
+const restoreSubmitting = ref(false);
+const restoreRequiresReload = ref(false);
+const forceRequiredFor = ref('');
+const canForceRestore = computed(() => backupRunningTasks.value > 0 || (
+  !!forceRequiredFor.value && forceRequiredFor.value === selectedRestoreBackup.value?.filename
+));
 
 const backupProgressModalVisible = ref(false);
 const progressAction = ref('backup');
@@ -400,6 +413,7 @@ const openCreateBackupModal = () => {
 };
 
 const handleExecuteCreateBackup = async () => {
+  if (backupLoading.value) return;
   backupLoading.value = true;
   try {
     const res = await request.post('/api/backup/create', {
@@ -408,7 +422,7 @@ const handleExecuteCreateBackup = async () => {
     });
     if (res.code === 200) {
       createBackupModalVisible.value = false;
-      startProgressTracking('backup');
+      startProgressTracking('backup', '', false, res.data?.operation_id);
     } else {
       message.error(res.message || pageText('pages.backupStartFailed'));
     }
@@ -460,15 +474,18 @@ const openRestoreModal = (record) => {
 };
 
 const handleExecuteRestore = async () => {
-  if (!selectedRestoreBackup.value) return;
+  if (!selectedRestoreBackup.value || restoreSubmitting.value) return;
+  const filename = selectedRestoreBackup.value.filename;
+  restoreSubmitting.value = true;
   try {
     const res = await request.post('/api/backup/restore', {
-      filename: selectedRestoreBackup.value.filename,
-      force: backupRunningTasks.value > 0 && restoreForceCheck.value === true
+      filename,
+      force: canForceRestore.value && restoreForceCheck.value === true
     });
     if (res.code === 200) {
       restoreModalVisible.value = false;
-      startProgressTracking('restore', selectedRestoreBackup.value.filename);
+      forceRequiredFor.value = '';
+      startProgressTracking('restore', filename, false, res.data?.operation_id);
     } else {
       if (res.code === 409 && res.data?.require_force) {
         backupRunningTasks.value = res.data.running_tasks;
@@ -478,6 +495,8 @@ const handleExecuteRestore = async () => {
     }
   } catch (e) {
     message.error(e.response?.data?.message || pageText('pages.backupRestoreError'));
+  } finally {
+    restoreSubmitting.value = false;
   }
 };
 
@@ -535,13 +554,14 @@ const checkAndResumeBackupProgress = async () => {
     const res = await request.get('/api/backup/status');
     if (res.code === 200 && res.data) {
       const d = res.data;
+      if (backupProgressModalVisible.value || restoreSubmitting.value || backupLoading.value) return;
       if (['backing_up', 'restoring'].includes(d.status)) {
         if (typeof d.percent === 'number') progressPercent.value = d.percent;
         if (d.stage) progressStage.value = d.stage;
         if (Array.isArray(d.logs)) progressLogs.value = d.logs;
         if (d.archive_name) progressArchiveName.value = d.archive_name;
         if (d.elapsed) progressElapsed.value = d.elapsed;
-        startProgressTracking(d.action, d.archive_name, true);
+        startProgressTracking(d.action, d.archive_name, true, d.operation_id);
       }
     }
   } catch (e) {
@@ -549,7 +569,7 @@ const checkAndResumeBackupProgress = async () => {
   }
 };
 
-const startProgressTracking = (action, archiveName = '', isResume = false) => {
+const startProgressTracking = (action, archiveName = '', isResume = false, operationId = null) => {
   stopProgressTracking();
   progressAction.value = action || 'backup';
   if (!isResume) {
@@ -560,7 +580,8 @@ const startProgressTracking = (action, archiveName = '', isResume = false) => {
   }
   progressFinished.value = false;
   progressHasError.value = false;
-  if (archiveName) progressArchiveName.value = archiveName;
+  progressArchiveName.value = archiveName || '';
+  restoreRequiresReload.value = false;
   backupProgressModalVisible.value = true;
 
   const initElapsed = progressElapsed.value || 0;
@@ -581,6 +602,16 @@ const startProgressTracking = (action, archiveName = '', isResume = false) => {
     }
   }, 1000);
 
+  // 后台线程可能尚未写入第一份快照。连续三次不可用时退出跟踪，不推断操作结果。
+  let misses = 0;
+  const missingStatus = () => {
+    if (++misses < 3) return;
+    stopProgressTracking();
+    progressFinished.value = true;
+    progressHasError.value = true;
+    restoreRequiresReload.value = action === 'restore';
+    progressStage.value = pageText('pages.backupTrackingLost');
+  };
   let pending = false;
   const timer = setInterval(async () => {
     if (pending || progressPollTimer !== timer) return;
@@ -588,50 +619,55 @@ const startProgressTracking = (action, archiveName = '', isResume = false) => {
     try {
       const res = await request.get('/api/backup/status');
       if (progressPollTimer !== timer) return;
-      if (res.code === 200 && res.data) {
-        const d = res.data;
-        if (d.action && d.action !== progressAction.value) return;
-        if (action === 'restore' && archiveName && d.archive_name && d.archive_name !== archiveName) return;
-        if (d.status === 'idle' && !progressFinished.value) {
-          return;
-        }
-
-        if (d.stage) progressStage.value = d.stage;
-        if (typeof d.percent === 'number' && d.percent > progressPercent.value) {
-          progressPercent.value = d.percent;
-        }
-        if (Array.isArray(d.logs) && d.logs.length > 0) {
-          progressLogs.value = d.logs;
-        }
-        if (d.archive_name) progressArchiveName.value = d.archive_name;
-        if (typeof d.elapsed === 'number' && d.elapsed > progressElapsed.value) {
-          progressElapsed.value = d.elapsed;
-        }
-        scrollBackupTerminal();
-
-        if (d.status === 'success') {
-          progressFinished.value = true;
-          progressPercent.value = 100;
-          const unverified = action === 'restore' && d.result?.verified !== true;
-          progressHasError.value = unverified;
-          if (unverified && d.result?.discrepancies) {
-            progressLogs.value = [...progressLogs.value, JSON.stringify(d.result.discrepancies, null, 2)];
-            scrollBackupTerminal();
-          }
-          progressStage.value = unverified ? pageText('pages.restoreNotVerified')
-            : pageText(action === 'backup' ? 'pages.backupCompleted' : 'pages.backupRestoreCompleted');
-          stopProgressTracking();
-          fetchBackupList();
-        } else if (d.status === 'error') {
-          progressFinished.value = true;
-          progressHasError.value = true;
-          progressStage.value = pageText('pages.backupExecutionFailed', { error: d.error || pageText('pages.backupUnknownError') });
-          stopProgressTracking();
-          fetchBackupList();
-        }
+      const d = res.data;
+      if (res.code !== 200 || !d || !['backing_up', 'restoring', 'success', 'error'].includes(d.status)
+        || (operationId && d.operation_id !== operationId)
+        || (d.action && d.action !== progressAction.value)
+        || (action === 'restore' && archiveName && d.archive_name && d.archive_name !== archiveName)) {
+        missingStatus();
+        return;
       }
-    } catch (err) {
-      // 容错重试
+      misses = 0;
+      if (d.stage) progressStage.value = d.stage;
+      if (typeof d.percent === 'number' && d.percent > progressPercent.value) {
+        progressPercent.value = d.percent;
+      }
+      if (Array.isArray(d.logs) && d.logs.length > 0) {
+        progressLogs.value = d.logs;
+      }
+      if (d.archive_name) progressArchiveName.value = d.archive_name;
+      if (typeof d.elapsed === 'number' && d.elapsed > progressElapsed.value) {
+        progressElapsed.value = d.elapsed;
+      }
+      scrollBackupTerminal();
+
+      if (d.status === 'success') {
+        progressFinished.value = true;
+        progressPercent.value = 100;
+        const unverified = action === 'restore' && d.result?.verified !== true;
+        restoreRequiresReload.value = action === 'restore';
+        progressHasError.value = unverified;
+        if (unverified && d.result?.discrepancies) {
+          progressLogs.value = [...progressLogs.value, JSON.stringify(d.result.discrepancies, null, 2)];
+          scrollBackupTerminal();
+        }
+        progressStage.value = unverified ? pageText('pages.restoreNotVerified')
+          : pageText(action === 'backup' ? 'pages.backupCompleted' : 'pages.backupRestoreCompleted');
+        stopProgressTracking();
+        fetchBackupList();
+      } else if (d.status === 'error') {
+        progressFinished.value = true;
+        progressHasError.value = true;
+        if (action === 'restore' && d.require_force === true && archiveName) {
+          forceRequiredFor.value = archiveName;
+          restoreForceCheck.value = false;
+        }
+        progressStage.value = pageText('pages.backupExecutionFailed', { error: d.error || pageText('pages.backupUnknownError') });
+        stopProgressTracking();
+        fetchBackupList();
+      }
+    } catch {
+      if (progressPollTimer === timer) missingStatus();
     } finally {
       pending = false;
     }
@@ -651,6 +687,10 @@ onMounted(() => {
   fetchBackupList();
   checkAndResumeBackupProgress();
 });
+
+// 恢复可能已替换数据库，不能通过浏览器后退或关闭结果弹窗继续使用旧设置。
+onBeforeRouteLeave(() => !restoreSubmitting.value && !restoreRequiresReload.value &&
+  !(backupProgressModalVisible.value && progressAction.value === 'restore' && !progressFinished.value));
 
 onUnmounted(() => {
   stopProgressTracking();

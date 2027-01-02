@@ -638,7 +638,6 @@
             size="small"
             show-size-changer
             @change="handleTableChange"
-            @showSizeChange="handleTableChange"
           />
         </div>
       </div>

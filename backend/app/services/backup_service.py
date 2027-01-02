@@ -1,5 +1,4 @@
 import os
-import sys
 import re
 import json
 import time
@@ -13,14 +12,17 @@ import subprocess
 import tempfile
 from collections import deque
 from functools import wraps
+from uuid import uuid4
 from datetime import datetime
 from typing import Dict, Any, List, Optional
 from urllib.parse import urlparse
 
 from app.config import Config, basedir, clear_system_config_cache, bump_system_config_version
 from app.utils.conn import ConnMongo
-from .backup_archive import read_manifest, stage_restore, install_staged, regular_backup_member
-from .backup_workers import RestoreWorkers, BackupOperationLock
+from .backup_archive import (
+    install_staged, private_archive_writer, publish_archive, read_manifest, regular_backup_member, stage_restore,
+)
+from .backup_workers import RestoreWorkers, BackupOperationLock, RestoreNeedsConfirmation
 
 logger = logging.getLogger('arlv2')
 
@@ -43,6 +45,8 @@ class BackupProgressTracker:
         # 初始化时优先从磁盘读取现有状态，若有正在运行的任务则继承；终态则进入 idle
         disk_state = self._read_from_disk()
         if disk_state and disk_state.get("status") in ["backing_up", "restoring"]:
+            self.operation_id = disk_state.get("operation_id")
+            self.require_force = False
             self.status = disk_state.get("status", "idle")
             self.action = disk_state.get("action")
             self.stage = disk_state.get("stage", "")
@@ -76,6 +80,8 @@ class BackupProgressTracker:
 
     def reset(self, save_disk: bool = True):
         with self._lock:
+            self.operation_id = None
+            self.require_force = False
             self.status = "idle"  # idle | backing_up | restoring | success | error
             self.action = None    # backup | restore
             self.stage = ""
@@ -95,6 +101,8 @@ class BackupProgressTracker:
             end = self.end_time if self.end_time else time.time()
             elapsed = int(end - self.start_time)
         return {
+            "operation_id": self.operation_id,
+            "require_force": self.require_force,
             "status": self.status,
             "action": self.action,
             "stage": self.stage,
@@ -108,8 +116,10 @@ class BackupProgressTracker:
             "end_time": self.end_time
         }
 
-    def start(self, action: str, archive_name: Optional[str] = None):
+    def start(self, action: str, archive_name: Optional[str] = None, operation_id: Optional[str] = None):
         with self._lock:
+            self.operation_id = operation_id or uuid4().hex
+            self.require_force = False
             self.status = "backing_up" if action == "backup" else "restoring"
             self.action = action
             self.stage = "正在初始化工作区..."
@@ -146,12 +156,13 @@ class BackupProgressTracker:
             logger.info(f"[BackupService] {self.stage}: {result}")
             self._save_to_disk(self._build_dict())
 
-    def fail(self, error_msg: str):
+    def fail(self, error_msg: str, *, require_force: bool = False):
         with self._lock:
+            self.require_force = require_force
             self.status = "error"
             self.end_time = time.time()
             self.error = error_msg
-            self.stage = f"执行失败: {error_msg}"
+            self.stage = f"异常失败: {error_msg}"
             timestamp = datetime.now().strftime('%H:%M:%S')
             self.logs.append(f"[{timestamp}] ❌ 发生错误: {error_msg}")
             logger.error(f"[BackupService] Task failed: {error_msg}")
@@ -160,13 +171,7 @@ class BackupProgressTracker:
     def get_state(self) -> Dict[str, Any]:
         disk_state = self._read_from_disk()
         if disk_state:
-            with self._lock:
-                self.status = disk_state.get("status", self.status)
-                self.percent = disk_state.get("percent", self.percent)
-                self.stage = disk_state.get("stage", self.stage)
-                self.action = disk_state.get("action", self.action)
-                self.logs = disk_state.get("logs", self.logs)
-
+            # 读请求可能拿到前一操作的快照，不能将它写回后台线程的活动状态。
             start_time = disk_state.get("start_time")
             end_time = disk_state.get("end_time")
             if start_time:
@@ -372,7 +377,7 @@ def run_command_streaming(cmd: List[str], stage_prefix: str, pct_start: int, pct
 
 
 @exclusive_backup_operation
-def create_backup_archive(include_screenshots: bool = True, note: str = "") -> Dict[str, Any]:
+def create_backup_archive(include_screenshots: bool = True, note: str = "", *, operation_id=None) -> Dict[str, Any]:
     """
     执行全量一键备份的核心实现函数
     """
@@ -385,11 +390,16 @@ def create_backup_archive(include_screenshots: bool = True, note: str = "") -> D
         rand_suffix = hashlib.md5(f"{time.time()}_{os.getpid()}".encode()).hexdigest()[:6]
         archive_name = f"arl_backup_{timestamp_str}_{rand_suffix}.tar.gz"
         
-        progress_tracker.start("backup", archive_name)
+        progress_tracker.start("backup", archive_name, operation_id)
         progress_tracker.update("正在准备备份临时工作区...", 10, "创建临时工作目录")
         
         backup_dir = get_backup_dir()
         work_dir = tempfile.mkdtemp(prefix=".work_", dir=backup_dir)
+        # 在导出前验证实际挂载支持排他发布；探针仅存在于私有工作目录。
+        probe = os.path.join(work_dir, '.probe')
+        with private_archive_writer(probe):
+            pass
+        publish_archive(probe, os.path.join(work_dir, '.published'))
         
         # 1. 采集 MongoDB 集合文档元数据
         progress_tracker.update("正在提取数据库文档计数与元数据...", 15, "统计集合与资产总数")
@@ -514,13 +524,12 @@ def create_backup_archive(include_screenshots: bool = True, note: str = "") -> D
         # 8. 打包最终发布归档包
         progress_tracker.update("正在整合并压缩生成最终备份归档包...", 90, f"创建归档文件: {archive_name}")
         staged_path = os.path.join(work_dir, archive_name)
-        with tarfile.open(staged_path, "w:gz") as final_tar:
+        with private_archive_writer(staged_path) as stream, tarfile.open(fileobj=stream, mode="w:gz") as final_tar:
             for item in ("manifest.json", *file_map.values()):
                 final_tar.add(os.path.join(work_dir, item), arcname=item)
 
         total_size = os.path.getsize(staged_path)
-        # 与上传接口一致：关闭归档后原子发布，遇到同名文件绝不覆盖。
-        os.link(staged_path, os.path.join(backup_dir, archive_name))
+        publish_archive(staged_path, os.path.join(backup_dir, archive_name))
         progress_tracker.update("备份包整合封装完成", 98, f"备份文件生成完毕 (总大小: {round(total_size / 1024 / 1024, 2)} MB)")
         
         result_payload = {
@@ -629,26 +638,25 @@ def delete_backup_file(filename: str) -> bool:
 
 
 @exclusive_backup_operation
-def restore_backup_archive(archive_path: str, force: bool = False) -> Dict[str, Any]:
+def restore_backup_archive(archive_path: str, force: bool = False, *, operation_id=None) -> Dict[str, Any]:
     """
     执行数据恢复的核心实现函数（基于 --drop 完全覆盖模式）
     """
-    if not os.path.isfile(archive_path):
-        raise FileNotFoundError(f"备份文件不存在: {archive_path}")
-        
     if not _task_lock.acquire(blocking=False):
         raise RuntimeError("系统当前已有备份或恢复任务正在执行，请稍候再试。")
         
     work_dir = None
     try:
         archive_name = os.path.basename(archive_path)
-        progress_tracker.start("restore", archive_name)
+        progress_tracker.start("restore", archive_name, operation_id)
+        if not os.path.isfile(archive_path):
+            raise FileNotFoundError(f"备份文件不存在: {archive_path}")
         progress_tracker.update("正在进行前置运行状态预检...", 5, "校验当前扫描任务")
         
-        # 1. 前置预检：扫描运行中任务
+        # 1. 前置预检：检查未完成任务
         running_count = get_running_task_count()
         if running_count > 0 and not force:
-            raise RuntimeError(f"系统当前有 {running_count} 个运行中或排队中的任务！请等待完成后再恢复。")
+            raise RestoreNeedsConfirmation(f"系统当前有 {running_count} 个进行中或排队中的任务！请等待完成后再恢复。")
 
         # 所有归档层级、哈希和目标目录均先校验；恶意包不得触发停任务或 --drop。
         progress_tracker.update("正在解包归档并校验完整性...", 15, "校验备份构件与恢复目录")
@@ -741,7 +749,7 @@ def restore_backup_archive(archive_path: str, force: bool = False) -> Dict[str, 
 
     except Exception as e:
         logger.exception(f"恢复备份失败: {e}")
-        progress_tracker.fail(str(e))
+        progress_tracker.fail(str(e), require_force=isinstance(e, RestoreNeedsConfirmation))
         raise
     finally:
         if work_dir and os.path.isdir(work_dir):

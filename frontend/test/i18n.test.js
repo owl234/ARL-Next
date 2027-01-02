@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test, { afterEach } from 'node:test';
 import vm from 'node:vm';
+import { CanceledError } from 'axios';
 import { computed, reactive, ref } from 'vue';
 import { parse, compileScript } from 'vue/compiler-sfc';
 import { DEFAULT_LOCALE, LOCALE_STORAGE_KEY, i18n, initializeLocale, setLocale } from '../src/i18n/index.js';
@@ -265,7 +266,7 @@ function requestClient() {
     response: { use: (ok, fail) => { hooks.response = { ok, fail }; } },
   } };
   vm.runInNewContext(source.replace(/^import .*;$/gm, '').replace('export default request;', ''), {
-    axios: { create: () => client }, i18n, localStorage: store, Promise,
+    axios: { create: () => client, CanceledError }, i18n, localStorage: store, Promise,
     message: { warning: value => messages.push(value), error: value => messages.push(value) },
     setTimeout: callback => redirects.push(callback), window: { location: { href: '' } },
   });
@@ -281,14 +282,14 @@ test('公共请求仍保留 API 前缀和 Token，请求内容不受语言影响
   assert.equal(config.data.name, '原始任务名');
 });
 
-test('登录 401 交给页面处理，其他 401 只提示和清理登录态一次并保留语言', () => {
+test('登录 401 交给页面处理，其他 401 只提示和清理登录态一次并保留语言', async () => {
   const api = requestClient();
   setLocale('en-US');
   const loginResponse = { data: { code: 401 }, config: { url: '/api/user/login' } };
   assert.equal(api.hooks.response.ok(loginResponse), loginResponse.data);
   assert.equal(api.store.getItem('token'), 'fixture-token');
-  api.hooks.response.ok({ data: { code: 401 }, config: { url: '/api/task/' } });
-  api.hooks.response.ok({ data: { code: 401 }, config: { url: '/api/task/' } });
+  await assert.rejects(api.hooks.response.ok({ data: { code: 401 }, config: { url: '/api/example' } }), CanceledError);
+  await assert.rejects(api.hooks.response.ok({ data: { code: 401 }, config: { url: '/api/example' } }), CanceledError);
   assert.deepEqual(api.messages, ['Your session has expired or is invalid. Please sign in again.']);
   assert.equal(api.redirects.length, 1);
   assert.equal(api.store.getItem('token'), null);

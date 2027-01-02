@@ -206,3 +206,21 @@ test('component pagination skips aggregation and preserves existing global metri
   assert.equal(ctx.pagination.current, 2);
   assert.equal(ctx.taskMetricCounts.total, 9);
 });
+
+test('静默轮询不接管尚未完成的手动刷新，切换页签后旧请求不提示', async () => {
+  for (const swap of [false, true]) {
+    let unblock;
+    const ctx = component(() => new Promise(resolve => { unblock = resolve; }));
+    const errors = [];
+    ctx.message.error = k => errors.push(k);
+    ctx.startPolling();
+    const pending = ctx.fetchEnterpriseTasks();
+    await tick();
+    if (swap) ctx.activeMainTab.value = 'task';
+    else ctx.poll();
+    unblock({ code: 500 });
+    await pending;
+    assert.equal(errors.length, swap ? 0 : 1);
+    assert.equal(ctx.enterpriseLoading.value, false);
+  }
+});

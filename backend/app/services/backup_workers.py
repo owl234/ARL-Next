@@ -97,6 +97,10 @@ class BackupOperationLock:
         self.release()
 
 
+class RestoreNeedsConfirmation(RuntimeError):
+    """Pending work can be stopped only after explicit confirmation."""
+
+
 class RestoreWorkers:
     def __init__(self, force=False, timeout=30):
         from app.celerytask import celery
@@ -230,7 +234,7 @@ class RestoreWorkers:
             scheduled = self._snapshot('scheduled')
             unfinished = list(self._unfinished())
             if (active or reserved or scheduled or unfinished or queued) and not self.force:
-                raise RuntimeError('存在运行中或排队中的任务，请等待完成或确认强制恢复')
+                raise RestoreNeedsConfirmation('存在进行中或排队中的任务，请等待完成或确认强制恢复')
 
             # A prefetched request can still enter a pool child. Let these
             # settle before identifying the processes that must actually exit.

@@ -480,13 +480,14 @@ export function createTabStateCache({
   /**
    * 更新内存数据缓存
    */
-  const updateMemoryCache = (tabKey, dataSourceList, total, pageSize, page = getTabPage(tabKey)) => {
+  const updateMemoryCache = (tabKey, dataSourceList, total, pageSize, page = getTabPage(tabKey), totalQuery = null) => {
     if (!tabKey) return;
     memoryDataCache[tabKey] = {
       dataSource: Array.isArray(dataSourceList) ? [...dataSourceList] : [],
       total: total || 0,
       pageSize: typeof pageSize === 'number' && pageSize > 0 ? pageSize : undefined,
       page,
+      totalQuery,
       isLoaded: true
     };
   };

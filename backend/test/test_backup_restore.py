@@ -142,16 +142,17 @@ class TestBackupRestore(unittest.TestCase):
                 self.assertEqual(len(list_all_backups()), 0)
 
     def test_restore_blocked_on_running_tasks(self):
-        with tempfile.NamedTemporaryFile("w+", suffix=".tar.gz", delete=False) as f:
-            archive_path = f.name
-        try:
-            with patch("app.services.backup_service.get_running_task_count", return_value=3):
-                with self.assertRaises(RuntimeError) as cm:
-                    restore_backup_archive(archive_path, force=False)
-                self.assertIn("3 个运行中或排队中的任务", str(cm.exception))
-        finally:
-            if os.path.exists(archive_path):
-                os.remove(archive_path)
+        with tempfile.TemporaryDirectory() as root:
+            archive_path = os.path.join(root, 'fixture.tar.gz')
+            with open(archive_path, 'wb') as archive:
+                archive.write(b'fixture')
+            with (
+                patch('app.services.backup_service.get_backup_dir', return_value=root),
+                patch('app.services.backup_service.STATUS_FILE', os.path.join(root, 'status.json')),
+                patch('app.services.backup_service.get_running_task_count', return_value=3),
+                self.assertRaisesRegex(RuntimeError, '3 个进行中或排队中的任务'),
+            ):
+                restore_backup_archive(archive_path, force=False)
 
 
 if __name__ == "__main__":

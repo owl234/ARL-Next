@@ -529,7 +529,13 @@ ARL-Next 集成了 Model Context Protocol，同时支持 **Streamable HTTP (`202
 - MCP Scope、有效期和工具开关拒绝非法输入；局部策略更新保留未提交的开关。搜索条件按文字匹配，列表分页限制为 1–100 条。
 - MCP 请求体最大 16 MiB；每个会话最多 16 个在途请求、服务最多 64 个。请求在发出 202 前进入处理队列，断连后已接收的执行仍计入容量，无法投递的回复有超时清理。
 
-## 7. 备份恢复时的任务处理
+## 7. 备份归档与恢复
+
+`POST /api/backup/create`、`POST /api/backup/upload` 和 CLI 创建的归档在备份目录内以 `0600`（仅属主可读写）暂存，关闭后再发布，不覆盖同名文件。若挂载目录不支持硬链接，系统会尝试排他重命名；若无法保证权限或防止覆盖，则停止发布。上传遇到同名文件返回 HTTP `409`，写入或发布失败返回 HTTP `500`。已有归档的权限不会自动变更。
+
+`POST /api/backup/create` 和 `POST /api/backup/restore` 受理时返回 `data.operation_id`，仅表示已提交。`GET /api/backup/status` 返回最近一次操作的快照，不保存历史。只使用 `data.operation_id` 与提交结果一致的快照；状态被替换或不可用不代表操作失败，重试前应先核实结果。
+
+恢复预检可能在受理后发现队列中仍有工作。同步冲突或异步错误中的 `data.require_force=true` 表示允许在明确确认终止任务后重新提交 `force=true`，不得自动重试。恢复的 `data.status=success` 表示已执行，只有 `data.result.verified=true` 表示集合计数通过核对；否则应检查差异并重新加载设置，不应直接重复恢复。
 
 恢复先校验完整归档，再暂停扫描队列消费并检查 Worker、运行任务和排队任务。存在未完成任务时需要 `force=true`；强制恢复会撤销运行、预取、定时和排队任务，并等待 Worker 确认停止后才执行 `mongorestore --drop`。恢复期间队列保持暂停，恢复前数据对应的剩余消息在恢复后清理，未完成任务状态置为已停止，再恢复消费。
 

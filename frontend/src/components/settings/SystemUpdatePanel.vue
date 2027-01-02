@@ -557,7 +557,13 @@ const handleStartUpdateClick = async () => {
   startUpdate();
 };
 
+// 面板由 KeepAlive 缓存；已离开页面的异步回调不能结束下一次更新。
+let updateSession = null;
 const stopUpdateTimers = () => {
+  const previous = updateSession;
+  updateSession = null;
+  previous?.cancel?.();
+  updateButtonLoading.value = false;
   if (updatePollInterval.value) {
     clearInterval(updatePollInterval.value);
     updatePollInterval.value = null;
@@ -607,11 +613,16 @@ const scrollToBottom = () => {
 const startUpdate = async (reattachLogToken = '') => {
   const isReattach = typeof reattachLogToken === 'string' && Boolean(reattachLogToken);
   if (!isReattach && updateButtonLoading.value) return;
+  stopUpdateTimers();
+  const session = {};
+  updateSession = session;
+  const isCurrent = () => updateSession === session;
   if (!isReattach) updateButtonLoading.value = true;
   try {
     let token = '';
     if (!isReattach) {
       const res = await request.post('/api/system_config/request_update_token');
+      if (!isCurrent()) return;
       if (res.code !== 200) {
         message.error(res.message || pageText('pages.failedToObtainUpdateToken'));
         updateButtonLoading.value = false;
@@ -636,8 +647,8 @@ const startUpdate = async (reattachLogToken = '') => {
     updateElapsedSeconds.value = 0;
     currentStageKey.value = 'pages.preparingTheUpdateEnvironment';
 
-    stopUpdateTimers();
     updateTimer.value = setInterval(() => {
+      if (!isCurrent()) return;
       updateElapsedSeconds.value++;
     }, 1000);
 
@@ -646,11 +657,16 @@ const startUpdate = async (reattachLogToken = '') => {
       const triggerUrl = '/update_stream/trigger';
       const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
       const timeout = controller ? setTimeout(() => controller.abort(), 30000) : null;
+      session.cancel = () => {
+        if (timeout !== null) clearTimeout(timeout);
+        controller?.abort();
+      };
       try {
         const triggerRes = await fetch(triggerUrl, {
           method: 'POST', headers: { 'X-Update-Token': token }, signal: controller?.signal,
         });
         const triggerData = await triggerRes.json().catch(() => ({}));
+        if (!isCurrent()) return;
         if (controller?.signal.aborted) throw new Error('Update trigger timed out');
         if (!triggerRes.ok) {
           if (triggerRes.status === 409 && triggerData.error_code === 'pinned_tag') {
@@ -689,6 +705,7 @@ const startUpdate = async (reattachLogToken = '') => {
         }
         if (typeof hasStoredLogToken !== 'undefined') hasStoredLogToken.value = true;
       } catch (e) {
+        if (!isCurrent()) return;
         if (controller?.signal.aborted) {
           updateLogs.value += pageText('pages.updateTriggerTimeout');
           finishUpdate('pages.updateTriggerTimeout', { hasError: true });
@@ -699,6 +716,7 @@ const startUpdate = async (reattachLogToken = '') => {
         finishUpdate('pages.cannotConnectToUpdateService', { hasError: true });
         return;
       } finally {
+        session.cancel = null;
         if (timeout !== null) clearTimeout(timeout);
       }
     }
@@ -710,15 +728,20 @@ const startUpdate = async (reattachLogToken = '') => {
     const stallThreshold = typeof POLL_STALL_THRESHOLD !== 'undefined' ? POLL_STALL_THRESHOLD : 25;
     let pollInFlight = false;
     const pollOnce = async () => {
-      if (pollInFlight || updateFinished.value) return;
+      if (!isCurrent() || pollInFlight || updateFinished.value) return;
       pollInFlight = true;
       const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
       const abortTimer = controller && typeof setTimeout === 'function' ? setTimeout(() => controller.abort(), 8000) : null;
+      session.cancel = () => {
+        if (abortTimer) clearTimeout(abortTimer);
+        controller?.abort();
+      };
       try {
         const pollUrl = `/update_stream/log?offset=${logByteOffset.value}`;
         const fetchOpts = { headers: { 'X-Update-Read-Token': logToken } };
         if (controller) fetchOpts.signal = controller.signal;
         const logRes = await fetch(pollUrl, fetchOpts);
+        if (!isCurrent()) return;
         if (!logRes.ok) {
           if (logRes.status === 403) {
             finishUpdate('pages.failedToObtainUpdateToken', { hasError: true });
@@ -752,6 +775,7 @@ const startUpdate = async (reattachLogToken = '') => {
         const contentType = logRes.headers.get("content-type") || "";
         if (contentType.includes("application/json")) {
           const data = await logRes.json();
+          if (!isCurrent()) return;
           if (data.offset !== undefined && data.offset >= logByteOffset.value) {
             logByteOffset.value = data.offset;
           }
@@ -785,6 +809,7 @@ const startUpdate = async (reattachLogToken = '') => {
           }
         } else {
           const logText = await logRes.text();
+          if (!isCurrent()) return;
           updateLogs.value = logText;
           scrollToBottom();
           if (logText.includes('[DONE]')) {
@@ -798,6 +823,7 @@ const startUpdate = async (reattachLogToken = '') => {
           }
         }
       } catch (err) {
+        if (!isCurrent()) return;
         if (typeof consecutivePollFailures !== 'undefined') {
           consecutivePollFailures.value += 1;
           if (consecutivePollFailures.value >= stallThreshold && typeof pollDisconnectStalled !== 'undefined') {
@@ -810,6 +836,7 @@ const startUpdate = async (reattachLogToken = '') => {
           scrollToBottom();
         }
       } finally {
+        session.cancel = null;
         if (abortTimer && typeof clearTimeout === 'function') clearTimeout(abortTimer);
         pollInFlight = false;
       }
@@ -821,6 +848,7 @@ const startUpdate = async (reattachLogToken = '') => {
     }
 
   } catch (e) {
+    if (!isCurrent()) return;
     message.error(pageText('pages.failedToStartUpdateLabel2'));
     console.error(e);
     updateButtonLoading.value = false;
@@ -856,6 +884,7 @@ onMounted(() => {
 });
 
 onDeactivated(() => {
+  stopUpdateTimers();
   hasDeactivated = true;
 });
 

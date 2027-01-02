@@ -111,12 +111,16 @@ for (const name of ['GroupAssetsDetail', 'AssetSearch']) {
     assert.equal(c.loading.value, true);
   });
   check('failed page is not silently shown as previous page', async (c) => {
+    const first = c.load();
+    c.pending.shift().resolve(row(1));
+    await first;
     c.page(2, 10);
     c.pending[0].resolve({ code: 500, message: 'fixture' });
     await tick();
     assert.equal(c.errors.length, 1);
     assert.equal(c.dataSource.value.length, 0);
-    assert.equal(c.pagination.total, 0);
+    assert.equal(c.pagination.total, 40);
+    assert.equal(c.pagination.failed, true);
     c.page(2, 10);
     assert.equal(c.pending.length, 2);
   });

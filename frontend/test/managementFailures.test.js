@@ -162,6 +162,7 @@ test('restore: zero displayed jobs is not consent to force', async () => {
   const c = setup(
     backup,
     {
+      canForceRestore: ref(false), restoreSubmitting: ref(false), forceRequiredFor: ref(''),
       selectedRestoreBackup: ref({ filename: 'fixture' }),
       restoreForceCheck: ref(false),
       backupRunningTasks: ref(0),
@@ -188,6 +189,7 @@ for (const verified of [false, true, undefined])
       {
         setInterval: (cb) => timers.push(cb),
         clearInterval: noop,
+        restoreRequiresReload: ref(false),
         scrollBackupTerminal: noop,
         fetchBackupList: noop,
         request: {
@@ -242,6 +244,7 @@ for (const [group, fn, key] of [
       },
       [
         'cloneDeep',
+        'mergePerformanceTargets',
         group + 'Loading',
         group + 'SaveLoading',
         group + 'Baseline',
@@ -292,6 +295,7 @@ test('restore: ignore a late result from a previous poll session', async () => {
     {
       setInterval: (cb) => timers.push(cb),
       clearInterval: noop,
+      restoreRequiresReload: ref(false),
       scrollBackupTerminal: noop,
       fetchBackupList: noop,
       request: { get: () => new Promise((resolve) => (reply = resolve)) },
@@ -322,4 +326,67 @@ test('restore: ignore a late result from a previous poll session', async () => {
   await wait;
   assert.equal(c.progressFinished.value, false);
   assert.equal(c.progressArchiveName.value, 'second');
+});
+
+for (const kind of ['unverified', 'force', 'different-id', 'unavailable']) {
+  test(`restore: ${kind} terminates tracking without reporting verified success`, async () => {
+    const timers = [];
+    const c = setup(backup, {
+      setInterval: cb => timers.push(cb), clearInterval: noop,
+      scrollBackupTerminal: noop, fetchBackupList: noop,
+      restoreRequiresReload: ref(false), forceRequiredFor: ref(''), restoreForceCheck: ref(false),
+      request: { get: async () => {
+        if (kind === 'unavailable') throw new Error('offline');
+        return { code: 200, data: {
+          operation_id: kind === 'different-id' ? 'other' : 'original',
+          action: 'restore', archive_name: 'fixture', require_force: kind === 'force',
+          status: kind === 'force' ? 'error' : 'success', result: { verified: kind !== 'unverified' },
+        } };
+      } },
+    }, ['progressAction', 'progressStage', 'progressPercent', 'progressElapsed', 'progressLogs',
+      'progressFinished', 'progressHasError', 'progressArchiveName', 'backupProgressModalVisible',
+      'progressPollTimer', 'progressElapsedTimer', 'stopProgressTracking', 'startProgressTracking']);
+    c.startProgressTracking('restore', 'fixture', false, 'original');
+    for (let i = 0; i < 3; i++) await timers[1]();
+    assert.equal(c.progressFinished.value, true);
+    assert.equal(c.progressPollTimer, null);
+    assert.equal(c.progressElapsedTimer, null);
+    assert.equal(c.progressHasError.value, true);
+    assert.equal(c.forceRequiredFor.value, kind === 'force' ? 'fixture' : '');
+    assert.equal(c.restoreRequiresReload.value, kind !== 'force');
+  });
+}
+
+test('AssetScope: 每页条数变化和翻页共用一个 change 事件', () => {
+  const raw = fs.readFileSync(new URL('../src/views/AssetScope.vue', import.meta.url), 'utf8');
+  const template = parse(raw).descriptor.template.content;
+  const paginator = template.match(/<a-pagination\b[^>]*@change="handleTableChange"[^>]*\/>/);
+  assert.ok(paginator);
+  assert.doesNotMatch(paginator[0], /@show-size-change|@showSizeChange/);
+});
+
+test('队列冲突只允许在同一归档重新确认，不能隐式授权或串到其他归档', async () => {
+  const calls = [];
+  const c = setup(backup, {
+    computed: get => ({ get value() { return get(); } }),
+    request: { post: async (_, payload) => { calls.push(payload.force); return { code: 200, data: { operation_id: 'new' } }; } },
+    startProgressTracking: (action, name, resume, id) => {
+      assert.equal(name, c.selectedRestoreBackup.value.filename);
+      assert.equal(id, 'new');
+    },
+  }, ['backupRunningTasks', 'restoreSubmitting', 'restoreForceCheck', 'restoreModalVisible', 'restoreConfirmInput',
+    'selectedRestoreBackup', 'forceRequiredFor', 'canForceRestore', 'openRestoreModal', 'handleExecuteRestore']);
+  c.forceRequiredFor.value = 'a';
+  c.openRestoreModal({ filename: 'a' });
+  assert.equal(c.canForceRestore.value, true);
+  assert.equal(c.restoreForceCheck.value, false);
+  c.restoreForceCheck.value = true;
+  c.openRestoreModal({ filename: 'b' });
+  assert.equal(c.canForceRestore.value, false);
+  assert.equal(c.restoreForceCheck.value, false);
+  c.openRestoreModal({ filename: 'a' });
+  c.restoreForceCheck.value = true;
+  await Promise.all([c.handleExecuteRestore(), c.handleExecuteRestore()]);
+  assert.deepEqual(calls, [true]);
+  assert.equal(c.canForceRestore.value, false);
 });

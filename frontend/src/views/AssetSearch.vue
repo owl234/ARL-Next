@@ -753,7 +753,10 @@
 
       </template>
       <template #emptyText>
-        <ArlEmpty
+        <a-button v-if="pagination.failed" type="link" :loading="loading" @click="fetchData()">
+          {{ assetText('pages.retryPage', { page: pagination.current }) }}
+        </a-button>
+        <ArlEmpty v-else
           :description="!scopeResolution.ready
             ? (scopeMode === 'group' ? assetText('assets.orgGroupScopeEmptyHint') : assetText('assets.scopeSelectEmptyHint'))
             : assetText('assets.noAssetData')"
@@ -1315,7 +1318,7 @@ const currentTabLabel = computed(() => {
   return tab ? tab.label : assetText('tasks.assets');
 });
 const globalPageSize = useGlobalPageSize(10);
-const pagination = reactive({ current: 1, pageSize: globalPageSize.value, total: 0 });
+const pagination = reactive({ current: 1, pageSize: globalPageSize.value, total: 0, totalQuery: null, failed: false });
 let lastFetchedPage = 1;
 let lastFetchedSize = globalPageSize.value;
 
@@ -1963,6 +1966,8 @@ let fetchReqSeq = 0;
 const fetchData = async () => {
   const currentTab = effectiveTab.value;
   const reqSeq = typeof fetchReqSeq === 'number' ? ++fetchReqSeq : 0;
+  let totalQuery = null;
+  pagination.failed = false;
   const config = tabConfig[currentTab];
   if (!config) {
     loading.value = false;
@@ -2004,6 +2009,8 @@ const fetchData = async () => {
       params.order = orderParam;
     }
     const endpoint = typeof resolveEndpointUrl === 'function' ? resolveEndpointUrl(config.url) : config.url;
+    // 总数只属于同一范围和筛选条件，翻页失败不能把它误报为零。
+    totalQuery = JSON.stringify([currentTab, endpoint, { ...params, page: undefined }]);
     const res = await request.get(endpoint, { params });
     if (!isCurrent()) return;
 
@@ -2021,6 +2028,7 @@ const fetchData = async () => {
       }
       dataSource.value = items;
       pagination.total = total;
+      pagination.totalQuery = totalQuery;
       lastFetchedPage = pagination.current;
       lastFetchedSize = pagination.pageSize;
       const labelFn = typeof formatSelectionLabel === 'function'
@@ -2028,7 +2036,7 @@ const fetchData = async () => {
         : (row) => getAssetRecordDisplayLabel(currentTab, row);
       selectionTracker.rememberRows(items, getAssetRowKey, labelFn);
       rememberSiteSelectionUrls(items);
-      tabCache.updateMemoryCache(currentTab, dataSource.value, pagination.total, pagination.pageSize, pagination.current);
+      tabCache.updateMemoryCache(currentTab, dataSource.value, pagination.total, pagination.pageSize, pagination.current, totalQuery);
       tabCache.saveCurrentTab(currentTab, searchForm.value, pagination.current, typeof sortState !== 'undefined' ? { ...sortState } : undefined);
     } else {
       throw new Error('List request failed');
@@ -2036,7 +2044,8 @@ const fetchData = async () => {
   } catch (error) {
     if (!isCurrent()) return;
     dataSource.value = [];
-    pagination.total = 0;
+    pagination.failed = true;
+    if (!totalQuery || totalQuery !== pagination.totalQuery) pagination.total = 0;
     lastFetchedPage = 0;
     tabCache.invalidateMemoryCache?.(currentTab);
     message.error(assetText('tasks.failedToLoadAssetData'));
@@ -2356,6 +2365,8 @@ watch(activeTab, (newVal, oldVal) => {
       loading.value = false;
       dataSource.value = cached.dataSource;
       pagination.total = cached.total;
+      pagination.totalQuery = cached.totalQuery;
+      pagination.failed = false;
       lastFetchedPage = pagination.current;
       lastFetchedSize = pagination.pageSize;
     } else {
@@ -2410,6 +2421,8 @@ onMounted(() => {
         loading.value = false;
         dataSource.value = cached.dataSource;
         pagination.total = cached.total;
+        pagination.totalQuery = cached.totalQuery;
+        pagination.failed = false;
         lastFetchedPage = pagination.current;
         lastFetchedSize = pagination.pageSize;
       } else {

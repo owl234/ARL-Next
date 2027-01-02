@@ -56,6 +56,7 @@ test('备份和恢复切换语言后保持请求参数、强制恢复选项和�
       createBackupForm: reactive({ includeScreenshots: false, note: ' fixture note ' }),
       backupLoading: ref(false), createBackupModalVisible: ref(true),
       selectedRestoreBackup: ref({ filename: 'arl_backup_fixture.tar.gz' }),
+      restoreSubmitting: ref(false), forceRequiredFor: ref(''), canForceRestore: ref(true),
       restoreForceCheck: ref(true), backupRunningTasks: ref(2), restoreModalVisible: ref(true),
       startProgressTracking: (...args) => tracking.push(args),
     });
@@ -65,7 +66,7 @@ test('备份和恢复切换语言后保持请求参数、强制恢复选项和�
       { url: '/api/backup/create', payload: { include_screenshots: false, note: 'fixture note' } },
       { url: '/api/backup/restore', payload: { filename: 'arl_backup_fixture.tar.gz', force: true } },
     ]);
-    assert.deepEqual(tracking, [['backup'], ['restore', 'arl_backup_fixture.tar.gz']]);
+    assert.deepEqual(tracking, [['backup', '', false, undefined], ['restore', 'arl_backup_fixture.tar.gz', false, undefined]]);
     assert.equal(page.context.backupLoading.value, false);
     assert.equal(page.context.createBackupModalVisible.value, false);
     assert.equal(page.context.restoreModalVisible.value, false);
@@ -83,7 +84,7 @@ test('备份进度恢复保留已有进度，忽略空闲状态和更低百分�
     request: { async get(url) { assert.equal(url, '/api/backup/status'); return { code: 200, data: replies.shift() }; } },
     progressAction: ref('backup'), progressPercent: ref(42), progressStage: ref('fixture backend stage'),
     progressElapsed: ref(17), progressLogs: ref(['fixture backend log']), progressFinished: ref(false),
-    progressHasError: ref(false), progressArchiveName: ref('arl_backup_fixture.tar.gz'),
+    restoreRequiresReload: ref(false), progressHasError: ref(false), progressArchiveName: ref('arl_backup_fixture.tar.gz'),
     backupProgressModalVisible: ref(false), progressPollTimer: null, progressElapsedTimer: null,
     setInterval: (callback) => { timers.push(callback); return timers.length; },
     stopProgressTracking: () => { stopped += 1; }, scrollBackupTerminal() {},
@@ -440,7 +441,7 @@ test('更新日志保留原始阶段识别和字节偏移，语言切换不重�
     request: { async post(url) { requests.push(url); return { code: 200, data: { token: 'fixture-update-token' } }; } },
     async fetch(url) { requests.push(url); assert.ok(responses.length); return responses.shift(); },
   });
-  for (const name of ['currentStageKey', 'currentStageTitle', 'applyUpdateStageFromPayload', 'stopUpdateTimers', 'finishUpdate']) page.read(name);
+  for (const name of ['currentStageKey', 'currentStageTitle', 'applyUpdateStageFromPayload', 'updateSession', 'stopUpdateTimers', 'finishUpdate']) page.read(name);
   await page.read('startUpdate')();
   const poll = [...timers.values()].find(timer => timer.ms === 1200).fn;
   await poll(); const firstOfflineLog = page.context.updateLogs.value;

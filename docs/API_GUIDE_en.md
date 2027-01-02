@@ -527,7 +527,13 @@ ARL-Next integrates the Model Context Protocol across **Streamable HTTP (`2025-0
 - Invalid scopes, expiry values and tool switches are rejected. Partial policy updates retain omitted switches. Search filters are literal text and list page sizes are bounded to 1–100.
 - MCP bodies are limited to 16 MiB, with at most 16 in-flight requests per session and 64 per service. Processing is enqueued before HTTP 202; accepted work remains counted after disconnect and undeliverable responses time out.
 
-## 7. Task handling during backup restoration
+## 7. Backup archives and restoration
+
+`POST /api/backup/create`, `POST /api/backup/upload`, and CLI backup creation stage archives under the backup directory with mode `0600` (owner read/write only). Publication occurs after the file is closed and never replaces an existing name. If the mount does not support hard links, the service attempts an exclusive rename. Publication stops if it cannot enforce private permissions or prevent replacement. Uploads return HTTP `409` on a name collision and HTTP `500` on a write or publication failure. Existing archive permissions are not changed automatically.
+
+On acceptance, `POST /api/backup/create` and `POST /api/backup/restore` return `data.operation_id`, not a completion result. `GET /api/backup/status` returns only the most recent snapshot, not a history. Only use a snapshot whose `data.operation_id` matches the accepted operation. A replaced or unavailable snapshot does not indicate failure; check the result before retrying.
+
+Restoration preflight can detect pending queue work after acceptance. A synchronous conflict or asynchronous error with `data.require_force=true` allows resubmission with `force=true` only after explicit confirmation of task termination. Never retry automatically. For restoration, `data.status=success` indicates execution, but only `data.result.verified=true` confirms matching collection counts. Otherwise inspect discrepancies and reload settings rather than repeating the restore.
 
 After validating the entire archive, restoration pauses scan consumers and checks workers, active work and queued work. Pending work requires `force=true`. Forced restoration revokes active, reserved, scheduled and queued tasks, then waits for workers to confirm termination before `mongorestore --drop`. Consumers remain paused throughout restoration. Remaining messages belonging to the old data are cleared, unfinished tasks are marked stopped, and consumption resumes.
 

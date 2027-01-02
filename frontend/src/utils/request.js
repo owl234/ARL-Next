@@ -77,14 +77,18 @@ function triggerUnauthorizedRedirect() {
     }
 }
 
+// 即使另一标签页在延迟跳转前重登，也要结束当前请求并释放去重缓存。
+function redirectPending() {
+    if (isRedirecting && localStorage.getItem('token')) isRedirecting = false;
+    return isRedirecting;
+}
+
+const cancelExpiredRequest = () => Promise.reject(new axios.CanceledError('Session expired'));
+
 // 响应拦截器：统一处理状态码
 request.interceptors.response.use(
     (response) => {
-        // 若已处于登出跳转中，直接挂起后续并发响应，收敛组件层重复报错弹窗
-        if (isRedirecting && localStorage.getItem('token')) isRedirecting = false;
-        if (isRedirecting) {
-            return new Promise(() => {});
-        }
+        if (redirectPending()) return cancelExpiredRequest();
 
         const res = response.data; // 剥离最外层，直接拿核心数据
 
@@ -99,8 +103,7 @@ request.interceptors.response.use(
             if (isStaleSession(response.config)) return res;
             triggerUnauthorizedRedirect();
 
-            // 返回挂起 Promise 阻断后续调用链，实现平滑静默跳转
-            return new Promise(() => {});
+            return cancelExpiredRequest();
         }
 
         if (response.config && response.config.returnFullResponse) {
@@ -110,11 +113,7 @@ request.interceptors.response.use(
         return res;
     },
     (error) => {
-        // 若已处于登出跳转中，直接挂起后续所有并发错误
-        if (isRedirecting && localStorage.getItem('token')) isRedirecting = false;
-        if (isRedirecting) {
-            return new Promise(() => {});
-        }
+        if (redirectPending()) return cancelExpiredRequest();
 
         // 1. 优先捕获真实 HTTP 401 状态码 (网关/代理层异常或标准 RESTful 鉴权失败)
         // 必须优先于 blob 判断，防止导出文件时 401 绕过全局登出重定向
@@ -124,7 +123,7 @@ request.interceptors.response.use(
             }
             if (isStaleSession(error.config || error.response.config)) return Promise.reject(error);
             triggerUnauthorizedRedirect();
-            return new Promise(() => {});
+            return cancelExpiredRequest();
         }
 
         if (error.response?.status === 429 && error.config?.url?.includes('/user/login')) {
