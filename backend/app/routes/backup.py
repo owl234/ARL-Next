@@ -1,6 +1,11 @@
+import gzip
+import logging
 import os
-import threading
+import tarfile
 import tempfile
+import threading
+from uuid import uuid4
+import zlib
 from flask import request, send_file
 from flask_restx import Namespace, fields, reqparse
 from . import ARLResource
@@ -8,6 +13,7 @@ from app.utils import auth
 from app.config import Config
 from app.utils.user import user_login_header
 from app.utils.download_ticket import issue_download_ticket, consume_download_ticket
+from app.services.backup_archive import private_archive_writer, publish_archive
 from app.services.backup_service import (
     create_backup_archive,
     restore_backup_archive,
@@ -29,7 +35,7 @@ create_backup_model = ns.model('CreateBackup', {
 
 restore_model = ns.model('RestoreBackup', {
     'filename': fields.String(required=True, description='备份归档文件名'),
-    'force': fields.Boolean(default=False, description='是否终止运行中及排队中的任务并继续恢复')
+    'force': fields.Boolean(default=False, description='是否终止进行中及排队中的任务并继续恢复')
 })
 
 
@@ -79,7 +85,8 @@ class CreateBackup(ARLResource):
             return {'code': 400, 'message': 'include_screenshots 必须为布尔值，note 必须为不超过 80 字的字符串'}, 400
 
         # 启动后台异步线程执行备份，避免超大备份包耗时过长导致网关 HTTP 504 超时
-        conflict = start_backup_job(create_backup_archive, include_screenshots=include_screenshots, note=note)
+        operation_id = uuid4().hex
+        conflict = start_backup_job(create_backup_archive, operation_id=operation_id, include_screenshots=include_screenshots, note=note)
         if conflict:
             return conflict
 
@@ -87,6 +94,7 @@ class CreateBackup(ARLResource):
             "code": 200,
             "message": "备份任务已成功在后台启动",
             "data": {
+                "operation_id": operation_id,
                 "include_screenshots": include_screenshots,
                 "note": note
             }
@@ -200,23 +208,26 @@ class UploadBackup(ARLResource):
         if not (orig_filename.startswith("arl_backup_") and orig_filename.endswith(".tar.gz")):
             return {"code": 400, "message": "文件名格式不正确，必须为 arl_backup_*.tar.gz 格式"}
 
-        backup_dir = get_backup_dir()
-        dest_path = os.path.join(backup_dir, orig_filename)
-
-        # 先写入私有临时文件，校验成功后发布，不能截断已有备份。
-        fd, temp_path = tempfile.mkstemp(prefix='.upload_', dir=backup_dir)
-        os.close(fd)
         try:
-            file_obj.save(temp_path)
-            manifest = read_archive_manifest(temp_path)
-            # link 原子地拒绝同名文件，防止并发上传互相覆盖。
-            os.link(temp_path, dest_path)
+            backup_dir = get_backup_dir()
+            dest_path = os.path.join(backup_dir, orig_filename)
+            # 硬链接保留暂存文件，排他重命名会移走它；两条路径均由私有目录负责清理。
+            with tempfile.TemporaryDirectory(prefix='.upload_', dir=backup_dir) as work_dir:
+                temp_path = os.path.join(work_dir, 'archive.tar.gz')
+                with private_archive_writer(temp_path) as stream:
+                    file_obj.save(stream)
+                try:
+                    manifest = read_archive_manifest(temp_path)
+                except (ValueError, tarfile.TarError, EOFError, gzip.BadGzipFile, zlib.error) as exc:
+                    return {"code": 400, "message": f"上传的备份包无效或已损坏: {exc}"}
+                size = os.path.getsize(temp_path)
+                publish_archive(temp_path, dest_path)
             return {
                 "code": 200,
                 "message": "备份包上传并校验成功",
                 "data": {
                     "filename": orig_filename,
-                    "size": os.path.getsize(dest_path),
+                    "size": size,
                     "created_at": manifest.get("created_at"),
                     "arl_version": manifest.get("arl_version"),
                     "include_screenshots": manifest.get("include_screenshots", True),
@@ -225,10 +236,9 @@ class UploadBackup(ARLResource):
             }
         except FileExistsError:
             return {"code": 409, "message": "同名备份已存在，请更换文件名"}, 409
-        except Exception as e:
-            return {"code": 400, "message": f"上传的备份包无效或已损坏: {str(e)}"}
-        finally:
-            os.unlink(temp_path)
+        except (OSError, RuntimeError):
+            logging.getLogger(__name__).exception('备份归档写入或发布失败')
+            return {"code": 500, "message": "备份归档保存失败，请检查备份目录的权限和存储空间"}, 500
 
 
 @ns.route('/restore')
@@ -258,12 +268,12 @@ class RestoreBackup(ARLResource):
         if not os.path.isfile(archive_path):
             return {"code": 404, "message": "指定的备份归档文件不存在"}
 
-        # 检查运行中的任务
+        # 检查进行中和排队中的任务
         running_tasks = get_running_task_count()
         if running_tasks > 0 and not force:
             return {
                 "code": 409,
-                "message": f"系统当前有 {running_tasks} 个运行中或排队中的任务，执行覆盖恢复将终止这些任务。",
+                "message": f"系统当前有 {running_tasks} 个进行中或排队中的任务，执行覆盖恢复将终止这些任务。",
                 "data": {
                     "running_tasks": running_tasks,
                     "require_force": True
@@ -271,7 +281,8 @@ class RestoreBackup(ARLResource):
             }
 
         # 启动后台异步线程执行恢复
-        conflict = start_backup_job(restore_backup_archive, archive_path=archive_path, force=force)
+        operation_id = uuid4().hex
+        conflict = start_backup_job(restore_backup_archive, operation_id=operation_id, archive_path=archive_path, force=force)
         if conflict:
             return conflict
 
@@ -279,6 +290,7 @@ class RestoreBackup(ARLResource):
             "code": 200,
             "message": "数据覆盖恢复任务已在后台启动",
             "data": {
+                "operation_id": operation_id,
                 "filename": safe_name,
                 "force": force
             }

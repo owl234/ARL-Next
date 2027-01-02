@@ -658,7 +658,10 @@
       </template>
 
       <template #emptyText>
-        <ArlEmpty :description="assetText('assets.noAssetData')" />
+        <a-button v-if="pagination.failed" type="link" :loading="loading" @click="fetchData()">
+          {{ assetText('pages.retryPage', { page: pagination.current }) }}
+        </a-button>
+        <ArlEmpty v-else :description="assetText('assets.noAssetData')" />
       </template>
     </a-table>
 
@@ -1615,7 +1618,7 @@ const previewImage = ref('');
 const handlePreview = (url) => { previewImage.value = url; previewVisible.value = true; };
 const searchForm = ref({});
 const globalPageSize = useGlobalPageSize(10);
-const pagination = reactive({ current: 1, pageSize: globalPageSize.value, total: 0 });
+const pagination = reactive({ current: 1, pageSize: globalPageSize.value, total: 0, totalQuery: null, failed: false });
 let lastFetchedPage = 1;
 let lastFetchedSize = globalPageSize.value;
 
@@ -2225,11 +2228,23 @@ const tableColumns = computed(() => (columns.value || []).map(col => {
   };
 }));
 
+let fetchReqSeq = 0;
 const fetchData = async () => {
+  const seq = typeof fetchReqSeq === 'number' ? ++fetchReqSeq : 0;
+  let totalQuery = null;
+  pagination.failed = false;
   const config = tabConfig[effectiveTab.value];
-  if (!config) return;
+  if (!config) {
+    loading.value = false;
+    return;
+  }
 
   const currentReqTab = effectiveTab.value;
+  const currentScope = scope_id.value;
+  const isCurrent = () => effectiveTab.value === currentReqTab && scope_id.value === currentScope
+    && (typeof fetchReqSeq !== 'number' || seq === fetchReqSeq);
+  // 即使页码不变，筛选条件也可能已变；请求未完成前不可复用旧切片。
+  tabCache.invalidateMemoryCache?.(effectiveTab.value);
   loading.value = true;
   try {
     // 🚨 修复 2：获取 computed 响应式对象的最新值
@@ -2244,9 +2259,10 @@ const fetchData = async () => {
     if (orderParam) {
       params.order = orderParam;
     }
+    // 总数只属于同一范围和筛选条件，翻页失败不能把它误报为零。
+    totalQuery = JSON.stringify([currentReqTab, config.url, { ...params, page: undefined }]);
     const res = await request.get(config.url, { params });
-    // 竞态防御：若响应到达时 Tab 已切换，丢弃过期响应
-    if (effectiveTab.value !== currentReqTab) return;
+    if (!isCurrent()) return;
 
     if (res.code === 200) {
       const items = res.items || [];
@@ -2258,11 +2274,12 @@ const fetchData = async () => {
           pagination.current = clampedPage;
           lastFetchedPage = clampedPage;
           tabCache.saveCurrentTab(effectiveTab.value, searchForm.value, clampedPage, typeof sortState !== 'undefined' ? { ...sortState } : undefined);
-          return fetchData();
+          return await fetchData();
         }
       }
       dataSource.value = items;
       pagination.total = total;
+      pagination.totalQuery = totalQuery;
       if (!hasActiveFilters) {
         asmCounts[effectiveTab.value] = total;
       }
@@ -2275,17 +2292,21 @@ const fetchData = async () => {
       lastFetchedPage = pagination.current;
       lastFetchedSize = pagination.pageSize;
       // 更新当前 Tab 内存数据缓存并持久化轻量搜索状态
-      tabCache.updateMemoryCache(effectiveTab.value, dataSource.value, pagination.total, pagination.pageSize);
+      tabCache.updateMemoryCache(effectiveTab.value, dataSource.value, pagination.total, pagination.pageSize, pagination.current, totalQuery);
       tabCache.saveCurrentTab(effectiveTab.value, searchForm.value, pagination.current, typeof sortState !== 'undefined' ? { ...sortState } : undefined);
+    } else {
+      throw new Error('List request failed');
     }
   } catch (error) {
-    if (effectiveTab.value === currentReqTab) {
-      message.error(assetText('assets.failedToLoadData'));
-    }
+    if (!isCurrent()) return;
+    dataSource.value = [];
+    pagination.failed = true;
+    if (!totalQuery || totalQuery !== pagination.totalQuery) pagination.total = 0;
+    lastFetchedPage = 0;
+    tabCache.invalidateMemoryCache?.(currentReqTab);
+    message.error(assetText('assets.failedToLoadData'));
   } finally {
-    if (effectiveTab.value === currentReqTab) {
-      loading.value = false;
-    }
+    if (isCurrent()) loading.value = false;
   }
 };
 
@@ -2428,10 +2449,14 @@ watch(activeTab, (newVal, oldVal) => {
     pagination.current = tabCache.getTabPage(newVal) || 1;
 
     // 检查内存数据缓存：若已加载过且单页条数匹配则直接秒开渲染，不重复向后端发请求
-    const cached = tabCache.getMemoryCache(newVal, pagination.pageSize);
+    const cached = tabCache.getMemoryCache(newVal, pagination.pageSize, pagination.current);
     if (cached) {
+      ++fetchReqSeq;
+      loading.value = false;
       dataSource.value = cached.dataSource;
       pagination.total = cached.total;
+      pagination.totalQuery = cached.totalQuery;
+      pagination.failed = false;
       lastFetchedPage = pagination.current;
       lastFetchedSize = pagination.pageSize;
     } else {
@@ -2489,10 +2514,14 @@ watch(scope_id, (newId) => {
         sortState.order = savedSort.order;
         pagination.current = tabCache.getTabPage(effectiveTab.value) || 1;
       }
-      const cached = tabCache.getMemoryCache(effectiveTab.value, pagination.pageSize);
+      const cached = tabCache.getMemoryCache(effectiveTab.value, pagination.pageSize, pagination.current);
       if (cached) {
+        ++fetchReqSeq;
+        loading.value = false;
         dataSource.value = cached.dataSource;
         pagination.total = cached.total;
+        pagination.totalQuery = cached.totalQuery;
+        pagination.failed = false;
         lastFetchedPage = pagination.current;
         lastFetchedSize = pagination.pageSize;
         isScopeSwitching.value = false;

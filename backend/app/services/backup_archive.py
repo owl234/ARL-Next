@@ -1,11 +1,15 @@
-"""Validate backup archives before extracting or replacing application data."""
+"""Publish private backup archives and validate their contents before restore."""
 
+from contextlib import contextmanager
+import errno
 import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import stat
+import sys
 import tarfile
 import tempfile
 
@@ -19,6 +23,43 @@ COMPONENTS = {
 }
 MAX_MANIFEST_BYTES = 1024 * 1024
 MAX_MEMBERS = 1_000_000
+
+
+@contextmanager
+def private_archive_writer(path):
+    """只创建新文件，在写入内容前限定权限，不改变进程级 umask。"""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, 'wb') as stream:
+        os.fchmod(fd, 0o600)
+        if stat.S_IMODE(os.fstat(fd).st_mode) != 0o600:
+            raise PermissionError('备份目录无法保证归档仅属主可读写')
+        yield stream
+
+
+def publish_archive(source, target):
+    """仅发布已关闭的暂存归档，不替换已有文件；暂存目录由调用方清理。"""
+    try:
+        os.link(source, target)
+        return
+    except OSError as exc:
+        if exc.errno not in (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS):
+            raise
+
+    # 普通 POSIX rename 可能覆盖同名归档；只回退到内核提供的排他重命名。
+    import ctypes
+    libc = ctypes.CDLL(None, use_errno=True)
+    src, dst = os.fsencode(source), os.fsencode(target)
+    if sys.platform == 'linux' and hasattr(libc, 'renameat2'):
+        at_fdcwd, rename_noreplace = -100, 1
+        result = libc.renameat2(at_fdcwd, src, at_fdcwd, dst, rename_noreplace)
+    elif sys.platform == 'darwin' and hasattr(libc, 'renamex_np'):
+        rename_excl = 0x00000004
+        result = libc.renamex_np(src, dst, rename_excl)
+    else:
+        raise OSError(errno.ENOTSUP, '备份目录不支持安全发布归档')
+    if result != 0:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code), target)
 
 
 def regular_backup_member(member):
@@ -60,6 +101,15 @@ def read_manifest(archive_path):
             manifest = json.load(stream)
         if not isinstance(manifest, dict) or manifest.get('format_version') != '1.0':
             raise ValueError('不支持的备份格式版本')
+        # Validate the optional report before any destructive restore, not afterwards.
+        stats = manifest.get('mongo_stats', {})
+        if not isinstance(stats, dict) or not isinstance(stats.get('summary', {}), dict):
+            raise ValueError('无效的备份统计信息')
+        counts = stats.get('collections', {})
+        if not isinstance(counts, dict) or any(
+            not name or type(count) is not int or count < 0 for name, count in counts.items()
+        ):
+            raise ValueError('无效的集合计数')
         files = manifest.get('files')
         checksums = manifest.get('checksums')
         if not isinstance(files, dict) or not isinstance(checksums, dict) or 'mongo_dump' not in files:

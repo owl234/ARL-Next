@@ -753,7 +753,10 @@
 
       </template>
       <template #emptyText>
-        <ArlEmpty
+        <a-button v-if="pagination.failed" type="link" :loading="loading" @click="fetchData()">
+          {{ assetText('pages.retryPage', { page: pagination.current }) }}
+        </a-button>
+        <ArlEmpty v-else
           :description="!scopeResolution.ready
             ? (scopeMode === 'group' ? assetText('assets.orgGroupScopeEmptyHint') : assetText('assets.scopeSelectEmptyHint'))
             : assetText('assets.noAssetData')"
@@ -1315,7 +1318,7 @@ const currentTabLabel = computed(() => {
   return tab ? tab.label : assetText('tasks.assets');
 });
 const globalPageSize = useGlobalPageSize(10);
-const pagination = reactive({ current: 1, pageSize: globalPageSize.value, total: 0 });
+const pagination = reactive({ current: 1, pageSize: globalPageSize.value, total: 0, totalQuery: null, failed: false });
 let lastFetchedPage = 1;
 let lastFetchedSize = globalPageSize.value;
 
@@ -1962,8 +1965,14 @@ let fetchReqSeq = 0;
 // 支持全库与资产组/集团四档数据范围的统一检索
 const fetchData = async () => {
   const currentTab = effectiveTab.value;
+  const reqSeq = typeof fetchReqSeq === 'number' ? ++fetchReqSeq : 0;
+  let totalQuery = null;
+  pagination.failed = false;
   const config = tabConfig[currentTab];
-  if (!config) return;
+  if (!config) {
+    loading.value = false;
+    return;
+  }
 
   const resScope = typeof scopeResolution !== 'undefined'
     ? scopeResolution.value
@@ -1976,9 +1985,12 @@ const fetchData = async () => {
     return;
   }
 
-  const currentReqTab = currentTab;
   const currentReqSig = typeof getScopeSignature === 'function' ? getScopeSignature() : 'all';
-  const reqSeq = typeof fetchReqSeq === 'number' ? ++fetchReqSeq : 0;
+  const isCurrent = () => effectiveTab.value === currentTab
+    && (typeof getScopeSignature !== 'function' || currentReqSig === getScopeSignature())
+    && (typeof fetchReqSeq !== 'number' || reqSeq === fetchReqSeq);
+  // 即使页码不变，筛选条件也可能已变；请求未完成前不可复用旧切片。
+  tabCache.invalidateMemoryCache?.(effectiveTab.value);
   loading.value = true;
   try {
     const activeFields = typeof getActiveSearchFields === 'function'
@@ -1997,10 +2009,10 @@ const fetchData = async () => {
       params.order = orderParam;
     }
     const endpoint = typeof resolveEndpointUrl === 'function' ? resolveEndpointUrl(config.url) : config.url;
+    // 总数只属于同一范围和筛选条件，翻页失败不能把它误报为零。
+    totalQuery = JSON.stringify([currentTab, endpoint, { ...params, page: undefined }]);
     const res = await request.get(endpoint, { params });
-    // 竞态防御：若响应到达时 Tab 或数据范围已切换，丢弃过期响应
-    const latestSig = typeof getScopeSignature === 'function' ? getScopeSignature() : 'all';
-    if (effectiveTab.value !== currentReqTab || latestSig !== currentReqSig || (typeof fetchReqSeq === 'number' && reqSeq !== fetchReqSeq)) return;
+    if (!isCurrent()) return;
 
     if (res.code === 200) {
       const items = res.items || [];
@@ -2016,6 +2028,7 @@ const fetchData = async () => {
       }
       dataSource.value = items;
       pagination.total = total;
+      pagination.totalQuery = totalQuery;
       lastFetchedPage = pagination.current;
       lastFetchedSize = pagination.pageSize;
       const labelFn = typeof formatSelectionLabel === 'function'
@@ -2023,19 +2036,21 @@ const fetchData = async () => {
         : (row) => getAssetRecordDisplayLabel(currentTab, row);
       selectionTracker.rememberRows(items, getAssetRowKey, labelFn);
       rememberSiteSelectionUrls(items);
-      tabCache.updateMemoryCache(currentTab, dataSource.value, pagination.total, pagination.pageSize);
+      tabCache.updateMemoryCache(currentTab, dataSource.value, pagination.total, pagination.pageSize, pagination.current, totalQuery);
       tabCache.saveCurrentTab(currentTab, searchForm.value, pagination.current, typeof sortState !== 'undefined' ? { ...sortState } : undefined);
+    } else {
+      throw new Error('List request failed');
     }
   } catch (error) {
-    const latestSig = typeof getScopeSignature === 'function' ? getScopeSignature() : 'all';
-    if (effectiveTab.value === currentReqTab && latestSig === currentReqSig) {
-      message.error(assetText('tasks.failedToLoadAssetData'));
-    }
+    if (!isCurrent()) return;
+    dataSource.value = [];
+    pagination.failed = true;
+    if (!totalQuery || totalQuery !== pagination.totalQuery) pagination.total = 0;
+    lastFetchedPage = 0;
+    tabCache.invalidateMemoryCache?.(currentTab);
+    message.error(assetText('tasks.failedToLoadAssetData'));
   } finally {
-    const latestSig = typeof getScopeSignature === 'function' ? getScopeSignature() : 'all';
-    if (effectiveTab.value === currentReqTab && latestSig === currentReqSig) {
-      loading.value = false;
-    }
+    if (isCurrent()) loading.value = false;
   }
 };
 
@@ -2344,10 +2359,14 @@ watch(activeTab, (newVal, oldVal) => {
     pagination.current = tabCache.getTabPage(currentTab);
 
     // 检查内存数据缓存（同时校验 pageSize）
-    const cached = tabCache.getMemoryCache(currentTab, pagination.pageSize);
+    const cached = tabCache.getMemoryCache(currentTab, pagination.pageSize, pagination.current);
     if (cached) {
+      ++fetchReqSeq;
+      loading.value = false;
       dataSource.value = cached.dataSource;
       pagination.total = cached.total;
+      pagination.totalQuery = cached.totalQuery;
+      pagination.failed = false;
       lastFetchedPage = pagination.current;
       lastFetchedSize = pagination.pageSize;
     } else {
@@ -2396,10 +2415,14 @@ onMounted(() => {
       sortState.order = savedSort.order;
       pagination.current = tabCache.getTabPage(currentTab);
 
-      const cached = tabCache.getMemoryCache(currentTab, pagination.pageSize);
+      const cached = tabCache.getMemoryCache(currentTab, pagination.pageSize, pagination.current);
       if (cached) {
+        ++fetchReqSeq;
+        loading.value = false;
         dataSource.value = cached.dataSource;
         pagination.total = cached.total;
+        pagination.totalQuery = cached.totalQuery;
+        pagination.failed = false;
         lastFetchedPage = pagination.current;
         lastFetchedSize = pagination.pageSize;
       } else {

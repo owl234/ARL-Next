@@ -638,7 +638,6 @@
             size="small"
             show-size-changer
             @change="handleTableChange"
-            @showSizeChange="handleTableChange"
           />
         </div>
       </div>
@@ -1846,17 +1845,17 @@ const checkAndSchedulePoll = () => {
 
 // 拉取表格数据（增加防重与竞态保护）
 let isFetching = false;
-let currentFetchContextId = null;
+let currentFetchContextId = 0;
 
 const fetchData = async (silent = false) => {
-  if (isFetching) return;
+  if (silent && isFetching) return;
   isFetching = true;
   if (!silent) {
     loading.value = true;
   }
 
-  const fetchContextId = activeGroupId.value;
-  currentFetchContextId = fetchContextId;
+  const fetchContextId = ++currentFetchContextId;
+  const group = activeGroupId.value;
 
   try {
     const params = { page: pagination.current, size: pagination.pageSize };
@@ -1866,7 +1865,7 @@ const fetchData = async (silent = false) => {
     const res = await request.get('/asset_scope/', { params });
 
     // 竞态防御：如果上下文 ID 已变更，说明已经切换了集团，直接丢弃本次请求结果
-    if (currentFetchContextId !== fetchContextId) return;
+    if (currentFetchContextId !== fetchContextId || activeGroupId.value !== group) return;
 
     if (res.code === 200) {
       dataSource.value = processScopeItems(res.items || []);
@@ -1877,19 +1876,18 @@ const fetchData = async (silent = false) => {
         (row) => row?.name || row?._id || ''
       );
       checkAndSchedulePoll();
+    } else {
+      throw new Error('Asset group list request failed');
     }
   } catch (error) {
-    if (currentFetchContextId === fetchContextId) {
+    if (!silent && currentFetchContextId === fetchContextId && activeGroupId.value === group) {
+      dataSource.value = [];
       message.error(assetText('assets.failedToLoadAssetGroups'));
     }
   } finally {
     if (currentFetchContextId === fetchContextId) {
       isFetching = false;
-      if (!silent) {
-        loading.value = false;
-      }
-    } else {
-      isFetching = false;
+      loading.value = false;
     }
   }
 };

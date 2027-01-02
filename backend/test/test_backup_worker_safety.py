@@ -157,3 +157,31 @@ def test_pending_count_includes_queued_and_github_tasks(app_env):
     app_env.db.task.insert_many([{'status': 'waiting'}, {'status': 'running'}, {'status': 'done'}])
     app_env.db.github_task.insert_many([{'status': 'waiting'}, {'status': 'stop'}])
     assert env['get_running_task_count']() == 3
+
+
+@pytest.mark.parametrize('pending', ['broker', 'reserved', 'scheduled', 'offline'])
+def test_restore_progress_distinguishes_force_eligible_conflicts(app_env, workers, pending):
+    service, directory = load_backup(app_env)
+    # Use the same worker class as the service, keeping the broker and database isolated.
+    safety = sys.modules['app.services.backup_workers']
+    safety.RESTORE_LOCK = str(app_env.tmp / 'restore.lock')
+    service.RestoreWorkers = safety.RestoreWorkers
+    if pending == 'broker':
+        workers.channel.queue_declare.return_value = ('arltask_heavy', 1, 0)
+    elif pending == 'offline':
+        workers.inspect.active_queues.return_value = None
+    else:
+        getattr(workers.inspect, pending).return_value = {'worker': [{'id': 'fixture'}]}
+    with pytest.raises(RuntimeError):
+        service.restore_backup_archive(str(make_backup(directory)))
+    state = service.progress_tracker.get_state()
+    assert state['status'] == 'error'
+    assert bool(state.get('require_force')) is (pending != 'offline')
+    service.run_command_streaming.assert_not_called()
+    workers.channel.queue_purge.assert_not_called()
+    workers.control.revoke.assert_not_called()
+    first = state['operation_id']
+    service.progress_tracker.start('restore', state['archive_name'])
+    new_state = service.progress_tracker.get_state()
+    assert first and first != new_state['operation_id']
+    assert not new_state['require_force']

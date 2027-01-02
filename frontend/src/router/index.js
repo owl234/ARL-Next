@@ -7,7 +7,8 @@ const routes = [
         name: 'Login',
         component: () => import('../views/Login.vue'),
         beforeEnter: (to, from, next) => {
-            if (localStorage.getItem('token')) {
+            const leavingLayout = from.matched.some(record => record.name === 'Layout');
+            if (localStorage.getItem('token') && !(leavingLayout && to.query.logout === '1')) {
                 next(sanitizeRedirectPath(to.query?.redirect, '/'))
             } else {
                 next()

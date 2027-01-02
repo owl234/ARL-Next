@@ -480,12 +480,14 @@ export function createTabStateCache({
   /**
    * 更新内存数据缓存
    */
-  const updateMemoryCache = (tabKey, dataSourceList, total, pageSize) => {
+  const updateMemoryCache = (tabKey, dataSourceList, total, pageSize, page = getTabPage(tabKey), totalQuery = null) => {
     if (!tabKey) return;
     memoryDataCache[tabKey] = {
       dataSource: Array.isArray(dataSourceList) ? [...dataSourceList] : [],
       total: total || 0,
       pageSize: typeof pageSize === 'number' && pageSize > 0 ? pageSize : undefined,
+      page,
+      totalQuery,
       isLoaded: true
     };
   };
@@ -495,7 +497,7 @@ export function createTabStateCache({
    * @param {string} tabKey
    * @param {number} [expectedPageSize] 期望的单页容量大小，用于多 Tab 切换及分页修改校验
    */
-  const getMemoryCache = (tabKey, expectedPageSize) => {
+  const getMemoryCache = (tabKey, expectedPageSize, expectedPage) => {
     if (typeof canUseMemoryCache === 'function' && !canUseMemoryCache()) {
       return null;
     }
@@ -503,6 +505,7 @@ export function createTabStateCache({
       return null;
     }
     const cached = memoryDataCache[tabKey];
+    if (expectedPage !== undefined && cached.page !== expectedPage) return null;
     if (typeof expectedPageSize === 'number' && expectedPageSize > 0) {
       // 1. 若显式记录了 pageSize 且与当前期望不符，说明是不同分页粒度的历史切片，必须穿透重拉
       if (cached.pageSize && cached.pageSize !== expectedPageSize) {

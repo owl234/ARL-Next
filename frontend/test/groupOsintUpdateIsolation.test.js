@@ -612,6 +612,8 @@ test('GroupAssetsDetail: 切换分组时同步清零 OSINT 更新态并丢弃迟
     'scopeGroupName',
     'scopeType',
     'scopeDomainList',
+    'fetchReqSeq',
+    'loading',
     'boundTaskRecord',
     'taskTarget',
     'fetchBoundTaskDetail',
@@ -627,7 +629,10 @@ test('GroupAssetsDetail: 切换分组时同步清零 OSINT 更新态并丢弃迟
 
   const scopeWatchExpr = parsed.watchExpressions.find((w) => w.startsWith('watch(scope_id,'));
   assert.ok(scopeWatchExpr, 'Missing watch(scope_id, ...)');
+  context.loading.value = true;
   vm.runInContext(scopeWatchExpr, context);
+  assert.equal(vm.runInContext('fetchReqSeq', context), 1);
+  assert.equal(context.loading.value, false);
   vm.runInContext(parsed.lifecycles.get('onActivated'), context);
   vm.runInContext(parsed.lifecycles.get('onDeactivated'), context);
 

@@ -31,7 +31,7 @@ def load_source(monkeypatch, name, relative):
 
 @pytest.fixture
 def app_env(monkeypatch, tmp_path):
-    for name in ('app', 'app.utils', 'app.services', 'app.routes'):
+    for name in ('app', 'app.utils', 'app.services', 'app.routes', 'app.helpers'):
         module = types.ModuleType(name)
         module.__path__ = []
         monkeypatch.setitem(sys.modules, name, module)
@@ -61,6 +61,7 @@ def app_env(monkeypatch, tmp_path):
     for name in ('auth', 'user_login', 'user_login_header', 'user_logout', 'user_refresh_token', 'change_pass'):
         setattr(utils, name, getattr(user, name))
     load_source(monkeypatch, 'app.utils.download_ticket', 'app/utils/download_ticket.py')
+    load_source(monkeypatch, 'app.helpers.asset_scope_filter', 'app/helpers/asset_scope_filter.py')
     load_source(monkeypatch, 'app.mcp_asset', 'app/mcp_asset.py')
     load_source(monkeypatch, 'app.mcp_scopesentry', 'app/mcp_scopesentry.py')
     load_source(monkeypatch, 'app.mcp_security', 'app/mcp_security.py')

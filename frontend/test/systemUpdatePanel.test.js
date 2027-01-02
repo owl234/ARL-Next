@@ -303,7 +303,7 @@ test('SystemUpdatePanel: 跨国高延迟轮询具备并发防重入保护，不�
     },
   });
 
-  for (const name of ['currentStageKey', 'currentStageTitle', 'applyUpdateStageFromPayload', 'stopUpdateTimers', 'finishUpdate']) {
+  for (const name of ['currentStageKey', 'currentStageTitle', 'applyUpdateStageFromPayload', 'updateSession', 'stopUpdateTimers', 'finishUpdate']) {
     page.read(name);
   }
   await page.read('startUpdate')();
@@ -417,7 +417,7 @@ test('SystemUpdatePanel: 区分旧版 updater(404) 与离线(502)，支持 sessi
     },
   });
 
-  for (const name of ['currentStageKey', 'currentStageTitle', 'applyUpdateStageFromPayload', 'stopUpdateTimers', 'finishUpdate', 'fetchRegistrySourceStatus', 'startUpdate', 'handleReattachUpdateLogs']) {
+  for (const name of ['currentStageKey', 'currentStageTitle', 'applyUpdateStageFromPayload', 'updateSession', 'stopUpdateTimers', 'finishUpdate', 'fetchRegistrySourceStatus', 'startUpdate', 'handleReattachUpdateLogs']) {
     page.read(name);
   }
 

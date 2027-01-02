@@ -709,7 +709,7 @@ import {
   PlusOutlined,
   SearchOutlined
 } from '@ant-design/icons-vue';
-import { Empty } from 'ant-design-vue';
+import { Empty, message } from 'ant-design-vue';
 import * as echarts from 'echarts/core';
 import { LineChart, BarChart, PieChart } from 'echarts/charts';
 import { TitleComponent, TooltipComponent, GridComponent, LegendComponent } from 'echarts/components';
@@ -1132,10 +1132,12 @@ const fetchStats = async () => {
     if (res.code === 200) {
       stats.value = res.data;
       renderVulnChart();
+      return true;
     }
   } catch (error) {
     console.error('Failed to fetch stats:', error);
   }
+  return false;
 };
 
 const fetchSysInfo = async () => {
@@ -1143,10 +1145,12 @@ const fetchSysInfo = async () => {
     const res = await request.get('/api/dashboard/sysinfo');
     if (res.code === 200) {
       sysInfo.value = { ...sysInfo.value, ...res.data };
+      return true;
     }
   } catch (error) {
     console.error('Failed to fetch sysinfo:', error);
   }
+  return false;
 };
 
 const fetchWidgetsData = async () => {
@@ -1154,10 +1158,12 @@ const fetchWidgetsData = async () => {
     const res = await request.get('/api/dashboard/widgets');
     if (res.code === 200) {
       widgetsData.value = res.data || { top_fingerprints: [], active_tasks: [] };
+      return true;
     }
   } catch (error) {
     console.error('Failed to fetch widgets data:', error);
   }
+  return false;
 };
 
 const fetchLogs = async () => {
@@ -1165,10 +1171,12 @@ const fetchLogs = async () => {
     const res = await request.get('/api/dashboard/logs');
     if (res.code === 200) {
       logs.value = res.data.logs || [];
+      return true;
     }
   } catch (error) {
     console.error('Failed to fetch logs:', error);
   }
+  return false;
 };
 
 // 渲染趋势图（Fluent UI 2 明朗数据色板 + 浅/暗双模式自适应 + 防撞色）
@@ -1515,10 +1523,12 @@ const fetchTrendAndRender = async () => {
       lastTrendData = res.data;
       await nextTick();
       renderTrendChart();
+      return true;
     }
   } catch (error) {
     console.error('Failed to fetch trend:', error);
   }
+  return false;
 };
 
 const initResizeObserver = () => {
@@ -1548,14 +1558,16 @@ const fetchAllData = async (isInitial = false) => {
     initialLoading.value = true;
   }
   try {
-    await Promise.allSettled([
+    const results = await Promise.allSettled([
       fetchStats(),
       fetchLogs(),
       fetchTrendAndRender(),
       fetchSysInfo(),
       fetchWidgetsData()
     ]);
-    stampUpdatedTime();
+    const complete = results.every(r => r.status === 'fulfilled' && r.value === true);
+    if (complete) stampUpdatedTime();
+    return complete;
   } finally {
     if (isInitial) {
       initialLoading.value = false;
@@ -1579,7 +1591,7 @@ const handleManualRefresh = async () => {
   if (isManualRefreshing.value) return;
   isManualRefreshing.value = true;
   try {
-    await fetchAllData(false);
+    if (!await fetchAllData(false)) message.warning(pageText('tasks.refreshFailed'));
   } finally {
     isManualRefreshing.value = false;
   }
@@ -1595,7 +1607,6 @@ const startPolling = () => {
   sysInfoTimer = setInterval(async () => {
     if (isPageActive.value && document.visibilityState === 'visible') {
       await Promise.allSettled([fetchSysInfo(), fetchWidgetsData()]);
-      stampUpdatedTime();
     }
   }, 5000);
 };
@@ -1609,7 +1620,7 @@ const stopPolling = () => {
 
 const handleVisibilityChange = () => {
   if (isPageActive.value && document.visibilityState === 'visible') {
-    Promise.allSettled([fetchSysInfo(), fetchWidgetsData()]).then(() => stampUpdatedTime());
+    Promise.allSettled([fetchSysInfo(), fetchWidgetsData()]);
     startPolling();
   } else {
     stopPolling();

@@ -147,7 +147,7 @@
             </span>
             <template #overlay>
               <a-menu>
-                <a-menu-item key="changePass" @click="showChangePassModal = true">
+                <a-menu-item key="changePass" @click="openChangePass">
                   <KeyOutlined class="user-menu-icon" />{{ t('account.changePassword') }}
                 </a-menu-item>
                 <a-menu-item key="resetMenuOrder" @click="handleResetMenuOrder">
@@ -169,7 +169,7 @@
         <div :style="{ background: 'transparent', flex: '1 0 auto', display: 'flex', flexDirection: 'column', borderRadius: '0' }">
           <router-view v-slot="{ Component }">
             <keep-alive include="Dashboard,TaskList,TaskDetail,AssetScope,GroupAssetsDetail,AssetSearch,PlanningTasks,GithubManage,PocList,Fingerprint,Policy,SystemSettings,McpCenter">
-              <component :is="Component" />
+              <component :is="Component" ref="activePage" />
             </keep-alive>
           </router-view>
         </div>
@@ -596,11 +596,17 @@ const handleThemeChange = async (e) => {
   const color = e.key;
   localStorage.setItem('themeColor', color);
   localStorage.setItem(THEME_PALETTE_VERSION_KEY, CURRENT_THEME_PALETTE_VERSION);
-  await dbHelper.remove('bgImage'); // 恢复纯色主题时移除背景图片
+  let cleared = true;
+  try {
+    await dbHelper.remove('bgImage');
+  } catch {
+    cleared = false;
+  }
   hasBgImage.value = false;
   window.dispatchEvent(new CustomEvent('theme-changed', { detail: color }));
   window.dispatchEvent(new CustomEvent('bg-image-changed', { detail: '' }));
-  message.success(pageText('pages.themeColorChanged'));
+  if (cleared) message.success(pageText('pages.themeColorChanged'));
+  else message.warning(pageText('pages.backgroundCleanupFailed'));
 };
 
 const handleUploadBackground = async (file) => {
@@ -736,10 +742,25 @@ const handleMenuClick = (e) => {
   }
 };
 
-const handleLogout = () => {
+const clearSession = (token) => {
+  if (localStorage.getItem('token') !== token) return false;
   localStorage.removeItem('token');
   localStorage.removeItem('userInfo');
-  router.push('/login');
+  return true;
+};
+
+const handleLogout = async () => {
+  const token = localStorage.getItem('token');
+  try {
+    // 离开守卫主动取消时保留草稿和会话；懒加载异常不能阻止退出。
+    const failure = await router.push({ name: 'Login', query: { logout: '1' } });
+    if (failure || router.currentRoute.value.name !== 'Login') return;
+  } catch {
+    if (clearSession(token)) window.location.replace('/login');
+    return;
+  }
+  clearSession(token);
+  await router.replace('/login');
 };
 
 // 记录各路由对应的滚动容器偏移量
@@ -795,7 +816,15 @@ const currentPageTitle = computed(() => {
   return titleMap[route.path] ? t(titleMap[route.path]) : 'ARL-Next';
 });
 /* ---------- 新增：修改密码逻辑 ---------- */
+const activePage = ref(null);
 const showChangePassModal = ref(false);
+const openChangePass = () => {
+  if (activePage.value?.hasUnsavedChanges) {
+    message.warning(pageText('pages.resolveSettingsBeforePasswordChange'));
+    return;
+  }
+  showChangePassModal.value = true;
+};
 const isSubmitting = ref(false);
 const passFormRef = ref();
 
@@ -833,6 +862,7 @@ const handleChangePass = async () => {
     isSubmitting.value = true;
 
     // 2. 发送请求给后端（注意检查这里的 URL 是否需要加 /api 前缀，取决于你的 request.js baseURL 配置）
+    const token = localStorage.getItem('token');
     const res = await request.post('/user/change_pass', passForm);
 
     // 3. 处理后端返回结果
@@ -840,7 +870,8 @@ const handleChangePass = async () => {
       message.success(t('account.changed'));
       showChangePassModal.value = false;
       passFormRef.value.resetFields();
-      handleLogout(); // 密码修改成功后调用已有的退出逻辑
+      // 服务端已撤销旧令牌，不再走可取消的普通退出流程。
+      if (clearSession(token)) window.location.replace('/login');
     } else {
       // 捕获后端的 301, 302, 303 等错误
       message.error(res.message || t('account.failed'));

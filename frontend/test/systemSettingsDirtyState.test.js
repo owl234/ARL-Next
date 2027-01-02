@@ -288,10 +288,12 @@ test('SystemSettings: 统一分区计数、批量保存部分失败回写成功�
   read('performanceSaveLoading');
   read('batchSaving');
   read('saveGeneralGroup');
+  context.configLoaded = { general: true, security: true, performance: true };
   read('saveGeneralConfig');
   read('resetGeneralGroup');
   read('saveSecurityPolicy');
   read('resetSecurityForm');
+  read('mergePerformanceTargets');
   read('savePerformanceConfig');
   read('resetPerformanceForm');
 
@@ -396,6 +398,7 @@ test('SystemSettings: 刷新失败时仅在未初始化阶段兜底对齐，已�
     },
   };
 
+  read('mergePerformanceTargets');
   read('fetchPerformanceConfig');
 
   // 场景 1：首屏挂载阶段（isConfigInitialized = false）接口异常，执行兜底对齐

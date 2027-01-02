@@ -1633,6 +1633,7 @@ const toggleStatusFilter = (targetStatus) => {
 const autoRefreshEnabled = ref(true);
 const isRefreshing = ref(false);
 const lastRefreshTime = ref(null);
+watch(activeMainTab, () => { lastRefreshTime.value = null; }, { flush: 'sync' });
 let pollingTimer = null;
 
 const lastRefreshTimeText = computed(() => {
@@ -1677,13 +1678,11 @@ const handleAutoRefreshToggle = (enabled) => {
 const handleManualRefresh = async () => {
   isRefreshing.value = true;
   try {
-    if (activeMainTab.value === 'enterprise') {
-      await fetchEnterpriseTasks(enterprisePagination.current, enterprisePagination.pageSize);
-    } else {
-      await fetchTasks(pagination.current, pagination.pageSize);
-    }
-    lastRefreshTime.value = new Date();
-    message.success(taskText('tasks.taskListRefreshed'));
+    const ok = activeMainTab.value === 'enterprise'
+      ? await fetchEnterpriseTasks(enterprisePagination.current, enterprisePagination.pageSize)
+      : await fetchTasks(pagination.current, pagination.pageSize);
+    // A newer request owns the view; don't announce a stale response.
+    if (ok === true) message.success(taskText('tasks.taskListRefreshed'));
   } catch (e) {
     message.error(taskText('tasks.refreshFailed'));
   } finally {
@@ -1721,6 +1720,7 @@ const onEnterpriseSelectChange = (keys) => {
 };
 
 const fetchEnterpriseTasks = async (page = 1, size = 10, silent = false, includeStatistics = true) => {
+  if (silent && enterpriseLoading.value) return;
   const requestVersion = ++enterpriseRequestVersion;
   if (!silent) enterpriseLoading.value = true;
   try {
@@ -1750,13 +1750,22 @@ const fetchEnterpriseTasks = async (page = 1, size = 10, silent = false, include
       enterprisePagination.total = res.total || 0;
       enterprisePagination.current = page;
       enterprisePagination.pageSize = size;
+      if (activeMainTab.value !== 'enterprise') return;
       lastRefreshTime.value = new Date();
+      return true;
     }
   } catch (error) {
-    console.error('获取企业测绘列表失败:', error);
+    if (requestVersion !== enterpriseRequestVersion || error?.code === 'ERR_CANCELED') return;
+    console.error('List refresh failed', error);
   } finally {
     if (requestVersion === enterpriseRequestVersion) enterpriseLoading.value = false;
   }
+  // Silent failures preserve the last successful snapshot. Never label it as another page.
+  if (!silent && activeMainTab.value === 'enterprise') {
+    enterpriseTaskList.value = [];
+    message.error(taskText('tasks.refreshFailed'));
+  }
+  return false;
 };
 
 const onReconSearch = () => {
@@ -2557,6 +2566,7 @@ const TaskDeleteOptionsBox = defineComponent({
 
 // 获取任务列表数据
 const fetchTasks = async (page = 1, size = 10, silent = false, includeStatistics = true) => {
+  if (silent && loading.value) return;
   const requestVersion = ++taskRequestVersion;
   if (!silent) loading.value = true;
   try {
@@ -2573,13 +2583,22 @@ const fetchTasks = async (page = 1, size = 10, silent = false, includeStatistics
       pagination.pageSize = size;
       rememberTaskRecords(taskList.value);
       taskSelectionTracker.rememberRows(taskList.value, getTaskRowKey, getTaskRowLabel);
+      if (activeMainTab.value !== 'task') return;
       lastRefreshTime.value = new Date();
+      return true;
     }
   } catch (error) {
-    console.error('获取资产侦查任务失败:', error);
+    if (requestVersion !== taskRequestVersion || error?.code === 'ERR_CANCELED') return;
+    console.error('List refresh failed', error);
   } finally {
     if (requestVersion === taskRequestVersion) loading.value = false;
   }
+  // Silent failures preserve the last successful snapshot. Never label it as another page.
+  if (!silent && activeMainTab.value === 'task') {
+    taskList.value = [];
+    message.error(taskText('tasks.refreshFailed'));
+  }
+  return false;
 };
 
 const onSearch = () => {
