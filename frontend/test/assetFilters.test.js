@@ -226,3 +226,77 @@ for (const name of ['AssetSearch', 'TaskDetail', 'GroupAssetsDetail']) {
     assert.equal(fixture.context.pagination.total, 1);
   });
 }
+
+function changeStatusFixture(task) {
+  const fixture = pageFixture('TaskDetail');
+  const { bindings, descriptor } = sourceBindings('views/TaskDetail.vue');
+  const { context } = fixture;
+  Object.assign(context, {
+    isScopeTask: ref(false), taskStatus: ref(''), queryCounts: {}, stopTaskStatusTimer() {},
+    request: { get: async () => ({ code: 200, page: 1, size: 10, total: 1, items: [task], query: {} }) }
+  });
+  for (const key of ['visibleSearchFields', 'fetchTaskStats']) {
+    vm.runInContext(`var ${key} = ${bindings[key]};`, context);
+  }
+  const visibleKeys = () => plain(context.visibleSearchFields.value.map(f => f.key));
+  return { ...fixture, descriptor, visibleKeys };
+}
+
+test('TaskDetail: change status selection reaches site list, export and result set', async () => {
+  for (const value of ['new', 'update']) {
+    const fixture = pageFixture('TaskDetail');
+    fixture.context.searchForm.value = { change_status: value };
+    for (const fn of ['fetchData', 'handleExport', 'openRiskModal']) await fixture.invoke(fn);
+    const relevant = fixture.calls.filter(call => call.url !== '/policy/');
+    assert.deepEqual(relevant.map(call => call.url), ['/site/', '/site/export/', '/site/save_result_set/']);
+    for (const call of relevant) {
+      assert.equal(call.params.change_status, value);
+      assert.equal(call.params.task_id, 'task-a');
+    }
+    await fixture.invoke('resetSearch');
+    assert.ok(!('change_status' in fixture.calls.at(-1).params));
+  }
+});
+
+test('TaskDetail: change status filter is offered only where sites can carry the mark', async () => {
+  const scoped = changeStatusFixture({ status: 'done', options: { scope_id: 'scope-a' } });
+  assert.ok(!scoped.visibleKeys().includes('change_status'));
+  await scoped.context.fetchTaskStats();
+  assert.ok(scoped.visibleKeys().includes('change_status'));
+
+  const regular = changeStatusFixture({ status: 'done', options: { related_scope_id: 'scope-a' } });
+  const before = regular.visibleKeys();
+  await regular.context.fetchTaskStats();
+  assert.deepEqual(regular.visibleKeys(), before);
+  assert.ok(!before.includes('change_status'));
+
+  regular.context.taskId.value = '';
+  assert.ok(regular.visibleKeys().includes('change_status'));
+  assert.match(regular.descriptor.template.content, /v-for="field in visibleSearchFields"/);
+});
+
+test('TaskDetail: a late response from the previous task does not reveal the change status filter', async () => {
+  const fixture = changeStatusFixture({ status: 'done', options: { scope_id: 'scope-a' } });
+  const pending = fixture.context.fetchTaskStats();
+  fixture.context.taskId.value = 'task-b';
+  await pending;
+  assert.ok(!fixture.visibleKeys().includes('change_status'));
+});
+
+test('TaskDetail: change status options reuse the column wording in every locale', () => {
+  const previous = i18n.global.locale.value;
+  try {
+    for (const [locale, expected] of [
+      ['zh-CN', ['变更状态', '新增', '更新']],
+      ['en-US', ['Change status', 'Added', 'Updated']],
+      ['ru-RU', ['Состояние изменения', 'Добавлено', 'Обновлено']]
+    ]) {
+      i18n.global.locale.value = locale;
+      const field = pageFixture('TaskDetail').context.tabConfig.site.searchFields.find(f => f.key === 'change_status');
+      assert.deepEqual([field.label, ...field.options.map(option => option.label)], expected);
+      assert.deepEqual(plain(field.options.map(option => option.value)), ['new', 'update']);
+    }
+  } finally {
+    i18n.global.locale.value = previous;
+  }
+});

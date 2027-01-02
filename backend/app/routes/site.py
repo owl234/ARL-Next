@@ -28,6 +28,7 @@ base_search_fields = {
     'tag': fields.String(description="标签列表"),
     'has_note': HasNoteFlag(description="笔记状态筛选：true（仅有笔记）| false（无笔记）"),
     'note': fields.String(description="笔记内容关键词模糊搜索"),
+    'change_status': fields.String(description="变更状态精确匹配：new（新增）| update（更新），仅资产组派发的任务有此标记"),
     "save_date__dgt": fields.String(description="发现时间大于等于"),
     "save_date__dlt": fields.String(description="发现时间小于等于"),
 }

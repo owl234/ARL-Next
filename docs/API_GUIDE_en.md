@@ -389,6 +389,15 @@ The site, URL, and file leak lists in Global Asset Search, Task Details, and Ass
 > - **Save Result Set by Selected Site IDs**: `POST /api/site/save_result_set/` (`{"_id": ["<site_id>"], "task_id": "<optional task_id>"}`) and `POST /api/asset_site/save_result_set/` (`{"_id": ["<asset_site_id>"], "scope_id": "<optional scope_id>"}`) save result sets from up to 500 selected site records, strictly validating non-empty 24-hex ObjectIds (returning business `code: 400` on invalid/empty input to prevent empty-filter fallback).
 > - Current support is restricted to status code field enumeration and field-level AND combinations; arbitrary boolean expressions or cross-field OR logic are not supported.
 
+### Filtering Task Sites by Change Status
+
+Tasks dispatched from an asset group (monitoring tasks and one-time scans) compare each site with the group's existing assets when saving results and store the outcome in `change_status`; unchanged sites are not saved. The task site endpoints can filter on this field:
+
+- **Endpoints**: `GET /api/site/`, `GET /api/site/export/`, and `GET /api/site/save_result_set/`.
+- **Parameter**: `change_status=new` (added) or `change_status=update` (updated). The match is exact and is combined with `task_id` and other filters using AND. Omitting the parameter leaves the results and default order unchanged.
+- **Tasks Without the Field**: Regular tasks created from Task Management, including those with `related_scope_id`, do not store `change_status`, so the parameter returns an empty list for them. The Task Details page shows this filter only for tasks dispatched from an asset group and in the global view.
+- Example: `GET /api/site/?task_id=<task_id>&change_status=new` returns the sites added in that task.
+
 ### Discovery & Update Time Filtering and Sorting Across 12 Asset Dimensions
 
 All task collections (`site`, `domain`, `ip`, `cert`, `service`, `fileleak`, `url`, `cip`, `stat_finger`, `wih`, `vuln`, `nuclei_result`, plus legacy `npoc_service`) and their asset-group counterparts (`asset_*`) persist `save_date` (first discovered timestamp, plus `update_date` on `asset_*`) as server-local BSON `datetime` values and serialize them as `YYYY-MM-DD HH:MM:SS` strings in responses:
