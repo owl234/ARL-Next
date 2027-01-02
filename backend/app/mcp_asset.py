@@ -33,6 +33,10 @@ _PROFILE_CACHE_LOCK = threading.Lock()
 _PROFILE_CACHE: dict[tuple, tuple[float, dict]] = {}
 _PROFILE_CACHE_MAX_SIZE = 256
 MCP_DISPATCH_DEDUP_WINDOW_SECONDS = 600
+MCP_SKIPPED_SEED_SITES_HINT = (
+    " The addresses in skipped_seed_sites were not probed by this call; pass force=true to submit them in a new task."
+    " Addresses on a port excluded by the policy or in the site blacklist will still not be probed."
+)
 MCP_MAX_PAGE = 10_000
 MCP_MAX_SKIP = 1_000_000
 MCP_VULN_FALLBACK_MAX_SCAN = 10_000
@@ -1330,7 +1334,7 @@ TOOL_CREATE_SCAN_TASK = {
             },
             "target": {
                 "type": "string",
-                "description": "扫描目标（多个目标以换行、空格或逗号分隔；支持域名、IPv4/CIDR/IP 区间及 http/https URL，URL 仅提取主机名，不保留端口、路径与查询参数）"
+                "description": "扫描目标（多个目标以换行、空格或逗号分隔；支持域名、IPv4/CIDR/IP 区间及 http/https URL，URL 按主机名建任务，非缺省端口或路径会作为站点直接探测，探测时不带查询参数）"
             },
             "policy_id": {
                 "type": "string",
@@ -1343,7 +1347,7 @@ TOOL_CREATE_SCAN_TASK = {
             "force": {
                 "type": "boolean",
                 "default": False,
-                "description": "可选。是否跳过 10 分钟同目标活跃/近期任务幂等去重（默认 false）"
+                "description": "可选。是否跳过 10 分钟同目标活跃/近期任务幂等去重（默认 false）；去重按主机判断，返回 skipped_seed_sites 时，其中的地址没有探测，传 true 会为它们新建任务，端口被策略排除或命中站点黑名单的仍不探测"
             }
         },
         "required": ["name", "target"]
@@ -3204,7 +3208,9 @@ def create_mcp_scan_task(
         return {"status": "error", "message": "Invalid 24-character scope_id"}, True
 
     from app.helpers.policy import get_options_by_policy_id
-    from app.helpers.task import submit_task_task, get_ip_domain_list
+    from app.helpers.task import (
+        submit_task_task, get_ip_domain_list, collect_seed_sites, filter_seed_sites, url_to_seed_site,
+    )
     from app.modules import TaskTag
 
     if not pol_id:
@@ -3239,9 +3245,11 @@ def create_mcp_scan_task(
     effective_target_str = target_str
     skipped_targets = []
     existing_task_ids = []
+    skipped_seed_sites = []
     if not force_flag:
         try:
             ip_list, domain_list = get_ip_domain_list(target_str)
+            seed_sites = collect_seed_sites(target_str)
             candidate_targets = []
             if ip_list:
                 candidate_targets.append((" ".join(ip_list), ip_list))
@@ -3255,6 +3263,7 @@ def create_mcp_scan_task(
             task_coll = utils.conn_db("task")
             fresh_pieces = []
             for norm_target, raw_pieces in candidate_targets:
+                piece_seeds = filter_seed_sites(seed_sites, raw_pieces)
                 dup_doc = task_coll.find_one(
                     {
                         "target": norm_target,
@@ -3263,16 +3272,22 @@ def create_mcp_scan_task(
                             {"status": "done", "_id": {"$gte": cutoff_oid}},
                         ],
                     },
-                    {"_id": 1, "status": 1},
+                    {"_id": 1, "status": 1, "options.seed_sites": 1},
                 )
                 if dup_doc and dup_doc.get("_id") is not None:
                     skipped_targets.append(norm_target)
                     existing_task_ids.append(str(dup_doc["_id"]))
+                    existing_seeds = filter_seed_sites((dup_doc.get("options") or {}).get("seed_sites"), raw_pieces)
+                    existing_sites = {url_to_seed_site(source) for source in existing_seeds}
+                    skipped_seed_sites.extend(
+                        site for site in dict.fromkeys(map(url_to_seed_site, piece_seeds)) if site not in existing_sites
+                    )
                 else:
                     fresh_pieces.extend(raw_pieces)
+                    fresh_pieces.extend(piece_seeds)
 
             if skipped_targets and not fresh_pieces:
-                return {
+                duplicate = {
                     "status": "duplicate",
                     "deduplicated": True,
                     "task_id": existing_task_ids[0],
@@ -3283,7 +3298,11 @@ def create_mcp_scan_task(
                         f"Skipped duplicate scan dispatch: active or recent (<{MCP_DISPATCH_DEDUP_WINDOW_SECONDS}s) "
                         "task already exists for target(s). Pass force=true to override."
                     ),
-                }, False
+                }
+                if skipped_seed_sites:
+                    duplicate["skipped_seed_sites"] = skipped_seed_sites
+                    duplicate["message"] += MCP_SKIPPED_SEED_SITES_HINT
+                return duplicate, False
             if skipped_targets and fresh_pieces:
                 effective_target_str = "\n".join(fresh_pieces)
         except Exception as exc:
@@ -3307,6 +3326,13 @@ def create_mcp_scan_task(
     if skipped_targets:
         payload["skipped_targets"] = skipped_targets
         payload["existing_task_ids"] = existing_task_ids
+    if skipped_seed_sites:
+        payload["skipped_seed_sites"] = skipped_seed_sites
+        payload["message"] += "." + MCP_SKIPPED_SEED_SITES_HINT
+    blocked_seed_sites = dict.fromkeys(url_to_seed_site(source) for task in tasks
+                                       for source in task["options"].get("blocked_seed_sites", []))
+    if blocked_seed_sites:
+        payload["blocked_seed_sites"] = list(blocked_seed_sites)
     return payload, False
 
 

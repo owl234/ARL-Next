@@ -503,7 +503,7 @@ export default {
   "enabled": "Enabled",
   "disabled": "Disabled",
   "pocVerification": "PoC verification",
-  "enterTargetIpsOrDomainsOnePerLine": "Enter domains (example.com), IPs (1.1.1.1), IP ranges (192.168.0.1-192.168.0.15), CIDR blocks (192.168.1.0/24), or http/https URLs (host name only), one per line",
+  "enterTargetIpsOrDomainsOnePerLine": "Enter domains (example.com), IPs (1.1.1.1), IP ranges (192.168.0.1-192.168.0.15), CIDR blocks (192.168.1.0/24), or http/https URLs (one task per host name, with the port and path probed directly as a site), one per line",
   "failedToLoadPolicies": "Failed to load policies",
   "largeDictionaryDomain2wTxt": "Large dictionary (domain_2w.txt)",
   "testDictionaryDomainTop300Txt": "Test dictionary (domain_top300.txt)",

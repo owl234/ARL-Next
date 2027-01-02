@@ -492,7 +492,7 @@ import AssetScopeSelect from '../components/AssetScopeSelect.vue';
 import { useGlobalPageSize } from '../utils/useGlobalPageSize';
 import { formatNucleiPolicySummary } from '../utils/nucleiHelpers';
 import { formatPortPolicyLabel } from '../utils/dictHelpers';
-import { describeTaskFanout, estimateDirectScanWarning } from '../utils/targetParse';
+import { describeBlockedSeedSites, describeTaskFanout, estimateDirectScanWarning } from '../utils/targetParse';
 import {
   RISK_IMPORT_SITE_LIMIT,
   extractScopeQuickTargets,
@@ -725,7 +725,7 @@ const effectiveOutOfScope = computed(() => (
 
 const fanoutHint = computed(() => (
   dispatchForm.task_tag === 'task'
-    ? describeTaskFanout(dispatchForm.target)
+    ? describeTaskFanout(dispatchForm.target, currentPolicy.value?.policy?.ip_config?.exclude_ports)
     : { taskCount: 0, total: 0, text: '' }
 ));
 
@@ -1101,6 +1101,8 @@ const submitDispatch = async () => {
       const scopeName = dispatchForm.related_scope_id ? selectedScopeName.value : '';
       dispatchModalVisible.value = false;
       showDispatchSuccessNotification(createdCount, scopeName);
+      const blockedSeedSites = describeBlockedSeedSites(res.data?.items);
+      if (blockedSeedSites) message.warning(blockedSeedSites, 8);
     } else {
       if (Array.isArray(res.data?.out_of_scope) && res.data.out_of_scope.length > 0 && !Array.isArray(res.data?.invalid_targets)) {
         serverOutOfScope.value = res.data.out_of_scope;

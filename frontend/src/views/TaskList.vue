@@ -1520,7 +1520,7 @@ import {
   normalizeAssetYieldDimensions
 } from '../utils/taskFilters';
 import { useGlobalPageSize } from '../utils/useGlobalPageSize';
-import { describeTaskFanout, estimateDirectScanWarning } from '../utils/targetParse';
+import { describeBlockedSeedSites, describeSeedSites, describeTaskFanout, estimateDirectScanWarning } from '../utils/targetParse';
 import { findInvalidTaskUrlTargets, removeOutOfScopeTargets } from '../utils/scopeTargetCheck';
 import {
   PLUGIN_NAME_MAP,
@@ -2394,6 +2394,10 @@ const getDetailedOptions = (options) => {
   if (options.file_leak === true && options.file_leak_dict) {
     detailed.push(taskText('tasks.fileDiscoveryWordlistName', { name: options.file_leak_dict }));
   }
+  detailed.push(...[
+    describeSeedSites('tasks.seedSitesFromUrls', options.seed_sites),
+    describeSeedSites('tasks.blockedSeedSites', options.blocked_seed_sites)
+  ].filter(Boolean));
 
   return detailed.length > 0 ? detailed : [taskText('tasks.noAdditionalOptions')];
 };
@@ -3111,6 +3115,8 @@ const doSubmitTask = async () => {
       // 域名目标会被拆分为多个任务，此处按实际返回的任务数如实回报
       const createdCount = Array.isArray(res.items) ? res.items.length : 0;
       message.success(createdCount > 1 ? taskText('tasks.tasksCreatedCount', { count: createdCount }) : taskText('tasks.taskCreated'));
+      const blockedSeedSites = describeBlockedSeedSites(res.items);
+      if (blockedSeedSites) message.warning(blockedSeedSites, 8);
       visible.value = false;
       formState.related_scope_id = undefined;
       fetchTasks(1, pagination.pageSize);

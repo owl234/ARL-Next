@@ -12,7 +12,7 @@ import allEn from '../src/i18n/en-US.js';
 import { TASK_STATUS_LABEL, PLUGIN_NAME_MAP, formatTaskStatus, formatTaskStatusColor } from '../src/constants/taskStatus.js';
 import { buildAssetFilterParams, formatAssetFilterOperator } from '../src/utils/assetFilters.js';
 import { buildEnterpriseOsintColumns } from '../src/utils/enterpriseOsint.js';
-import { countExpandedTargetIps, describeTaskFanout, estimateDirectScanWarning } from '../src/utils/targetParse.js';
+import { countExpandedTargetIps, describeBlockedSeedSites, describeSeedSites, describeTaskFanout, estimateDirectScanWarning } from '../src/utils/targetParse.js';
 import { getTaskAssetGroupState } from '../src/utils/taskAssetGroups.js';
 
 const taskText = (...args) => i18n.global.t(...args);
@@ -29,7 +29,7 @@ function component(file, initial = {}) {
       if (item.id.type === 'Identifier' && item.init) bindings[item.id.name] = descriptor.scriptSetup.content.slice(item.init.start, item.init.end);
     }
   }
-  const context = vm.createContext({ taskText, computed, reactive, ref, ...initial });
+  const context = vm.createContext({ taskText, computed, reactive, ref, describeBlockedSeedSites, describeSeedSites, ...initial });
   return {
     context,
     read(name) {
@@ -226,6 +226,13 @@ test('存活探测模式默认 skip 且摘要仅在非默认值时显示，策�
   const getDetailedOptions = taskFixture.read('getDetailedOptions');
   const skipTags = getDetailedOptions({ port_scan: true, port_scan_type: 'top100', host_discovery_mode: 'skip' });
   assert.equal(skipTags.some(t => t.includes('存活探测') || t.includes('Host discovery')), false);
+
+  assert.deepEqual(plain(getDetailedOptions({
+    seed_sites: ['http://a.example.com:81/x?q=1'], blocked_seed_sites: ['http://a.example.com:82/y']
+  })), [
+    taskText('tasks.seedSitesFromUrls', { count: 1, sites: 'http://a.example.com:81/x' }),
+    taskText('tasks.blockedSeedSites', { count: 1, sites: 'http://a.example.com:82/y' })
+  ]);
 
   const probeTagsZh = getDetailedOptions({ port_scan: true, host_discovery_mode: 'probe' });
   assert.deepEqual(plain(probeTagsZh), ['存活探测: 先探活 -PE -PS']);

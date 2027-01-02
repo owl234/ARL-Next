@@ -3,6 +3,7 @@ import socket
 import re
 from collections import defaultdict
 from urllib.parse import urlparse, urlsplit
+import requests
 from bson import ObjectId
 from app import utils
 from app import services
@@ -121,6 +122,62 @@ class CommonTask(object):
         if has_results:
             return False
         return any(p in phase_errors for p in critical_phases)
+
+    def merge_seed_sites(self, hosts):
+        """
+        把目标 URL 留下的站点种子（任务参数 seed_sites）并入 site_list，没有种子时直接返回。
+
+        所有入口下发的任务都经过这一步：种子的主机必须是本任务的目标主机，排除端口、站点黑名单、IP 黑名单、
+        禁止域名和系统黑名单按当前策略重新核对，域名解析出的 IP 有一个在黑名单中就不探测。
+        """
+        from app.helpers.task import split_seed_sites, url_to_seed_site
+
+        options = getattr(self, "options", None) or {}
+        if not options.get("seed_sites"):
+            return
+
+        allowed, blocked = split_seed_sites(options["seed_sites"], hosts, options.get("exclude_ports"))
+        for site in dict.fromkeys(url_to_seed_site(source) for source in blocked):
+            logger.info("skip seed site {}".format(site))
+
+        host_allowed = {}
+        targets = []
+        for site in dict.fromkeys(url_to_seed_site(source) for source in allowed):
+            host = urlsplit(site).hostname
+            if host not in host_allowed:
+                host_allowed[host] = self._is_seed_host_allowed(host)
+            if not host_allowed[host]:
+                logger.info("skip seed site {}".format(site))
+                continue
+            if site not in self.site_list:
+                targets.append(site)
+
+        if not targets:
+            return
+
+        alive_sites = services.check_http(targets)
+        self.site_list.extend(site for site in targets if site in alive_sites)
+        logger.info("merge seed sites {}/{}".format(len(alive_sites), len(targets)))
+
+    @staticmethod
+    def _is_seed_host_allowed(host):
+        """
+        按当前黑名单策略核对种子主机，域名必须能解析且全部解析结果都不在 IP 黑名单中。
+
+        国际化域名在 DNS 库和 requests 里的编码规则不同，可能得到两个不同的域名，因此按 requests 实际连接的主机名解析和核对。
+        """
+        if utils.is_vaild_ip_target(host):
+            return utils.not_in_black_ips(host)
+
+        try:
+            connect_host = urlsplit(requests.Request("GET", "http://{}/".format(host)).prepare().url).hostname
+        except (requests.RequestException, ValueError):
+            return False
+
+        if any(utils.is_forbidden_domain(name) or utils.check_domain_black(name) for name in (host, connect_host)):
+            return False
+        ips = utils.get_ip(connect_host)
+        return bool(ips) and all(utils.not_in_black_ips(ip) for ip in ips)
 
     def insert_task_stat(self):
         query = {

@@ -15,10 +15,12 @@ import importlib.util
 import logging
 from pathlib import Path
 import re
+import string
 import sys
 import types
 import unittest
 from unittest.mock import patch
+from urllib.parse import unquote, urlsplit
 
 import bson
 from bson import ObjectId
@@ -26,6 +28,7 @@ from flask import Flask, request
 from flask_restx import Api, Namespace, Resource, fields, reqparse
 import mongomock
 import tld
+from urllib3.util.url import parse_url
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -133,6 +136,7 @@ class PolicyScopeBindingTests(unittest.TestCase):
         self.utils.normalize_ip_target = ip_env['normalize_ip_target']
         self.utils.parse_ip_interval = ip_env['parse_ip_interval']
         self.utils.not_in_black_ips = ip_env['not_in_black_ips']
+        self.utils.is_black_asset_site = lambda site: False
 
         constants = modules['app.modules'].__dict__
         load_nodes('app/modules/__init__.py', constants, [
@@ -143,9 +147,12 @@ class PolicyScopeBindingTests(unittest.TestCase):
         self.constants = constants
 
         task_env = modules['app.helpers.task'].__dict__
-        task_env.update(constants, utils=self.utils, bson=bson, re=re, logger=self.logger)
+        task_env.update(constants, utils=self.utils, bson=bson, re=re, string=string, unquote=unquote, urlsplit=urlsplit, parse_url=parse_url, logger=self.logger)
         load_nodes('app/helpers/task.py', task_env, [
-            'target2list', 'URL_TARGET_SCHEMES', 'url_target_to_host', 'get_ip_domain_list', 'build_task_data',
+            'target2list', 'URL_TARGET_SCHEMES', 'url_target_to_host', 'URL_DEFAULT_PORTS', 'URL_UNRESERVED_CHARS',
+            'MAX_SEED_SITES', 'MAX_SEED_SITE_LENGTH', 'MAX_SEED_SOURCE_LENGTH', 'url_to_seed_site', 'url_to_seed_source',
+            'collect_seed_sites', 'seed_display_site', 'hide_seed_query', 'hide_target_query', 'filter_seed_sites', 'is_black_seed_site', 'split_seed_sites', 'bind_seed_sites',
+            'get_ip_domain_list', 'build_task_data',
             'submit_task', 'submit_task_task', 'submit_risk_cruising', 'get_task_data', 'restart_task'
         ])
 
@@ -220,6 +227,7 @@ class PolicyScopeBindingTests(unittest.TestCase):
             check_risk_cruising_targets_in_scope=scope_env['check_risk_cruising_targets_in_scope'],
             validate_risk_cruising_targets_format_and_security=scope_env['validate_risk_cruising_targets_format_and_security'],
             target2list=task_env['target2list'],
+            hide_seed_query=task_env['hide_seed_query'],
             submit_task_task=task_env['submit_task_task'],
             submit_risk_cruising=task_env['submit_risk_cruising'],
             **constants,

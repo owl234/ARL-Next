@@ -13,6 +13,9 @@ const CIDR_RE = /^\d+\.\d+\.\d+\.\d+\/\d+$/;
 const ANY_IP_RANGE_RE = /^\d+\.\d+\.\d+\.\d+-(?:\d+|\d+\.\d+\.\d+\.\d+)$/;
 const DOMAIN_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
 const URL_TARGET_SCHEMES = ['http', 'https'];
+const URL_DEFAULT_PORTS = { http: '80', https: '443' };
+const MAX_SEED_SITE_LENGTH = 200;
+const MAX_SEED_SOURCE_LENGTH = 2000;
 
 export const RISK_IMPORT_SITE_LIMIT = 200;
 
@@ -73,6 +76,38 @@ export function extractValidTaskUrlHost(raw) {
   const lastLabel = host.split('.').pop();
   if (!lastLabel || /^\d+$/.test(lastLabel)) return null;
   return host;
+}
+
+export function urlTargetToSeedSite(raw) {
+  const token = String(raw || '').trim();
+  const host = extractValidTaskUrlHost(token);
+  if (!host) return null;
+
+  const sep = token.indexOf('://');
+  const scheme = token.slice(0, sep).toLowerCase();
+  const rest = token.slice(sep + 3);
+  const authority = rest.split(/[/?#]/, 1)[0];
+  const hostPort = authority.slice(authority.lastIndexOf('@') + 1);
+  const portDigits = (hostPort.split(':')[1] || '').replace(/^0+/, '');
+  const port = !portDigits || portDigits === URL_DEFAULT_PORTS[scheme] ? '' : `:${portDigits}`;
+
+  const rawPath = rest.slice(authority.length).split(/[?#]/, 1)[0]
+    .replace(/%[0-9a-f]{2}/gi, (code) => code.toUpperCase());
+  const escapedPath = /%(?![0-9a-f]{2})/i.test(rawPath) ? rawPath.replace(/%/g, '%25') : rawPath;
+  const decodedPath = escapedPath
+    .replace(/[\\|^[\]]/g, encodeURIComponent)
+    .replace(/%[0-9A-F]{2}/g, (code) => {
+      const char = String.fromCharCode(parseInt(code.slice(1), 16));
+      return /[A-Za-z0-9._~-]/.test(char) ? char : code;
+    });
+  const { pathname } = new URL(`http://host${decodedPath}`);
+  const path = pathname === '/' ? '' : pathname;
+
+  if (!port && !path) return null;
+  const source = `${scheme}://${hostPort}${rest.slice(authority.length).split('#', 1)[0]}`;
+  if (source.length > MAX_SEED_SOURCE_LENGTH) return null;
+  const site = `${scheme}://${host}${port}${path}`;
+  return site.length <= MAX_SEED_SITE_LENGTH ? site : null;
 }
 
 /**

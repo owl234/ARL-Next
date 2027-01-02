@@ -94,17 +94,27 @@
 | :--- | :--- | :--- |
 | 域名 | `example.com` | 每个域名单独创建一个域名任务 |
 | IPv4 / CIDR / IP 区间 | `192.0.2.1`、`192.0.2.0/24`、`192.0.2.1-192.0.2.15`、`192.0.2.1-15` | 同一批的 IP 目标合并为一个 IP 任务 |
-| http / https URL | `https://a.example.com:8090/abc?q=123` | 只提取主机名 `a.example.com`，再按单 IPv4 或普通域名处理 |
+| http / https URL | `https://a.example.com:8090/abc?q=123` | 提取主机名 `a.example.com`，按单 IPv4 或普通域名创建任务；端口和路径作为站点种子 `https://a.example.com:8090/abc` 直接探测 |
 
 URL 的解析规则：
 
 - 只接受 `http://` 和 `https://`（不区分大小写），其他 scheme（如 `ftp://`、`file://`）按无效目标拒绝；
-- 去掉用户信息、端口、路径、查询参数和片段。端口非空时仅接受 `1`–`65535`（拒绝 `:0`、超范围或非数字端口，保留 RFC 3986 空端口写法如 `http://example.com:/`）；端口和路径**不会保留**，任务按所选策略扫描该主机；
+- 主机名去掉用户信息、端口、路径、查询参数和片段后作为任务目标，任务按所选策略扫描该主机。端口非空时仅接受 `1`–`65535`（拒绝 `:0`、超范围或非数字端口，保留 RFC 3986 空端口写法如 `http://example.com:/`）；
 - 从 URL 提取的主机位仅接受单个 IPv4 或标准域名，不支持 IPv6（如 `http://[2001:db8::1]/`）、IPv4 区间（如 `http://192.0.2.1-15/`）或 `{fuzz}` 模板（如 `http://{fuzz}.example.com/`）；
 - 提取出的主机名与直接输入的目标走同样的检查：IP 黑名单、禁止域名、系统黑名单，关联资产组时还会校验范围；任务记录的 `target` 保存主机名；
 - 同一批目标按主机名去重，例如 `example.com` 与 `https://example.com/login` 只创建一个任务；
 - 任一目标无效时整批拒绝，不创建任何任务；
 - 逗号是目标分隔符，查询参数中含逗号的 URL 会被切开，提交前请删去这部分查询参数。
+
+URL 的端口和路径（站点种子）：
+
+- URL 带非缺省端口或非根路径时，该地址写入对应任务的可选参数 `options.seed_sites`。站点发现阶段结束后，按 `scheme://主机[:端口][/路径]` 探测，存活的种子直接并入站点列表，参与站点识别、截图、WIH、PoC、文件泄露和 Nuclei 等后续步骤，不需要端口扫描先发现该端口。带路径站点的现有规则不变：PoC、文件泄露和 Nuclei 以地址所在目录为目标，站点爬虫只处理不带路径的站点；
+- 目标中没有 URL，或者 URL 都是缺省端口加根路径时，任务参数中不出现 `seed_sites` 和 `blocked_seed_sites`，执行过程与之前相同；
+- 任务参数保存输入时的路径和查询参数，用于核对站点黑名单，用户信息和片段不保存；接口返回、Webhook 和日志只显示探测地址。探测时不带查询参数，路径区分大小写，并归一化为实际请求的形式（消去 `.` 和 `..`，还原不必要的百分号编码），探测地址相同的只探测一次；探测地址超过 200 个字符，或者带查询参数的完整地址超过 2000 个字符时，只按主机名处理；
+- 端口在策略排除端口（`exclude_ports`）中，或者命中站点黑名单的地址不会探测，写入可选参数 `options.blocked_seed_sites`，创建任务的返回和任务详情里可以看到。排除端口与是否开启端口扫描无关；站点黑名单按输入的写法、添加站点接口使用的小写写法和实际探测的地址分别核对，任一命中即不探测；探测地址相同、只有查询参数等写法不同的几条 URL 一起核对，有一条命中就不探测这个地址，与先后顺序无关。对应的主机名仍会创建任务；
+- 单次提交最多 500 条种子，查询参数不同的分别计数，超过时整批拒绝并返回错误；
+- `seed_sites` 由服务端从 `target` 生成，不接受调用方直接传入。种子的主机必须是该任务的目标主机。任务执行到站点阶段时，会重新核对主机、排除端口、IP 黑名单、禁止域名、系统黑名单和站点黑名单；域名解析到的 IP 有一个在黑名单中就不探测；
+- 重启任务时，`seed_sites` 和 `blocked_seed_sites` 中的地址一起重新核对，黑名单规则删除后之前未探测的地址会恢复探测；计划任务的 `target` 会同时保存主机名和种子地址，每次执行时重新解析和核对。
 
 示例：
 
@@ -114,7 +124,7 @@ URL 的解析规则：
 
 上例创建 3 个任务：`a.example.com` 和 `example.com` 两个域名任务，以及包含 `192.0.2.10` 的 1 个 IP 任务。
 
-同样的规则适用于 `POST /api/task/policy/`（`task_tag` 为 `task`）、`POST /api/task_schedule/`（`task_tag` 为 `task`）、`POST /api/asset_domain/` 的 `domain` 字段（仅接受域名或域名 URL，传入 IP 或 IP URL 将显式拒绝）以及 MCP 工具 `create_scan_task`。风险巡航任务和添加站点接口原本就接受完整 URL，行为不变；资产组范围（`/api/asset_scope/`）的新建和追加仍只接受域名或 IP/CIDR/IP 区间。
+同样的规则适用于 `POST /api/task/policy/`（`task_tag` 为 `task`）、`POST /api/task_schedule/`（`task_tag` 为 `task`）、`POST /api/asset_domain/` 的 `domain` 字段（仅接受域名或域名 URL，传入 IP 或 IP URL 将显式拒绝）以及 MCP 工具 `create_scan_task`。其中 `POST /api/asset_domain/` 只使用主机名，不产生站点种子；其余入口都支持站点种子。风险巡航任务和添加站点接口原本就接受完整 URL，行为不变；资产组范围（`/api/asset_scope/`）的新建和追加仍只接受域名或 IP/CIDR/IP 区间。
 
 ### 新建任务与策略下发关联资产组
 
@@ -519,7 +529,7 @@ ARL-Next 集成了 Model Context Protocol，同时支持 **Streamable HTTP (`202
 - Streamable HTTP 与 SSE 每次上行请求均重新校验凭据及会话归属；吊销、删除、到期或轮换凭据后，既有会话立即失效。显式请求头必须与会话绑定凭据一致，有效期统一按 UTC 判断。
 - Stdio 专用 Key 可通过 `/api/mcp/tools` 动态发现可用工具，并按 Scope 与全局开关访问对应工具端点（只读 `asset:read` 对应 9 个只读工具端点；受控调度 `task:dispatch` 对应 `/api/mcp/create_scan_task`、`/api/mcp/stop_scan_task`），不具备其他管理 REST 接口权限。Streamable HTTP、SSE 和全部 11 个 REST 工具端点共用每个凭据的固定分钟限额；超限返回 HTTP `429` 和 `Retry-After`，每分钟仅记录首次超限审计，配额存储不可用时返回 `503`。
 - 管理台生成配置需要完整 Key。新建 Key 的明文仅保留在当前页面；再次打开页面时需粘贴先前保存的完整值，不能使用列表中的脱敏前缀。导出脚本使用 `POST /api/mcp/export_server`，JSON 为 `{"host":"https://arl.example","raw_key":"<完整 MCP Key>"}`；账号凭据仍放在 `Token` 请求头。GET 不接受 `raw_key`。
-- `create_scan_task` 对混合目标可能创建多个任务，响应通过 `task_ids` 返回全部 ID，兼容字段 `task_id` 为第一个 ID。传入 `scope_id` 时将校验策略绑定一致性并强制执行 `validate_task_scope` 资产组范围白名单检查；默认开启 10 分钟同目标活跃/近期任务幂等去重（命中时返回 `status: "duplicate"`、`deduplicated: true` 及已有 `task_id`/`task_ids`，显式传 `force=true` 可跳过）。
+- `create_scan_task` 对混合目标可能创建多个任务，响应通过 `task_ids` 返回全部 ID，兼容字段 `task_id` 为第一个 ID。传入 `scope_id` 时将校验策略绑定一致性并强制执行 `validate_task_scope` 资产组范围白名单检查；默认开启 10 分钟同目标活跃/近期任务幂等去重（命中时返回 `status: "duplicate"`、`deduplicated: true` 及已有 `task_id`/`task_ids`，显式传 `force=true` 可跳过）。去重只比较主机名，同一主机换端口或路径也视为重复：已有任务没有包含的 URL 地址不会探测，在 `skipped_seed_sites` 中列出，传 `force=true` 会为它们新建任务，其中端口被策略排除或命中站点黑名单的仍不探测。端口在策略排除端口中或命中站点黑名单的地址在 `blocked_seed_sites` 中列出。这两个字段没有内容时不返回。
 - 多 Worker 并发优化与配额建议：`arl-mcp` 默认采用专用有界线程池（`ARL_MCP_THREAD_WORKERS=24`）、后台非阻塞审计落盘（`ARL_MCP_ASYNC_AUDIT=true`）、`get_attack_surface_summary` 与 `get_asset_profile` 30 秒短期内存缓存（`ARL_MCP_SUMMARY_CACHE_TTL=30`、`ARL_MCP_PROFILE_CACHE_TTL=30`）及策略 5 秒短期缓存（`ARL_MCP_POLICY_CACHE_TTL=5`，保存策略时即刻失效）。多并发 Agent（如 ARTEX `workers=3~5`）共享同一 Key 时，建议在「MCP 中心」将 `rate_limit_per_min` 调整至 `300–500` 或按任务拆分独立 Key。
 
 > [!NOTE]
