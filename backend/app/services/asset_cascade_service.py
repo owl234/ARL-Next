@@ -447,7 +447,7 @@ def recalculate_tasks_statistics(task_ids):
                 if tid in stats_by_tid:
                     stats_by_tid[tid][stat_key] = cnt
         except Exception as e:
-            logger.error(f"Failed to aggregate task statistic: {e}")
+            raise RuntimeError("Incomplete task statistics; retaining previous counts") from e
 
     ops = [
         UpdateOne({"_id": ObjectId(tid)}, {"$set": {"statistic": stat}})
@@ -457,7 +457,7 @@ def recalculate_tasks_statistics(task_ids):
         try:
             _db("task").bulk_write(chunk, ordered=False)
         except Exception as e:
-            logger.error(f"Failed to bulk write recalculated task statistics: {e}")
+            raise RuntimeError("Failed to persist task statistics") from e
 
     return stats_by_tid
 
@@ -1537,6 +1537,7 @@ def cascade_delete_scopes(scope_ids):
     _db("asset_scope").delete_many({"_id": {"$in": scope_obj_ids}})
     _db("scheduler").delete_many({"scope_id": {"$in": unique_sids}})
 
+    cleanup_failed = False
     # 3. 企业测绘闭环：复用 _stop_single_icp_task 置停在途更新任务，并解绑 synced_scope_*（保留测绘成果）
     if updating_icp_ids:
         try:
@@ -1555,6 +1556,7 @@ def cascade_delete_scopes(scope_ids):
             {"$unset": {"synced_scope_id": "", "synced_scope_name": ""}},
         )
     except Exception as e:
+        cleanup_failed = True
         logger.warning(f"Failed to unbind icp_task for scopes {unique_sids}: {e}")
 
     # 4. 先发非阻塞 SIGTERM revoke 再删绑定任务文档
@@ -1582,7 +1584,15 @@ def cascade_delete_scopes(scope_ids):
         try:
             fut.result()
         except Exception as e:
+            cleanup_failed = True
             logger.error(f"cascade_delete_scopes collection cleanup error: {e}")
+
+    if cleanup_failed:
+        bump_asset_cache_versions()
+        return {"ok": False, "error": ErrorMsg.Error, "data": {
+            "partial": True, "scope_ids": unique_sids, "task_ids": bound_task_ids,
+            "error": "资产组主记录已删除，关联清理未完成，请核对残留记录",
+        }}
 
     # 6. 回收无引用物理截图 & 跨进程缓存失效
     if bound_task_ids:
@@ -2406,11 +2416,19 @@ def cascade_delete_tasks(task_ids, del_task_data=False, del_synced_asset=False):
                 _db(col_name).delete_many({"task_id": {"$in": chunk}})
 
         futs = [executor.submit(_del_col, col) for col in UNPREFIXED_COLLECTIONS]
+        cleanup_failed = False
         for fut in as_completed(futs):
             try:
                 fut.result()
             except Exception as e:
+                cleanup_failed = True
                 logger.error(f"cascade_delete_tasks failed cleaning unprefixed collection: {e}")
+        if cleanup_failed:
+            bump_asset_cache_versions()
+            return {"ok": False, "error": ErrorMsg.Error, "data": {
+                "partial": True, "task_ids": unique_tids,
+                "error": "任务主记录已删除，关联清理未完成，请核对残留记录",
+            }}
 
         # 4. 仅在用户显式勾选 del_synced_asset=True 时清理资产组独占资产
         if del_synced_asset and affected_scope_ids:

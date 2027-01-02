@@ -726,16 +726,14 @@ class BatchMoveGroupScope(ARLResource):
         if not scope_ids or len(scope_ids) > 500:
             return utils.build_ret("参数错误", {"error": "资产组ID列表为空或单次超过500个上限"})
             
-        obj_ids = []
-        for sid in scope_ids:
-            try:
-                obj_ids.append(ObjectId(sid))
-            except Exception:
-                pass
-                
-        if not obj_ids:
+        if any(not isinstance(sid, str) or not ObjectId.is_valid(sid) for sid in scope_ids):
             return utils.build_ret("参数错误", {"error": "无效的资产组ID"})
-            
+        obj_ids = list(dict.fromkeys(ObjectId(sid) for sid in scope_ids))
+        collection = utils.conn_db('asset_scope')
+        query = {'_id': {'$in': obj_ids}}
+        if collection.count_documents(query) != len(obj_ids):
+            return utils.build_ret("参数错误", {"error": "部分资产组不存在，请刷新后重试", "count": 0})
+
         if group_id and group_id != "unassigned":
             try:
                 group_obj_id = ObjectId(group_id)
@@ -746,17 +744,15 @@ class BatchMoveGroupScope(ARLResource):
             if not group:
                 return utils.build_ret("参数错误", {"error": "集团不存在"})
                 
-            utils.conn_db('asset_scope').update_many(
-                {'_id': {'$in': obj_ids}},
-                {'$set': {'group_id': group_id, 'group_name': group.get('name', '')}}
-            )
+            change = {'$set': {'group_id': str(group_obj_id), 'group_name': group.get('name', '')}}
         else:
-            utils.conn_db('asset_scope').update_many(
-                {'_id': {'$in': obj_ids}},
-                {'$unset': {'group_id': "", 'group_name': ""}}
-            )
-            
-        return utils.build_ret(ErrorMsg.Success, {"count": len(obj_ids)})
+            change = {'$unset': {'group_id': '', 'group_name': ''}}
+
+        result = collection.update_many(query, change)
+        data = {"count": result.modified_count, "matched_count": result.matched_count}
+        if result.matched_count != len(obj_ids):
+            return utils.build_ret(ErrorMsg.Error, dict(data, partial=True, error="部分资产组发生变化，请刷新核对"))
+        return utils.build_ret(ErrorMsg.Success, data)
 
 
 # ==========================================

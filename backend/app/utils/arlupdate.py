@@ -271,6 +271,10 @@ def create_index():
                 {"$match": {"count": {"$gt": 1}}}
             ]
             for doc in conn_db(col).aggregate(pipeline, allowDiskUse=True):
+                if col == 'asset_group':
+                    # Names alone are not sufficient to merge referenced group IDs.
+                    logging.getLogger().error('Duplicate asset group names; resolve manually before indexing')
+                    return
                 dups = doc['dups'][1:]
                 if dups:
                     conn_db(col).delete_many({"_id": {"$in": dups}})
@@ -2221,6 +2225,7 @@ def migrate_heal_cascade_and_derived_assets(run_in_thread=True):
                 rebuild_task_derived_collections,
             )
 
+            from bson import ObjectId
             live_scope_ids = {str(d["_id"]) for d in conn_db("asset_scope").find({}, {"_id": 1})}
 
             # 1. 清理历史孤儿 asset_* 与 scheduler 记录
@@ -2232,10 +2237,18 @@ def migrate_heal_cascade_and_derived_assets(run_in_thread=True):
                     orphan_sids = [s for s in distinct_sids if s not in live_scope_ids]
                     for i in range(0, len(orphan_sids), 500):
                         chunk = orphan_sids[i:i + 500]
-                        res = col.delete_many({"scope_id": {"$in": chunk}})
+                        # A scope may have been created since live_scope_ids was read.
+                        candidates = [sid for sid in chunk if ObjectId.is_valid(sid)]
+                        keys = candidates + [ObjectId(sid) for sid in candidates]
+                        parents = conn_db("asset_scope").find({"_id": {"$in": keys}}, {"_id": 1})
+                        present = {str(doc["_id"]).lower() for doc in parents}
+                        missing = [sid for sid in candidates if sid.lower() not in present]
+                        if not missing:
+                            continue
+                        res = col.delete_many({"scope_id": {"$in": missing}})
                         orphan_cleaned += getattr(res, "deleted_count", 0)
                 except Exception as col_err:
-                    log.warning(f"Cascade heal orphan cleanup failed on {col_name}: {col_err}")
+                    raise RuntimeError(f"Cascade heal orphan cleanup failed on {col_name}") from col_err
 
             # 2. 基于存活宿主表重算所有存量资产组的三大派生表
             if live_scope_ids:
@@ -2340,6 +2353,7 @@ def migrate_unified_service_assets():
             {"ip": ""},
             {"port_id": {"$exists": False}},
             {"port_id": None},
+            {"service_info.1": {"$exists": True}},
         ]
     }
 
@@ -2395,13 +2409,25 @@ def migrate_unified_service_assets():
             for oid in owner_ids:
                 endpoint_map = {}
                 legacy_ids = []
+                mixed_keys = set()
                 for doc in svc_col.find({owner_field: oid}):
                     top_ip = normalize_host(doc.get("ip"))
                     top_port = normalize_port(doc.get("port_id"))
                     infos = doc.get("service_info")
+                    expanded = expand_service_doc_to_endpoints(doc, default_source="nmap")
                     if not top_ip or top_port is None or (isinstance(infos, list) and len(infos) > 1):
+                        if not expanded or (isinstance(infos, list) and len(expanded) < len(infos)):
+                            raise ValueError("Incomplete legacy service record; preserving source")
+                        # A mixed row may itself be the destination of an upsert. Keep its
+                        # identity, and never erase a top-level key absent from the array.
+                        if top_ip and top_port is not None and not any(
+                            (ep["ip"], ep["port_id"]) == (top_ip, top_port) for ep in expanded
+                        ):
+                            raise ValueError("Ambiguous legacy service record; preserving source")
+                        if top_ip and top_port is not None:
+                            mixed_keys.add((top_ip, top_port))
                         legacy_ids.append(doc["_id"])
-                    for ep in expand_service_doc_to_endpoints(doc, default_source="nmap"):
+                    for ep in expanded:
                         key = (ep["ip"], ep["port_id"])
                         endpoint_map[key] = merge_endpoint_records(endpoint_map.get(key), ep)
 
@@ -2420,6 +2446,7 @@ def migrate_unified_service_assets():
 
                 # 阶段一：两阶段安全写入——先幂等 upsert 所有合并后的单端点文档，保留最早 save_date
                 bulk_ops = []
+                mixed_ops = []
                 for (ip_val, port_val), ep_doc in endpoint_map.items():
                     set_doc = dict(ep_doc)
                     set_doc.pop("_id", None)
@@ -2429,7 +2456,8 @@ def migrate_unified_service_assets():
                     if is_asset_col:
                         upd_dt = to_datetime_obj(set_doc.get("update_date")) or saved_dt
                         set_doc["update_date"] = upd_dt
-                    bulk_ops.append(
+                    ops = mixed_ops if (ip_val, port_val) in mixed_keys else bulk_ops
+                    ops.append(
                         UpdateOne(
                             {owner_field: oid, "ip": ip_val, "port_id": port_val},
                             {"$set": set_doc},
@@ -2437,20 +2465,22 @@ def migrate_unified_service_assets():
                         )
                     )
 
-                for i in range(0, len(bulk_ops), 1000):
-                    svc_col.bulk_write(bulk_ops[i:i + 1000], ordered=False)
+                # Write new rows before replacing any source that is also a destination.
+                for ops in (bulk_ops, mixed_ops):
+                    for i in range(0, len(ops), 1000):
+                        svc_col.bulk_write(ops[i:i + 1000], ordered=False)
 
                 # 阶段二：新单端点文档确认落盘后，再清理被展开的旧嵌套聚合文档
                 if legacy_ids:
                     for i in range(0, len(legacy_ids), 1000):
-                        svc_col.delete_many({"_id": {"$in": legacy_ids[i:i + 1000]}})
+                        svc_col.delete_many({"_id": {"$in": legacy_ids[i:i + 1000]}, **legacy_query})
 
                 if owner_field == "task_id":
                     affected_task_ids.add(oid)
 
-        # 清理残余无有效端点的空旧文档
-        conn_db("service").delete_many(legacy_query)
-        conn_db("asset_service").delete_many(legacy_query)
+        # Unowned or concurrently inserted rows were never verified by the migration.
+        if any(conn_db(name).find_one(legacy_query, {"_id": 1}) for name in ("service", "asset_service")):
+            raise ValueError("Unmigrated legacy records remain; skipping unique index creation")
 
         # 刷新受影响任务的 statistic.service_cnt
         task_col = conn_db("task")
