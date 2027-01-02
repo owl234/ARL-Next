@@ -693,6 +693,9 @@ Ongoing maintenance and development of ARL-Next are supported by the open-source
   <a style="cursor: default;">
     <img src="./img/sponsor_black_man.jpg" width="48" height="48" style="border-radius: 50%; margin: 0 8px; vertical-align: middle;" alt="Black Man" title="Special thanks to Black Man!"/>
   </a>
+  <a style="cursor: default;">
+    <img src="./img/sponsor_yanzhi.jpg" width="48" height="48" style="border-radius: 50%; margin: 0 8px; vertical-align: middle;" alt="盐渍。" title="Special thanks to 盐渍。!"/>
+  </a>
 </p>
 
 <p align="center">
